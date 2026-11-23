@@ -217,11 +217,31 @@ namespace Shaderwing
             Vector3 pos = transform.position;
             if (isMoving)
             {
-                // Raycast kiểm tra tường cao > 1.2 block (giữ Shift hoặc bật nút Chạy nhanh để khám phá map 512x512m)
+                // Sub-step + tách trục X/Z bằng Raycast đa tia (chống xuyên cây Anh Đào, cột nhà, vách đá & trượt mượt dọc tường)
                 bool sprinting = _sprintToggle || (kb != null && kb.leftShiftKey.isPressed);
                 float curSpeed = sprinting ? moveSpeed * 1.65f : moveSpeed;
-                if (!Physics.Raycast(pos + Vector3.up * 1.25f, moveDir, 0.7f))
-                    pos += moveDir * curSpeed * Time.deltaTime;
+                Vector3 totalMove = moveDir * (curSpeed * Time.deltaTime);
+
+                int subSteps = Mathf.Max(1, Mathf.CeilToInt(totalMove.magnitude / 0.40f));
+                Vector3 stepMove = totalMove / subSteps;
+
+                for (int s = 0; s < subSteps; s++)
+                {
+                    if (Mathf.Abs(stepMove.x) > 0.0001f)
+                    {
+                        Vector3 dirX = new Vector3(Mathf.Sign(stepMove.x), 0f, 0f);
+                        float distX = Mathf.Abs(stepMove.x);
+                        if (CanMoveHorizontal(pos, dirX, distX))
+                            pos.x += stepMove.x;
+                    }
+                    if (Mathf.Abs(stepMove.z) > 0.0001f)
+                    {
+                        Vector3 dirZ = new Vector3(0f, 0f, Mathf.Sign(stepMove.z));
+                        float distZ = Mathf.Abs(stepMove.z);
+                        if (CanMoveHorizontal(pos, dirZ, distZ))
+                            pos.z += stepMove.z;
+                    }
+                }
 
                 Quaternion targetRot = Quaternion.LookRotation(moveDir);
                 transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, 14f * Time.deltaTime);
@@ -249,13 +269,18 @@ namespace Shaderwing
                 }
             }
 
+            // Kiểm tra trần nhà bằng Raycast khi nhảy lên (không đâm xuyên mái chòi / hang / cầu)
+            if (_verticalVelocity > 0f && Physics.Raycast(pos + Vector3.up * 1.75f, Vector3.up, 0.55f))
+                _verticalVelocity = 0f;
+
             // Trọng lực & Ground Check bằng Raycast (theo GDD Mục 5)
             _verticalVelocity += gravity * Time.deltaTime;
             pos.y += _verticalVelocity * Time.deltaTime;
 
-            if (Physics.Raycast(new Vector3(pos.x, pos.y + 1.8f, pos.z), Vector3.down, out RaycastHit hit, 3.2f))
+            float groundRayDist = 1.15f + Mathf.Max(0.45f, -_verticalVelocity * Time.deltaTime + 0.35f);
+            if (Physics.Raycast(new Vector3(pos.x, pos.y + 1.15f, pos.z), Vector3.down, out RaycastHit hit, groundRayDist))
             {
-                if (_verticalVelocity <= 0f && pos.y <= hit.point.y + 0.08f)
+                if (_verticalVelocity <= 0f && pos.y <= hit.point.y + 0.12f && hit.point.y <= pos.y + 1.15f)
                 {
                     pos.y = hit.point.y;
                     _verticalVelocity = 0f;
@@ -265,14 +290,53 @@ namespace Shaderwing
             else
             {
                 _isGrounded = false;
-                if (pos.y < -25f) // Rơi khỏi đảo -> hồi sinh về quảng trường trung tâm
+                if (pos.y < -25f) // Rơi khỏi đảo -> hồi sinh về quảng trường trung tâm (tránh gốc cây Anh Đào)
                 {
-                    pos = new Vector3(0f, 4f, -6f);
+                    pos = new Vector3(0f, 3f, -18f);
                     _verticalVelocity = 0f;
                 }
             }
 
             transform.position = pos;
+        }
+
+        private bool CanMoveHorizontal(Vector3 currentPos, Vector3 dir, float dist)
+        {
+            float castDist = dist + 0.48f;
+            Vector3 sideDir = Vector3.Cross(Vector3.up, dir);
+            float[] heights = { 1.18f, 1.65f, 2.05f };
+            float[] sideOffsets = { -0.36f, 0f, 0.36f };
+
+            // Lưới Raycast 3 độ cao × 3 bề ngang -> chặn chắc chắn thân cây, cột nhà, vách đá & tường cao
+            for (int hi = 0; hi < heights.Length; hi++)
+            {
+                for (int si = 0; si < sideOffsets.Length; si++)
+                {
+                    Vector3 origin = currentPos + Vector3.up * heights[hi] + sideDir * sideOffsets[si];
+                    if (Physics.Raycast(origin, dir, castDist))
+                        return false;
+                }
+            }
+
+            // Kiểm tra độ cao bậc thềm tại vị trí tiếp theo (chỉ cho phép bước bậc <= 1.12m)
+            Vector3 nextPos = currentPos + dir * dist;
+            if (Physics.Raycast(new Vector3(nextPos.x, currentPos.y + 1.35f, nextPos.z), Vector3.down, out RaycastHit stepHit, 1.35f))
+            {
+                if (stepHit.point.y > currentPos.y + 1.12f)
+                    return false;
+            }
+
+            // Kiểm tra tia ngang tầm đầu gối/eo (0.55m): nếu đụng vật cản mà đỉnh không phải bậc <= 1.12m thì chặn
+            if (Physics.Raycast(currentPos + Vector3.up * 0.55f, dir, castDist))
+            {
+                if (!Physics.Raycast(new Vector3(nextPos.x, currentPos.y + 1.25f, nextPos.z), Vector3.down, out RaycastHit lowHit, 1.30f) ||
+                    lowHit.point.y > currentPos.y + 1.12f)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private void SnapToGround()

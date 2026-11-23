@@ -472,6 +472,7 @@ MonoBehaviour:
   cellSizeY: 1
   generateColliderForRaycast: 1
   applySunsetAtmosphere: 1
+  customVoxelShader: {fileID: 4800000, guid: e5f6a7b8c9d041239e0f1a2b3c4d5e6f, type: 3}
 --- !u!1 &1300000001
 GameObject:
   m_ObjectHideFlags: 0
