@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Shaderwing
 {
@@ -16,9 +17,32 @@ namespace Shaderwing
     /// - ArmoredSkeleton: Bộ xương trắng mặc giáp sắt, mũ sắt, cầm kiếm & khiên
     /// - OneHornDemon: Quỷ đỏ-tím có 1 sừng lớn giữa trán, tụ điện & bắn tia sét zigzag từ đầu sừng
     /// - FlowerFlamethrower: Bông hoa hình người 8 cánh rực rỡ cầm súng phun lửa & bình xăng sau lưng, phun luồng lửa tấn công
+    /// - Có thanh HP nổi Billboard trên đầu và hiệu ứng Thiêu Đốt khi trúng chiêu lửa.
     /// </summary>
     public class ProceduralEnemy : MonoBehaviour
     {
+        public static readonly List<ProceduralEnemy> ActiveEnemies = new List<ProceduralEnemy>();
+
+        private static Mesh _sharedBurnFlameMesh;
+        private static Mesh _sharedUnitCubeMesh;
+        private static Material _sharedBurnAlphaMat;
+        private static Material _sharedBurnAddMat;
+        private static Material _sharedHpUnlitMat;
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticEnemyRegistry()
+        {
+            ActiveEnemies.Clear();
+            _sharedMatCache.Clear();
+            _sharedBurnFlameMesh = null;
+            _sharedUnitCubeMesh = null;
+            _sharedBurnAlphaMat = null;
+            _sharedBurnAddMat = null;
+            _sharedHpUnlitMat = null;
+        }
+
         public EnemyType enemyType = EnemyType.ArmoredSkeleton;
         public float maxHp = 100f;
         public float currentHp = 100f;
@@ -26,6 +50,9 @@ namespace Shaderwing
         public float aggroRange = 18f;
         public float attackRange = 2.6f;
         public float attackCooldown = 2.2f;
+
+        private const float CritChance = 0.28f;
+        private const float CritDamageMultiplier = 1.65f;
 
         private Vector3 _homePos;
         private Transform _player;
@@ -40,6 +67,48 @@ namespace Shaderwing
         private float _walkTime;
         private bool _isAttacking;
         private bool _isDead;
+        private Coroutine _hitShakeCo;
+
+        // Trạng thái Thiêu Đốt (Burn)
+        private float _burnTimer;
+        private float _burnDps;
+        private float _burnTickAccum;
+        private GameObject _burnVfxRoot;
+        private Transform[] _burnFlameTransforms;
+        private MeshRenderer[] _burnFlameRenderers;
+        private Transform[] _burnEmberTransforms;
+        private MeshRenderer[] _burnEmberRenderers;
+        private float[] _burnEmberPhases;
+        private MaterialPropertyBlock _burnMpb;
+
+        // Trạng thái Ấn Kiếm Ý (Kiếm Thánh)
+        private float _swordMarkTimer;
+        private float _swordMarkDps;
+        private float _swordMarkTickAccum;
+        private int _swordMarkStacks;
+        private GameObject _swordMarkVfxRoot;
+        private Transform _swordMarkRingPivot;
+        private Transform[] _swordMarkBlades;
+        private MeshRenderer[] _swordMarkBladeRenderers;
+        private MaterialPropertyBlock _swordMarkMpb;
+
+        // Thanh HP World-Space Billboard
+        private const float HpBarWidth = 1.46f;
+        private const float HpBarHeight = 0.15f;
+        private Transform _hpBarRoot;
+        private Transform _hpFillTr;
+        private MeshRenderer _hpFillMr;
+        private Transform _hpGhostTr;
+        private MeshRenderer _hpGhostMr;
+        private Transform _hpBurnIconTr;
+        private MeshRenderer _hpBurnIconMr;
+        private TextMesh _hpTextMesh;
+        private MaterialPropertyBlock _hpMpb;
+        private float _displayHpRatio = 1f;
+        private int _lastDisplayedHp = -1;
+        private bool _lastDisplayedBurn;
+        private int _lastDisplayedSwordStacks;
+        private Camera _cachedMainCam;
 
         public bool IsDead => _isDead;
 
@@ -71,13 +140,35 @@ namespace Shaderwing
                     break;
             }
             currentHp = maxHp;
+            _displayHpRatio = 1f;
+            _lastDisplayedHp = -1;
+            _lastDisplayedSwordStacks = 0;
+            ClearBurnEffect();
+            ClearSwordMarkEffect();
 
             BuildEnemyVisual();
             SnapToGround();
+            UpdateHpBar(true);
+        }
+
+        private void OnEnable()
+        {
+            if (Application.isPlaying && !ActiveEnemies.Contains(this))
+                ActiveEnemies.Add(this);
+        }
+
+        private void OnDisable()
+        {
+            ActiveEnemies.Remove(this);
+            ClearBurnEffect();
+            ClearSwordMarkEffect();
         }
 
         private void Start()
         {
+            if (Application.isPlaying && !ActiveEnemies.Contains(this))
+                ActiveEnemies.Add(this);
+
             if (_bodyRoot == null)
                 Initialize(enemyType, transform.position);
 
@@ -93,6 +184,11 @@ namespace Shaderwing
         private void Update()
         {
             if (!Application.isPlaying || _isDead) return;
+
+            UpdateBurnEffect();
+            if (_isDead) return;
+            UpdateSwordMarkEffect();
+            if (_isDead) return;
 
             if (_player == null)
             {
@@ -153,7 +249,8 @@ namespace Shaderwing
             dir.Normalize();
 
             transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(dir), 10f * Time.deltaTime);
-            Vector3 nextPos = transform.position + dir * moveSpeed * Time.deltaTime;
+            float speedMul = _swordMarkTimer > 0f ? 0.65f : 1f;
+            Vector3 nextPos = transform.position + dir * (moveSpeed * speedMul * Time.deltaTime);
             if (Physics.Raycast(new Vector3(nextPos.x, nextPos.y + 4f, nextPos.z), Vector3.down, out RaycastHit hit, 10f))
                 nextPos.y = hit.point.y;
             transform.position = nextPos;
@@ -187,11 +284,36 @@ namespace Shaderwing
             }
         }
 
-        public void TakeDamage(float dmg)
+        private void LateUpdate()
         {
-            if (_isDead) return;
-            currentHp -= dmg;
-            StartCoroutine(HitShakeRoutine());
+            if (!Application.isPlaying) return;
+            UpdateHpBar(false);
+        }
+
+        public void TakeDamage(float dmg, bool isBurnTick = false, bool forceCrit = false)
+        {
+            if (_isDead || dmg <= 0f) return;
+
+            bool isCrit = forceCrit;
+            float finalDmg = dmg;
+            if (!isCrit && !isBurnTick && Random.value < CritChance)
+            {
+                isCrit = true;
+                finalDmg = dmg * CritDamageMultiplier;
+            }
+
+            currentHp = Mathf.Max(0f, currentHp - finalDmg);
+
+            float popupY = enemyType == EnemyType.OneHornDemon ? 2.55f : 1.95f;
+            FloatingDamagePopup.Show(transform.position + Vector3.up * popupY, finalDmg, isCrit, isBurnTick);
+
+            if (!isBurnTick)
+            {
+                if (_hitShakeCo != null) StopCoroutine(_hitShakeCo);
+                _hitShakeCo = StartCoroutine(HitShakeRoutine());
+            }
+
+            UpdateHpBar(true);
 
             if (currentHp <= 0f)
             {
@@ -200,33 +322,695 @@ namespace Shaderwing
             }
         }
 
+        /// <summary>
+        /// Gây hiệu ứng Thiêu Đốt lên quái: bốc cháy trên thân và mất máu định kỳ mỗi 0.5s.
+        /// </summary>
+        public void ApplyBurn(float duration = 3.5f, float damagePerSecond = 12f)
+        {
+            if (_isDead || !Application.isPlaying) return;
+
+            _burnTimer = Mathf.Max(_burnTimer, duration);
+            _burnDps = Mathf.Max(_burnDps, damagePerSecond);
+
+            if (_burnVfxRoot == null)
+                BuildBurnVfx();
+
+            if (_burnVfxRoot != null && !_burnVfxRoot.activeSelf)
+                _burnVfxRoot.SetActive(true);
+
+            UpdateHpBar(true);
+        }
+
+        /// <summary>
+        /// Gắn Ấn Kiếm Ý (Hệ Kiếm Thánh): làm chậm 35%, chảy máu kiếm khí, đủ 3 tầng nổ bạo kích 75 sát thương!
+        /// </summary>
+        public void ApplySwordMark(float duration = 4.0f, float bleedDps = 9f, int addStacks = 1)
+        {
+            if (_isDead || !Application.isPlaying) return;
+
+            _swordMarkTimer = Mathf.Max(_swordMarkTimer, duration);
+            _swordMarkDps = Mathf.Max(_swordMarkDps, bleedDps);
+            _swordMarkStacks += Mathf.Max(1, addStacks);
+
+            if (_swordMarkStacks >= 3)
+            {
+                _swordMarkStacks = 0;
+                _swordMarkTimer = 0f;
+                _swordMarkTickAccum = 0f;
+                if (_swordMarkVfxRoot != null)
+                    _swordMarkVfxRoot.SetActive(false);
+
+                StartCoroutine(SpawnSwordDetonateVfxRoutine(transform.position + Vector3.up * 1.25f));
+                TakeDamage(75f, false, true);
+                UpdateHpBar(true);
+                return;
+            }
+
+            if (_swordMarkVfxRoot == null)
+                BuildSwordMarkVfx();
+
+            if (_swordMarkVfxRoot != null && !_swordMarkVfxRoot.activeSelf)
+                _swordMarkVfxRoot.SetActive(true);
+
+            if (_swordMarkBlades != null)
+            {
+                for (int i = 0; i < _swordMarkBlades.Length; i++)
+                {
+                    if (_swordMarkBlades[i] == null) continue;
+                    bool show = _swordMarkStacks >= 2 || (i == 0 || i == 2);
+                    _swordMarkBlades[i].gameObject.SetActive(show);
+                }
+            }
+
+            UpdateHpBar(true);
+        }
+
         private IEnumerator HitShakeRoutine()
         {
-            Vector3 orig = _bodyRoot != null ? _bodyRoot.localPosition : Vector3.zero;
-            if (_bodyRoot != null) _bodyRoot.localPosition = orig + new Vector3(0f, 0.15f, -0.25f);
+            if (_bodyRoot != null) _bodyRoot.localPosition = new Vector3(0f, 0.14f, -0.22f);
             yield return new WaitForSeconds(0.10f);
-            if (_bodyRoot != null) _bodyRoot.localPosition = orig;
+            if (_bodyRoot != null) _bodyRoot.localPosition = Vector3.zero;
+            _hitShakeCo = null;
         }
 
         private IEnumerator DieAndRespawnRoutine()
         {
             _isDead = true;
+            ClearBurnEffect();
+            ClearSwordMarkEffect();
+            if (_hitShakeCo != null)
+            {
+                StopCoroutine(_hitShakeCo);
+                _hitShakeCo = null;
+            }
+            if (_bodyRoot != null)
+            {
+                _bodyRoot.localPosition = Vector3.zero;
+                _bodyRoot.gameObject.SetActive(false);
+            }
+            if (_hpBarRoot != null)
+                _hpBarRoot.gameObject.SetActive(false);
+
             if (_playerStats != null)
             {
                 _playerStats.goldCoins += 25;
                 _playerStats.GainEnergy(15f);
             }
-            if (_bodyRoot != null) _bodyRoot.gameObject.SetActive(false);
 
             yield return new WaitForSeconds(8.0f);
 
             // Hồi sinh tại bãi quái gốc
             currentHp = maxHp;
+            _displayHpRatio = 1f;
+            _lastDisplayedHp = -1;
+            _lastDisplayedSwordStacks = 0;
             transform.position = _homePos;
             SnapToGround();
             if (_bodyRoot != null) _bodyRoot.gameObject.SetActive(true);
             _isDead = false;
+            UpdateHpBar(true);
         }
+
+        #region Burn VFX & Floating HP Bar
+
+        private void ClearSwordMarkEffect()
+        {
+            _swordMarkTimer = 0f;
+            _swordMarkDps = 0f;
+            _swordMarkTickAccum = 0f;
+            _swordMarkStacks = 0;
+            if (_swordMarkVfxRoot != null)
+                _swordMarkVfxRoot.SetActive(false);
+        }
+
+        private void UpdateSwordMarkEffect()
+        {
+            if (_swordMarkTimer <= 0f || _swordMarkStacks <= 0)
+            {
+                if (_swordMarkVfxRoot != null && _swordMarkVfxRoot.activeSelf)
+                    ClearSwordMarkEffect();
+                return;
+            }
+
+            _swordMarkTimer -= Time.deltaTime;
+            _swordMarkTickAccum += Time.deltaTime;
+
+            while (_swordMarkTickAccum >= 0.5f && !_isDead)
+            {
+                _swordMarkTickAccum -= 0.5f;
+                TakeDamage(_swordMarkDps * 0.5f, true);
+            }
+
+            if (_isDead || _swordMarkVfxRoot == null) return;
+
+            if (_swordMarkTimer <= 0f)
+            {
+                ClearSwordMarkEffect();
+                UpdateHpBar(true);
+                return;
+            }
+
+            if (_swordMarkRingPivot != null)
+            {
+                float spinSpeed = _swordMarkStacks >= 2 ? 360f : 220f;
+                _swordMarkRingPivot.Rotate(0f, spinSpeed * Time.deltaTime, 0f);
+            }
+
+            if (_swordMarkBladeRenderers != null)
+            {
+                if (_swordMarkMpb == null) _swordMarkMpb = new MaterialPropertyBlock();
+                float fade = Mathf.Clamp01(_swordMarkTimer / 0.45f);
+                float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * 12f);
+                Color c1 = _swordMarkStacks >= 2
+                    ? Color.Lerp(new Color(0.58f, 0.25f, 1.0f, 0.92f * fade), new Color(0.32f, 0.88f, 1.0f, 0.95f * fade), pulse)
+                    : Color.Lerp(new Color(0.24f, 0.78f, 1.0f, 0.86f * fade), new Color(0.65f, 0.35f, 1.0f, 0.90f * fade), pulse);
+
+                for (int i = 0; i < _swordMarkBladeRenderers.Length; i++)
+                {
+                    if (_swordMarkBladeRenderers[i] != null && _swordMarkBladeRenderers[i].gameObject.activeSelf)
+                        SetColorBlock(_swordMarkBladeRenderers[i], _swordMarkMpb, c1);
+                }
+            }
+        }
+
+        private void BuildSwordMarkVfx()
+        {
+            EnsureSharedEnemyVfxAssets();
+
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                var c = transform.GetChild(i);
+                if (c.name == "__EnemySwordMarkVFX")
+                {
+                    if (Application.isPlaying) Destroy(c.gameObject);
+                    else DestroyImmediate(c.gameObject);
+                }
+            }
+
+            _swordMarkVfxRoot = new GameObject("__EnemySwordMarkVFX");
+            _swordMarkVfxRoot.transform.SetParent(transform, false);
+
+            float scaleMul = enemyType == EnemyType.OneHornDemon ? 1.24f : 1.0f;
+            var ringGo = new GameObject("SwordMarkRing");
+            ringGo.transform.SetParent(_swordMarkVfxRoot.transform, false);
+            ringGo.transform.localPosition = new Vector3(0f, 1.22f * scaleMul, 0f);
+            _swordMarkRingPivot = ringGo.transform;
+
+            _swordMarkBlades = new Transform[4];
+            _swordMarkBladeRenderers = new MeshRenderer[4];
+            float orbitR = 0.92f * scaleMul;
+
+            for (int i = 0; i < 4; i++)
+            {
+                float ang = i * 90f;
+                float rad = ang * Mathf.Deg2Rad;
+                Vector3 pos = new Vector3(Mathf.Cos(rad) * orbitR, 0f, Mathf.Sin(rad) * orbitR);
+                Quaternion rot = Quaternion.Euler(24f, -ang + 90f, -18f);
+                var mr = CreateVfxPart($"MarkBlade_{i}", _swordMarkRingPivot, pos, rot,
+                    new Vector3(0.11f * scaleMul, 0.92f * scaleMul, 0.20f * scaleMul), _sharedUnitCubeMesh, _sharedBurnAddMat);
+                _swordMarkBlades[i] = mr.transform;
+                _swordMarkBladeRenderers[i] = mr;
+            }
+
+            _swordMarkVfxRoot.SetActive(_swordMarkStacks > 0);
+        }
+
+        private IEnumerator SpawnSwordDetonateVfxRoutine(Vector3 centerPos)
+        {
+            EnsureSharedEnemyVfxAssets();
+
+            var root = new GameObject("SwordMarkDetonateVFX");
+            root.transform.position = centerPos;
+            root.transform.rotation = _cachedMainCam != null ? _cachedMainCam.transform.rotation : Quaternion.identity;
+
+            var slashA = CreateVfxPart("CrossSlashA", root.transform, Vector3.zero, Quaternion.Euler(0f, 0f, 45f), new Vector3(3.4f, 0.24f, 0.24f), _sharedUnitCubeMesh, _sharedBurnAddMat);
+            var slashB = CreateVfxPart("CrossSlashB", root.transform, Vector3.zero, Quaternion.Euler(0f, 0f, -45f), new Vector3(3.4f, 0.24f, 0.24f), _sharedUnitCubeMesh, _sharedBurnAddMat);
+            var burst = CreateVfxPart("BurstRing", root.transform, Vector3.zero, Quaternion.Euler(0f, 45f, 45f), Vector3.one * 0.6f, _sharedUnitCubeMesh, _sharedBurnAddMat);
+
+            var mpb = new MaterialPropertyBlock();
+            float dur = 0.32f;
+            float t = 0f;
+            while (t < dur && root != null)
+            {
+                t += Time.deltaTime;
+                float r = Mathf.Clamp01(t / dur);
+                float ease = 1f - (1f - r) * (1f - r);
+
+                if (_cachedMainCam != null)
+                    root.transform.rotation = _cachedMainCam.transform.rotation;
+
+                float crossLen = Mathf.Lerp(1.8f, 4.4f, ease);
+                float crossThick = Mathf.Lerp(0.30f, 0.04f, r);
+                slashA.transform.localScale = new Vector3(crossLen, crossThick, crossThick);
+                slashB.transform.localScale = new Vector3(crossLen, crossThick, crossThick);
+                burst.transform.localScale = Vector3.one * Mathf.Lerp(0.6f, 2.8f, ease);
+
+                Color c = Color.Lerp(new Color(0.55f, 0.95f, 1.0f, 1.0f), new Color(0.68f, 0.25f, 1.0f, 0f), r);
+                SetColorBlock(slashA, mpb, c);
+                SetColorBlock(slashB, mpb, c);
+                SetColorBlock(burst, mpb, new Color(1.0f, 0.88f, 0.35f, (1f - r) * 0.85f));
+                yield return null;
+            }
+
+            if (root != null) Destroy(root);
+        }
+
+        private void ClearBurnEffect()
+        {
+            _burnTimer = 0f;
+            _burnDps = 0f;
+            _burnTickAccum = 0f;
+            if (_burnVfxRoot != null)
+                _burnVfxRoot.SetActive(false);
+        }
+
+        private void UpdateBurnEffect()
+        {
+            if (_burnTimer <= 0f)
+            {
+                if (_burnVfxRoot != null && _burnVfxRoot.activeSelf)
+                    ClearBurnEffect();
+                return;
+            }
+
+            _burnTimer -= Time.deltaTime;
+            _burnTickAccum += Time.deltaTime;
+
+            while (_burnTickAccum >= 0.5f && !_isDead)
+            {
+                _burnTickAccum -= 0.5f;
+                TakeDamage(_burnDps * 0.5f, true);
+            }
+
+            if (_isDead || _burnVfxRoot == null) return;
+
+            if (_burnMpb == null) _burnMpb = new MaterialPropertyBlock();
+            float fade = Mathf.Clamp01(_burnTimer / 0.45f);
+            float scaleMul = enemyType == EnemyType.OneHornDemon ? 1.24f : 1.0f;
+            float time = Time.time;
+
+            // 3 lưỡi lửa bập bùng quanh thân quái
+            if (_burnFlameTransforms != null && _burnFlameRenderers != null)
+            {
+                for (int i = 0; i < _burnFlameTransforms.Length; i++)
+                {
+                    Transform ft = _burnFlameTransforms[i];
+                    MeshRenderer mr = _burnFlameRenderers[i];
+                    if (ft == null || mr == null) continue;
+
+                    float wave = Mathf.Sin(time * 16f + i * 2.1f);
+                    float sH = (0.86f + wave * 0.18f) * scaleMul * Mathf.Lerp(0.45f, 1.0f, fade);
+                    float sW = (0.90f - wave * 0.08f) * scaleMul * Mathf.Lerp(0.55f, 1.0f, fade);
+
+                    if (i == 0)
+                    {
+                        ft.localScale = new Vector3(1.22f * sW, 1.90f * sH, 1.22f * sW);
+                        ft.localRotation = Quaternion.Euler(wave * 5f, time * 55f, Mathf.Cos(time * 12f) * 5f);
+                        SetColorBlock(mr, _burnMpb, Color.Lerp(new Color(0.92f, 0.18f, 0.03f, 0.72f * fade), new Color(1.0f, 0.34f, 0.06f, 0.84f * fade), 0.5f + 0.5f * wave));
+                    }
+                    else if (i == 1)
+                    {
+                        ft.localScale = new Vector3(0.74f * sW, 1.48f * sH, 0.74f * sW);
+                        ft.localRotation = Quaternion.Euler(-wave * 6f, -time * 75f, 0f);
+                        SetColorBlock(mr, _burnMpb, new Color(1.0f, 0.76f, 0.20f, 0.90f * fade));
+                    }
+                    else
+                    {
+                        ft.localScale = new Vector3(0.58f * sW, 1.18f * sH, 0.58f * sW);
+                        ft.localRotation = Quaternion.Euler(10f + wave * 6f, time * 40f, -16f);
+                        SetColorBlock(mr, _burnMpb, new Color(1.0f, 0.44f, 0.08f, 0.80f * fade));
+                    }
+                }
+            }
+
+            // 3 tàn lửa xoáy bay lên liên tục
+            if (_burnEmberTransforms != null && _burnEmberRenderers != null)
+            {
+                for (int i = 0; i < _burnEmberTransforms.Length; i++)
+                {
+                    Transform et = _burnEmberTransforms[i];
+                    MeshRenderer mr = _burnEmberRenderers[i];
+                    if (et == null || mr == null) continue;
+
+                    float life = Mathf.Repeat(time * 1.35f + _burnEmberPhases[i], 1f);
+                    float ang = time * 3.8f + _burnEmberPhases[i] * Mathf.PI * 2f;
+                    float rad = Mathf.Lerp(0.45f, 0.22f, life) * scaleMul;
+                    et.localPosition = new Vector3(Mathf.Cos(ang) * rad, Mathf.Lerp(0.45f, 2.35f, life) * scaleMul, Mathf.Sin(ang) * rad);
+                    et.localScale = Vector3.one * (Mathf.Lerp(0.18f, 0.04f, life) * scaleMul);
+                    SetColorBlock(mr, _burnMpb, new Color(1.0f, Mathf.Lerp(0.85f, 0.35f, life), 0.14f, (1f - life) * fade));
+                }
+            }
+        }
+
+        private void BuildBurnVfx()
+        {
+            EnsureSharedEnemyVfxAssets();
+
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                var c = transform.GetChild(i);
+                if (c.name == "__EnemyBurnVFX")
+                {
+                    if (Application.isPlaying) Destroy(c.gameObject);
+                    else DestroyImmediate(c.gameObject);
+                }
+            }
+
+            _burnVfxRoot = new GameObject("__EnemyBurnVFX");
+            _burnVfxRoot.transform.SetParent(transform, false);
+
+            float scaleMul = enemyType == EnemyType.OneHornDemon ? 1.24f : 1.0f;
+
+            _burnFlameTransforms = new Transform[3];
+            _burnFlameRenderers = new MeshRenderer[3];
+
+            var mr0 = CreateVfxPart("BurnFlameOuter", _burnVfxRoot.transform, new Vector3(0f, 0.45f * scaleMul, 0f), Quaternion.identity, Vector3.one, _sharedBurnFlameMesh, _sharedBurnAlphaMat);
+            var mr1 = CreateVfxPart("BurnFlameCore", _burnVfxRoot.transform, new Vector3(0f, 0.55f * scaleMul, 0.04f), Quaternion.identity, Vector3.one, _sharedBurnFlameMesh, _sharedBurnAddMat);
+            var mr2 = CreateVfxPart("BurnFlameSide", _burnVfxRoot.transform, new Vector3(-0.24f * scaleMul, 0.78f * scaleMul, -0.04f), Quaternion.Euler(12f, 24f, -16f), Vector3.one, _sharedBurnFlameMesh, _sharedBurnAddMat);
+
+            _burnFlameTransforms[0] = mr0.transform; _burnFlameRenderers[0] = mr0;
+            _burnFlameTransforms[1] = mr1.transform; _burnFlameRenderers[1] = mr1;
+            _burnFlameTransforms[2] = mr2.transform; _burnFlameRenderers[2] = mr2;
+
+            _burnEmberTransforms = new Transform[3];
+            _burnEmberRenderers = new MeshRenderer[3];
+            _burnEmberPhases = new float[] { 0.0f, 0.33f, 0.67f };
+            for (int i = 0; i < 3; i++)
+            {
+                var emr = CreateVfxPart($"BurnEmber_{i}", _burnVfxRoot.transform, Vector3.up, Quaternion.identity, Vector3.one * 0.14f, _sharedUnitCubeMesh, _sharedBurnAddMat);
+                _burnEmberTransforms[i] = emr.transform;
+                _burnEmberRenderers[i] = emr;
+            }
+
+            _burnVfxRoot.SetActive(_burnTimer > 0f);
+        }
+
+        private void BuildHpBar()
+        {
+            EnsureSharedEnemyVfxAssets();
+
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                var c = transform.GetChild(i);
+                if (c.name == "__EnemyHpBar")
+                {
+                    if (Application.isPlaying) Destroy(c.gameObject);
+                    else DestroyImmediate(c.gameObject);
+                }
+            }
+
+            float barY = enemyType == EnemyType.OneHornDemon ? 3.50f
+                       : (enemyType == EnemyType.FlowerFlamethrower ? 2.70f : 2.65f);
+
+            var rootGo = new GameObject("__EnemyHpBar");
+            rootGo.transform.SetParent(transform, false);
+            rootGo.transform.localPosition = new Vector3(0f, barY, 0f);
+            _hpBarRoot = rootGo.transform;
+
+            if (_hpMpb == null) _hpMpb = new MaterialPropertyBlock();
+
+            var frameMr = CreateVfxPart("HpFrame", _hpBarRoot, new Vector3(0f, 0f, 0.020f), Quaternion.identity, new Vector3(1.58f, 0.24f, 0.02f), _sharedUnitCubeMesh, _sharedHpUnlitMat);
+            SetColorBlock(frameMr, _hpMpb, new Color(0.08f, 0.08f, 0.11f, 1f));
+
+            var bgMr = CreateVfxPart("HpBg", _hpBarRoot, new Vector3(0f, 0f, 0.00f), Quaternion.identity, new Vector3(1.48f, 0.16f, 0.015f), _sharedUnitCubeMesh, _sharedHpUnlitMat);
+            SetColorBlock(bgMr, _hpMpb, new Color(0.24f, 0.06f, 0.07f, 1f));
+
+            _hpGhostMr = CreateVfxPart("HpGhostFill", _hpBarRoot, new Vector3(0f, 0f, -0.015f), Quaternion.identity, new Vector3(HpBarWidth, HpBarHeight, 0.014f), _sharedUnitCubeMesh, _sharedHpUnlitMat);
+            _hpGhostTr = _hpGhostMr.transform;
+            SetColorBlock(_hpGhostMr, _hpMpb, new Color(1.0f, 0.82f, 0.28f, 1f));
+
+            _hpFillMr = CreateVfxPart("HpFill", _hpBarRoot, new Vector3(0f, 0f, -0.030f), Quaternion.identity, new Vector3(HpBarWidth, HpBarHeight, 0.014f), _sharedUnitCubeMesh, _sharedHpUnlitMat);
+            _hpFillTr = _hpFillMr.transform;
+            SetColorBlock(_hpFillMr, _hpMpb, new Color(0.95f, 0.18f, 0.16f, 1f));
+
+            _hpBurnIconMr = CreateVfxPart("BurnIcon", _hpBarRoot, new Vector3(-0.92f, 0f, -0.020f), Quaternion.Euler(0f, 0f, 45f), new Vector3(0.17f, 0.17f, 0.03f), _sharedUnitCubeMesh, _sharedHpUnlitMat);
+            _hpBurnIconTr = _hpBurnIconMr.transform;
+            _hpBurnIconTr.gameObject.SetActive(false);
+
+            var textGo = new GameObject("HpText");
+            textGo.transform.SetParent(_hpBarRoot, false);
+            textGo.transform.localPosition = new Vector3(0f, 0.15f, -0.032f);
+            _hpTextMesh = textGo.AddComponent<TextMesh>();
+            if (_hpTextMesh.font == null)
+                _hpTextMesh.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            _hpTextMesh.anchor = TextAnchor.LowerCenter;
+            _hpTextMesh.alignment = TextAlignment.Center;
+            _hpTextMesh.fontSize = 36;
+            _hpTextMesh.characterSize = 0.042f;
+            _hpTextMesh.fontStyle = FontStyle.Bold;
+            _hpTextMesh.color = Color.white;
+            var tmr = textGo.GetComponent<MeshRenderer>();
+            if (tmr != null)
+            {
+                tmr.shadowCastingMode = ShadowCastingMode.Off;
+                tmr.receiveShadows = false;
+            }
+
+            _lastDisplayedHp = -1;
+            _lastDisplayedBurn = false;
+            _lastDisplayedSwordStacks = 0;
+            UpdateHpBar(true);
+        }
+
+        private void UpdateHpBar(bool forceImmediate)
+        {
+            if (_hpBarRoot == null) return;
+
+            if (_isDead)
+            {
+                if (_hpBarRoot.gameObject.activeSelf)
+                    _hpBarRoot.gameObject.SetActive(false);
+                return;
+            }
+
+            if (_cachedMainCam == null)
+                _cachedMainCam = Camera.main;
+
+            if (_cachedMainCam != null)
+            {
+                Vector3 camDiff = _cachedMainCam.transform.position - transform.position;
+                bool inRange = camDiff.sqrMagnitude <= 42f * 42f;
+                if (_hpBarRoot.gameObject.activeSelf != inRange)
+                    _hpBarRoot.gameObject.SetActive(inRange);
+                if (!inRange) return;
+
+                _hpBarRoot.rotation = _cachedMainCam.transform.rotation;
+            }
+            else if (!_hpBarRoot.gameObject.activeSelf)
+            {
+                _hpBarRoot.gameObject.SetActive(true);
+            }
+
+            float targetRatio = maxHp > 0.001f ? Mathf.Clamp01(currentHp / maxHp) : 0f;
+            if (forceImmediate || _displayHpRatio < targetRatio)
+                _displayHpRatio = targetRatio;
+            else if (_displayHpRatio > targetRatio)
+                _displayHpRatio = Mathf.MoveTowards(_displayHpRatio, targetRatio, 1.35f * Time.deltaTime);
+
+            if (_hpMpb == null) _hpMpb = new MaterialPropertyBlock();
+            bool isBurning = _burnTimer > 0f;
+            int swordStacks = _swordMarkTimer > 0f ? _swordMarkStacks : 0;
+            bool hasSwordMark = swordStacks > 0;
+            bool showIcon = isBurning || hasSwordMark;
+
+            if (_hpFillTr != null && _hpFillMr != null)
+            {
+                float fillW = Mathf.Max(0.0001f, HpBarWidth * targetRatio);
+                _hpFillTr.localScale = new Vector3(targetRatio > 0.001f ? fillW : 0f, HpBarHeight, 0.014f);
+                _hpFillTr.localPosition = new Vector3(-HpBarWidth * 0.5f + fillW * 0.5f, 0f, -0.030f);
+
+                Color fillCol = isBurning
+                    ? Color.Lerp(new Color(1.0f, 0.38f, 0.06f, 1f), new Color(1.0f, 0.72f, 0.16f, 1f), 0.5f + 0.5f * Mathf.Sin(Time.time * 14f))
+                    : hasSwordMark
+                    ? Color.Lerp(new Color(0.85f, 0.16f, 0.42f, 1f), new Color(0.55f, 0.35f, 0.98f, 1f), 0.5f + 0.5f * Mathf.Sin(Time.time * 10f))
+                    : new Color(0.95f, 0.18f, 0.16f, 1f);
+                SetColorBlock(_hpFillMr, _hpMpb, fillCol);
+            }
+
+            if (_hpGhostTr != null)
+            {
+                float ghostW = Mathf.Max(0.0001f, HpBarWidth * _displayHpRatio);
+                _hpGhostTr.localScale = new Vector3(_displayHpRatio > 0.001f ? ghostW : 0f, HpBarHeight, 0.014f);
+                _hpGhostTr.localPosition = new Vector3(-HpBarWidth * 0.5f + ghostW * 0.5f, 0f, -0.015f);
+            }
+
+            if (_hpBurnIconTr != null && _hpBurnIconMr != null)
+            {
+                if (_hpBurnIconTr.gameObject.activeSelf != showIcon)
+                    _hpBurnIconTr.gameObject.SetActive(showIcon);
+                if (showIcon)
+                {
+                    float pulse = 1f + Mathf.Sin(Time.time * 16f) * 0.18f;
+                    _hpBurnIconTr.localScale = new Vector3(0.17f * pulse, 0.17f * pulse, 0.03f);
+                    Color iconCol = isBurning
+                        ? Color.Lerp(new Color(1.0f, 0.42f, 0.08f, 1f), new Color(1.0f, 0.88f, 0.24f, 1f), 0.5f + 0.5f * Mathf.Sin(Time.time * 12f))
+                        : Color.Lerp(new Color(0.28f, 0.85f, 1.0f, 1f), new Color(0.72f, 0.32f, 1.0f, 1f), 0.5f + 0.5f * Mathf.Sin(Time.time * 12f));
+                    SetColorBlock(_hpBurnIconMr, _hpMpb, iconCol);
+                }
+            }
+
+            int hpInt = Mathf.CeilToInt(currentHp);
+            int maxInt = Mathf.CeilToInt(maxHp);
+            if (_hpTextMesh != null && (hpInt != _lastDisplayedHp || isBurning != _lastDisplayedBurn || swordStacks != _lastDisplayedSwordStacks || forceImmediate))
+            {
+                _lastDisplayedHp = hpInt;
+                _lastDisplayedBurn = isBurning;
+                _lastDisplayedSwordStacks = swordStacks;
+
+                if (isBurning && hasSwordMark)
+                {
+                    _hpTextMesh.text = $"{hpInt}/{maxInt} [CHÁY|KIẾM x{swordStacks}]";
+                    _hpTextMesh.color = new Color(1.0f, 0.82f, 0.32f, 1f);
+                }
+                else if (isBurning)
+                {
+                    _hpTextMesh.text = $"{hpInt}/{maxInt} [CHÁY]";
+                    _hpTextMesh.color = new Color(1.0f, 0.82f, 0.32f, 1f);
+                }
+                else if (hasSwordMark)
+                {
+                    _hpTextMesh.text = $"{hpInt}/{maxInt} [KIẾM x{swordStacks}]";
+                    _hpTextMesh.color = new Color(0.62f, 0.90f, 1.0f, 1f);
+                }
+                else
+                {
+                    _hpTextMesh.text = $"{hpInt}/{maxInt}";
+                    _hpTextMesh.color = Color.white;
+                }
+            }
+        }
+
+        private static void EnsureSharedEnemyVfxAssets()
+        {
+            if (_sharedUnitCubeMesh == null)
+            {
+                var tmp = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                _sharedUnitCubeMesh = tmp.GetComponent<MeshFilter>().sharedMesh;
+                DestroyImmediate(tmp);
+            }
+
+            if (_sharedBurnFlameMesh == null)
+                _sharedBurnFlameMesh = BuildBurnFlameMesh();
+
+            Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            if (_sharedBurnAlphaMat == null)
+                _sharedBurnAlphaMat = CreateSharedUnlitMat(unlit, true, false);
+            if (_sharedBurnAddMat == null)
+                _sharedBurnAddMat = CreateSharedUnlitMat(unlit, true, true);
+            if (_sharedHpUnlitMat == null)
+                _sharedHpUnlitMat = CreateSharedUnlitMat(unlit, false, false);
+        }
+
+        private static Mesh BuildBurnFlameMesh()
+        {
+            const int levels = 3;
+            float[] yVals = { 0.00f, 0.24f, 0.62f, 1.00f };
+            float[] rVals = { 0.36f, 0.48f, 0.26f, 0.00f };
+            float[] twistDeg = { 0f, 18f, 36f, 54f };
+
+            var verts = new Vector3[(levels + 1) * 4];
+            var tris = new int[levels * 24];
+
+            for (int l = 0; l <= levels; l++)
+            {
+                float y = yVals[l];
+                float r = rVals[l];
+                float twist = twistDeg[l] * Mathf.Deg2Rad;
+                int vi = l * 4;
+                for (int k = 0; k < 4; k++)
+                {
+                    float ang = twist + k * (Mathf.PI * 0.5f);
+                    verts[vi + k] = new Vector3(Mathf.Cos(ang) * r, y, Mathf.Sin(ang) * r);
+                }
+            }
+
+            int ti = 0;
+            for (int l = 0; l < levels; l++)
+            {
+                int a = l * 4;
+                int b = (l + 1) * 4;
+                for (int k = 0; k < 4; k++)
+                {
+                    int kNext = (k + 1) & 3;
+                    tris[ti++] = a + k;
+                    tris[ti++] = b + k;
+                    tris[ti++] = b + kNext;
+
+                    tris[ti++] = a + k;
+                    tris[ti++] = b + kNext;
+                    tris[ti++] = a + kNext;
+                }
+            }
+
+            for (int i = 0; i < verts.Length; i++)
+            {
+                Vector3 v = verts[i];
+                if (float.IsNaN(v.x) || float.IsInfinity(v.x) ||
+                    float.IsNaN(v.y) || float.IsInfinity(v.y) ||
+                    float.IsNaN(v.z) || float.IsInfinity(v.z))
+                    verts[i] = Vector3.zero;
+            }
+
+            var mesh = new Mesh { name = "EnemyBurnFlameMesh" };
+            mesh.vertices = verts;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        private static Material CreateSharedUnlitMat(Shader shader, bool transparent, bool additive)
+        {
+            var mat = new Material(shader);
+            if (transparent)
+            {
+                mat.SetFloat("_Surface", 1f);
+                mat.SetFloat("_Blend", additive ? 2f : 0f);
+                mat.SetInt("_Cull", (int)CullMode.Off);
+                mat.SetOverrideTag("RenderType", "Transparent");
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                mat.SetInt("_DstBlend", (int)(additive ? BlendMode.One : BlendMode.OneMinusSrcAlpha));
+                mat.SetInt("_ZWrite", 0);
+                mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                mat.renderQueue = (int)RenderQueue.Transparent + (additive ? 1 : 0);
+            }
+            else
+            {
+                mat.SetFloat("_Surface", 0f);
+                mat.SetInt("_Cull", (int)CullMode.Back);
+                mat.SetOverrideTag("RenderType", "Opaque");
+                mat.SetInt("_ZWrite", 1);
+                mat.renderQueue = (int)RenderQueue.Geometry;
+            }
+            mat.SetColor(BaseColorId, Color.white);
+            mat.color = Color.white;
+            return mat;
+        }
+
+        private static MeshRenderer CreateVfxPart(string name, Transform parent, Vector3 localPos, Quaternion localRot, Vector3 localScale, Mesh mesh, Material mat)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = localRot;
+            go.transform.localScale = localScale;
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            return mr;
+        }
+
+        private static void SetColorBlock(Renderer r, MaterialPropertyBlock mpb, Color col)
+        {
+            if (r == null) return;
+            mpb.SetColor(BaseColorId, col);
+            mpb.SetColor(ColorId, col);
+            r.SetPropertyBlock(mpb);
+        }
+
+        #endregion
 
         #region Enemy Skills & Attacks
 
@@ -406,12 +1190,15 @@ namespace Shaderwing
             for (int i = transform.childCount - 1; i >= 0; i--)
             {
                 var c = transform.GetChild(i);
-                if (c.name == "__EnemyBody")
+                if (c.name == "__EnemyBody" || c.name == "__EnemyHpBar" || c.name == "__EnemyBurnVFX" || c.name == "__EnemySwordMarkVFX")
                 {
                     if (Application.isPlaying) Destroy(c.gameObject);
                     else DestroyImmediate(c.gameObject);
                 }
             }
+            _burnVfxRoot = null;
+            _swordMarkVfxRoot = null;
+            _hpBarRoot = null;
 
             _bodyRoot = new GameObject("__EnemyBody").transform;
             _bodyRoot.SetParent(transform, false);
@@ -430,6 +1217,8 @@ namespace Shaderwing
                     BuildFlowerFlamethrower(urpLit);
                     break;
             }
+
+            BuildHpBar();
         }
 
         private void BuildArmoredSkeleton(Shader shader)
@@ -637,10 +1426,25 @@ namespace Shaderwing
             return go;
         }
 
+        private static readonly Dictionary<string, Material> _sharedMatCache = new Dictionary<string, Material>();
+
         private Material MakeMat(Shader shader, Color baseColor, Color? emission = null, float metallic = 0f, float smoothness = 0.2f)
         {
+            Color em = emission ?? Color.black;
+            string key = string.Concat(
+                shader != null ? shader.name : "null", "|",
+                Mathf.RoundToInt(baseColor.r * 255f), ",", Mathf.RoundToInt(baseColor.g * 255f), ",",
+                Mathf.RoundToInt(baseColor.b * 255f), ",", Mathf.RoundToInt(baseColor.a * 255f), "|",
+                emission.HasValue ? "1" : "0", "|",
+                Mathf.RoundToInt(em.r * 100f), ",", Mathf.RoundToInt(em.g * 100f), ",", Mathf.RoundToInt(em.b * 100f), "|",
+                Mathf.RoundToInt(metallic * 100f), "|", Mathf.RoundToInt(smoothness * 100f));
+
+            if (_sharedMatCache.TryGetValue(key, out Material cached) && cached != null)
+                return cached;
+
             var mat = new Material(shader);
             mat.color = baseColor;
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseColor);
             if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
             if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
             if (emission.HasValue)
@@ -648,6 +1452,7 @@ namespace Shaderwing
                 mat.EnableKeyword("_EMISSION");
                 mat.SetColor("_EmissionColor", emission.Value);
             }
+            _sharedMatCache[key] = mat;
             return mat;
         }
 

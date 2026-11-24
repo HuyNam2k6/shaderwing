@@ -33,7 +33,6 @@ Shader "Shaderwing/VoxelWorldLit"
             #pragma fragment frag
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
-            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile_fragment _ _SHADOWS_SOFT
             #pragma multi_compile_fog
 
@@ -74,31 +73,6 @@ Shader "Shaderwing/VoxelWorldLit"
                 return frac((p.x + p.y) * p.z);
             }
 
-            float ValueNoise3D(float3 p)
-            {
-                float3 i = floor(p);
-                float3 f = frac(p);
-                f = f * f * (3.0 - 2.0 * f);
-
-                float n000 = Hash31(i + float3(0, 0, 0));
-                float n100 = Hash31(i + float3(1, 0, 0));
-                float n010 = Hash31(i + float3(0, 1, 0));
-                float n110 = Hash31(i + float3(1, 1, 0));
-                float n001 = Hash31(i + float3(0, 0, 1));
-                float n101 = Hash31(i + float3(1, 0, 1));
-                float n011 = Hash31(i + float3(0, 1, 1));
-                float n111 = Hash31(i + float3(1, 1, 1));
-
-                float nx00 = lerp(n000, n100, f.x);
-                float nx10 = lerp(n010, n110, f.x);
-                float nx01 = lerp(n001, n101, f.x);
-                float nx11 = lerp(n011, n111, f.x);
-
-                float nxy0 = lerp(nx00, nx10, f.y);
-                float nxy1 = lerp(nx01, nx11, f.y);
-                return lerp(nxy0, nxy1, f.z);
-            }
-
             Varyings vert(Attributes IN)
             {
                 Varyings OUT;
@@ -136,8 +110,8 @@ Shader "Shaderwing/VoxelWorldLit"
                 }
                 else
                 {
-                    float nFine = ValueNoise3D(posWS * _GrainScale);
-                    float nMacro = ValueNoise3D(posWS * (_GrainScale * 0.28) + 17.3);
+                    float nFine = Hash31(floor(posWS * _GrainScale));
+                    float nMacro = Hash31(floor(posWS * (_GrainScale * 0.28) + 17.3));
                     float grain = ((nFine * 0.65 + nMacro * 0.35) - 0.5) * 2.0;
                     albedo *= (1.0 + grain * _GrainStrength);
 

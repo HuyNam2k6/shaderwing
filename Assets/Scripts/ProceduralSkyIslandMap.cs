@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -29,9 +30,9 @@ namespace Shaderwing.Procedural
         public Shader customVoxelShader;
 
         private const string MapContainerName = "__GeneratedSkyIsland512";
-        private const int MinY = -18;
+        private const int MinY = -26;
         private const int MaxY = 52;
-        private const int ChunkGridDiv = 4; // Chia 4x4 = 16 Chunk để tối ưu Frustum Culling & Collider
+        private const int ChunkGridDiv = 8; // Chia 8x8 = 64 Chunk (64m x 64m) -> Frustum Culling & Đục hố siêu mượt!
 
         private enum BlockType : byte
         {
@@ -88,6 +89,8 @@ namespace Shaderwing.Procedural
             }
         }
 
+        public static ProceduralSkyIslandMap ActiveInstance { get; private set; }
+
         private BlockType[,,] _voxels;
         private int _sizeX, _sizeY, _sizeZ;
         private int[,] _surfaceY;
@@ -101,6 +104,30 @@ namespace Shaderwing.Procedural
         private readonly List<FloatingLantern> _floatingLanterns = new List<FloatingLantern>();
         private Mesh _unitCubeMesh;
 
+        private Transform _containerTransform;
+        private Transform _debrisContainer;
+        private Dictionary<BlockType, Material> _sharedMats;
+        private GameObject[,] _chunkObjects;
+        private List<Mesh>[,] _chunkMeshes;
+        private int _chunkStepX, _chunkStepZ;
+
+        private struct PendingCraterRestore
+        {
+            public BlockType OriginalBlock;
+            public float RestoreAtTime;
+        }
+
+        private readonly Dictionary<Vector3Int, PendingCraterRestore> _activeCraterCells = new Dictionary<Vector3Int, PendingCraterRestore>();
+        private readonly List<Vector3Int> _expiredKeysBuffer = new List<Vector3Int>();
+        private readonly HashSet<Vector2Int> _pendingChunkRebuilds = new HashSet<Vector2Int>();
+        private readonly List<Vector2Int> _chunkRebuildWorkList = new List<Vector2Int>();
+        private readonly Stack<GameObject> _debrisPool = new Stack<GameObject>();
+        private int _activeDebrisCount;
+
+        private const int MaxChunkRebuildsPerFrame = 4;
+        private const int MaxActiveCraterDebris = 72;
+        private const int MaxActiveCraterCellsCap = 650;
+
         private struct FloatingLantern
         {
             public Transform Transform;
@@ -113,16 +140,26 @@ namespace Shaderwing.Procedural
 
         private void OnEnable()
         {
+            ActiveInstance = this;
             RebuildMap();
         }
 
         private void OnDisable()
         {
+            if (ActiveInstance == this) ActiveInstance = null;
             CleanupGeneratedResources();
         }
 
         private void Update()
         {
+            if (Application.isPlaying)
+            {
+                if (_activeCraterCells.Count > 0)
+                    ProcessExpiredCraterRestores();
+                if (_pendingChunkRebuilds.Count > 0)
+                    FlushPendingChunkRebuilds();
+            }
+
             if (_floatingLanterns.Count == 0) return;
             float t = Application.isPlaying ? Time.time : Time.realtimeSinceStartup;
             for (int i = 0; i < _floatingLanterns.Count; i++)
@@ -135,6 +172,12 @@ namespace Shaderwing.Procedural
                 fl.Transform.localPosition = fl.BasePos + new Vector3(swayX, bob, swayZ);
                 fl.Transform.localRotation = Quaternion.Euler(0f, (t * 8f + fl.Phase * 30f) % 360f, Mathf.Sin(t * fl.Speed + fl.Phase) * 3.5f);
             }
+        }
+
+        private void LateUpdate()
+        {
+            if (Application.isPlaying && _pendingChunkRebuilds.Count > 0)
+                FlushPendingChunkRebuilds();
         }
 
         [ContextMenu("Rebuild 512x512 Map")]
@@ -165,7 +208,7 @@ namespace Shaderwing.Procedural
             BuildCliffWaterfalls();
             BuildBiomeForestsBouldersAndFlowers();
 
-            // 3. Sinh Mesh chia 4x4 Chunk + Face-Culling + Đèn lồng bay + Mây + Mặt trời + SkyDome + VFX
+            // 3. Sinh Mesh chia 8x8 Chunk + Face-Culling + Đèn lồng bay + Mây + Mặt trời + SkyDome + VFX
             BuildChunkedMeshesAndAtmosphere();
 
             if (applySunsetAtmosphere)
@@ -174,7 +217,39 @@ namespace Shaderwing.Procedural
 
         private void CleanupGeneratedResources()
         {
+            StopAllCoroutines();
+            _activeCraterCells.Clear();
+            _expiredKeysBuffer.Clear();
+            _pendingChunkRebuilds.Clear();
+            _chunkRebuildWorkList.Clear();
+            _debrisPool.Clear();
+            _activeDebrisCount = 0;
             _floatingLanterns.Clear();
+            _containerTransform = null;
+            _debrisContainer = null;
+            _sharedMats = null;
+
+            if (_chunkMeshes != null)
+            {
+                for (int x = 0; x < ChunkGridDiv; x++)
+                {
+                    for (int z = 0; z < ChunkGridDiv; z++)
+                    {
+                        var list = _chunkMeshes[x, z];
+                        if (list == null) continue;
+                        for (int m = 0; m < list.Count; m++)
+                        {
+                            if (list[m] == null) continue;
+                            if (Application.isPlaying) Destroy(list[m]);
+                            else DestroyImmediate(list[m]);
+                        }
+                        list.Clear();
+                    }
+                }
+                _chunkMeshes = null;
+            }
+            _chunkObjects = null;
+
             for (int i = transform.childCount - 1; i >= 0; i--)
             {
                 var child = transform.GetChild(i);
@@ -368,16 +443,16 @@ namespace Shaderwing.Procedural
                         topY = Mathf.Max(topY, 6);
                         _surfaceY[gx, gz] = topY;
                         SetCell(cx, topY, cz, BlockType.Water);
-                        for (int y = topY - 1; y >= MinY + 4; y--)
+                        for (int y = topY - 1; y >= MinY + 2; y--)
                             SetCell(cx, y, cz, BlockType.Stone);
                         continue;
                     }
 
                     _surfaceY[gx, gz] = topY;
 
-                    // Đáy vách đá sâu xuống tầng mây (tạo viền đảo bay hùng vĩ)
-                    int bottomY = -Mathf.RoundToInt(Mathf.Lerp(17f, 6f, distM / maxDist) + Mathf.PerlinNoise(wx * 0.05f, wz * 0.05f) * 5f);
-                    bottomY = Mathf.Max(bottomY, MinY);
+                    // Đáy vách đá dày 14-26m xuống tầng mây (chống đục thủng xuống hư không kể cả vùng rìa đảo)
+                    int bottomY = -Mathf.RoundToInt(Mathf.Lerp(24f, 14f, distM / maxDist) + Mathf.PerlinNoise(wx * 0.05f, wz * 0.05f) * 3f);
+                    bottomY = Mathf.Clamp(bottomY, MinY, -14);
 
                     if (isWater)
                     {
@@ -419,37 +494,37 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            // Cây xanh trên đảo nhỏ giữa Hồ Lớn (-12m, -78m => cx = -6, cz = -39)
-            SpawnTreeAtCell(-6, 3, -39, BlockType.GreenLeaf, BlockType.GreenLeafDark, 3);
+            // Cây xanh cao trên đảo nhỏ giữa Hồ Lớn (-12m, -78m => cx = -6, cz = -39)
+            SpawnTreeAtCell(-6, 3, -39, BlockType.GreenLeaf, BlockType.GreenLeafDark, 6);
         }
 
         private void BuildCentralSakuraZone80x80()
         {
-            // Khu trung tâm 80x80m: bán kính 24 ô sạch cây thường để tôn vinh Cây Thần Hoa Anh Đào Cổ Thụ cân đối ~30m
+            // Khu trung tâm 80x80m: bán kính 24 ô sạch cây thường để tôn vinh Cây Thần Hoa Anh Đào Cổ Thụ tuyệt đẹp ~32-34m
             MarkBlocked(0, 0, 24);
 
             System.Random rng = new System.Random(8888);
 
-            // 1. Gò đá rêu bậc thang gọn gàng (r <= 7.8m, cao y=1..3m — chừa rất thoáng điểm spawn (0, 3, -18))
+            // 1. Gò đá rêu bậc thang (r <= 8.2m, cao y=1..3m — chừa rất thoáng điểm spawn (0, 3, -18))
             float MoundDistance(float mx, float mz) =>
                 Mathf.Sqrt(mx * mx + mz * mz) + (Mathf.PerlinNoise(mx * 0.32f + 4.1f, mz * 0.32f + 4.1f) - 0.5f) * 2.1f;
 
             int MoundStepHeight(float d) =>
-                d < 3.4f ? 3 : (d < 5.6f ? 2 : 1);
+                d < 3.6f ? 3 : (d < 5.8f ? 2 : 1);
 
             for (int x = -9; x <= 9; x++)
             {
                 for (int z = -9; z <= 9; z++)
                 {
                     float d = MoundDistance(x, z);
-                    if (d > 7.8f) continue;
+                    if (d > 8.2f) continue;
 
                     int stepH = MoundStepHeight(d);
-                    int yMin = d < 3.0f ? 2 : 1;
+                    int yMin = d < 3.2f ? 2 : 1;
                     for (int y = yMin; y <= stepH; y++)
                     {
                         BlockType bt;
-                        if (y == stepH && d < 7.2f && Mathf.PerlinNoise(x * 0.42f + 11f, z * 0.42f + 11f) > 0.38f)
+                        if (y == stepH && d < 7.6f && Mathf.PerlinNoise(x * 0.42f + 11f, z * 0.42f + 11f) > 0.38f)
                         {
                             bt = (y == 3) ? BlockType.GrassLight : (((x + z) & 1) == 0 ? BlockType.Grass : BlockType.GreenLeaf);
                         }
@@ -466,7 +541,7 @@ namespace Shaderwing.Procedural
                     }
 
                     // Hoa & bụi cỏ xanh mọc quanh bậc đá cổ thụ
-                    if (d >= 2.6f && d <= 7.4f && rng.NextDouble() < 0.34)
+                    if (d >= 2.7f && d <= 7.8f && rng.NextDouble() < 0.36)
                     {
                         int rKind = rng.Next(4);
                         if (rKind == 3)
@@ -485,7 +560,7 @@ namespace Shaderwing.Procedural
             }
 
             // 4 trụ đèn đá trên các bậc gò đá quanh gốc Đại thụ
-            float[] pedestalRadii = { 7.0f, 5.2f, 7.0f, 5.2f };
+            float[] pedestalRadii = { 7.4f, 5.4f, 7.4f, 5.4f };
             float[] pedestalDegs = { 35f, 125f, 215f, 305f };
             for (int i = 0; i < pedestalRadii.Length; i++)
             {
@@ -493,27 +568,27 @@ namespace Shaderwing.Procedural
                 float lx = Mathf.Cos(radAngle) * pedestalRadii[i];
                 float lz = Mathf.Sin(radAngle) * pedestalRadii[i];
                 float ld = MoundDistance(Mathf.Round(lx), Mathf.Round(lz));
-                float baseTopY = (ld <= 7.8f ? MoundStepHeight(ld) : 0) + 0.5f;
+                float baseTopY = (ld <= 8.2f ? MoundStepHeight(ld) : 0) + 0.5f;
                 AddGroundSakuraLantern(new Vector3(lx, baseTopY, lz));
             }
 
-            // 2. Thảm cánh hoa Anh Đào rụng (110 cụm) + 32 bụi hoa/rêu quanh quảng trường (r = 7.8..24m)
-            for (int i = 0; i < 110; i++)
+            // 2. Thảm cánh hoa Anh Đào rụng (120 cụm) + 34 bụi hoa/rêu quanh quảng trường (r = 8.2..24.5m)
+            for (int i = 0; i < 120; i++)
             {
                 float ang = (float)(rng.NextDouble() * Mathf.PI * 2f);
-                float r = 7.8f + (float)(rng.NextDouble() * 16.2f);
+                float r = 8.2f + (float)(rng.NextDouble() * 16.3f);
                 float px = Mathf.Cos(ang) * r;
                 float pz = Mathf.Sin(ang) * r;
-                float s = 0.50f + (float)(rng.NextDouble() * 1.05f);
+                float s = 0.52f + (float)(rng.NextDouble() * 1.05f);
                 BlockType petalType = i % 5 == 0 ? BlockType.SakuraLeafDeep : (i % 2 == 0 ? BlockType.SakuraLeafLight : BlockType.SakuraLeaf);
                 AddExtraWorldBox(petalType, new Vector3(px, 0.54f, pz),
                     Quaternion.Euler(0f, (float)(rng.NextDouble() * 90f), 0f), new Vector3(s, 0.08f, s));
             }
 
-            for (int i = 0; i < 32; i++)
+            for (int i = 0; i < 34; i++)
             {
                 float ang = (float)(rng.NextDouble() * Mathf.PI * 2f);
-                float r = 8.4f + (float)(rng.NextDouble() * 15.6f);
+                float r = 8.6f + (float)(rng.NextDouble() * 15.8f);
                 float fx = Mathf.Cos(ang) * r;
                 float fz = Mathf.Sin(ang) * r;
                 int k = i % 4;
@@ -530,19 +605,19 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            // 3. Thân cây cổ thụ thanh thoát hơn (y = 3..12.5m) + 6 Rễ bạnh ôm gò đá
+            // 3. Thân cây cổ thụ duy nhất tinh xảo (y = 3..12.5m) + 6 Rễ bạnh (5.6..7.0m)
             Vector3 TrunkCenterAtY(float wy)
             {
                 float t = Mathf.Clamp01((wy - 3f) / 9.5f);
-                float cx = Mathf.Sin(t * Mathf.PI * 0.8f) * 1.1f;
-                float cz = Mathf.Cos(t * Mathf.PI * 0.6f) * 0.6f - 0.4f;
+                float cx = Mathf.Sin(t * Mathf.PI * 0.8f) * 1.15f;
+                float cz = Mathf.Cos(t * Mathf.PI * 0.6f) * 0.65f - 0.4f;
                 return new Vector3(cx, wy, cz);
             }
 
-            for (int y = 3; y <= 12; y++)
+            for (int y = 3; y <= 13; y++)
             {
                 Vector3 cPos = TrunkCenterAtY(y);
-                float rad = y <= 5 ? 2.3f : (y <= 8 ? 1.8f : 1.45f);
+                float rad = y <= 5 ? 2.4f : (y <= 8 ? 1.85f : 1.5f);
                 int rInt = Mathf.CeilToInt(rad);
 
                 for (int dx = -rInt; dx <= rInt; dx++)
@@ -560,14 +635,14 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            // 6 Rễ bạnh tỏa từ thân xuống gò đá (r = 5.4..6.8m)
-            Vector3 rootStartCenter = TrunkCenterAtY(5.6f);
+            // 6 Rễ bạnh tỏa từ thân xuống gò đá (r = 5.6..7.0m)
+            Vector3 rootStartCenter = TrunkCenterAtY(5.8f);
             for (int i = 0; i < 6; i++)
             {
                 float jitter = (float)(rng.NextDouble() * 14.0 - 7.0);
                 float ang = (i * 60f + 15f + jitter) * Mathf.Deg2Rad;
-                float rEnd = 5.4f + (float)(rng.NextDouble() * 1.4f);
-                Vector3 rStart = new Vector3(rootStartCenter.x + Mathf.Cos(ang) * 1.4f, 5.6f, rootStartCenter.z + Mathf.Sin(ang) * 1.4f);
+                float rEnd = 5.6f + (float)(rng.NextDouble() * 1.4f);
+                Vector3 rStart = new Vector3(rootStartCenter.x + Mathf.Cos(ang) * 1.4f, 5.8f, rootStartCenter.z + Mathf.Sin(ang) * 1.4f);
                 Vector3 rEndPos = new Vector3(Mathf.Cos(ang) * rEnd, 1.6f, Mathf.Sin(ang) * rEnd);
 
                 int rSteps = 8;
@@ -576,93 +651,92 @@ namespace Shaderwing.Procedural
                     float r = s / (float)rSteps;
                     Vector3 p = Vector3.Lerp(rStart, rEndPos, r);
                     p.y += Mathf.Sin(r * Mathf.PI) * 0.7f;
-                    float thick = Mathf.Lerp(1.35f, 0.72f, r);
+                    float thick = Mathf.Lerp(1.38f, 0.74f, r);
                     BlockType rootMat = (s % 3 == 0 && rng.NextDouble() < 0.25) ? BlockType.GreenLeaf : ((s & 1) == 0 ? BlockType.WoodDark : BlockType.Wood);
                     AddExtraWorldBox(rootMat, p, Quaternion.identity, Vector3.one * thick);
                 }
             }
 
-            // 4. 8 Cành Chính + 8 Cành Thứ Cấp + 1 Cành Ngọn (vươn 10.5..14.5m gọn đẹp, thoáng dáng)
+            // 4. 8 Cành Chính + 8 Cành Thứ Cấp + 1 Cành Ngọn (vươn 11..15m cân đối, thoáng đẹp)
             var vineAnchors = new List<Vector3>();
             var lanternAnchors = new List<Vector3>();
 
-            // 4 Cành tầng thấp vươn rộng (y = 9.5..10.5 -> r = 11.5..14.5m, y = 12.8..15.0m)
+            // 4 Cành tầng thấp vươn rộng (r = 12..15m, y = 13.0..15.2m)
             for (int i = 0; i < 4; i++)
             {
                 float deg = i * 90f + 18f + (float)(rng.NextDouble() * 10.0 - 5.0);
                 float ang = deg * Mathf.Deg2Rad;
-                float startY = 9.5f + (i % 2) * 0.8f;
+                float startY = 9.8f + (i % 2) * 0.8f;
                 Vector3 cStart = TrunkCenterAtY(startY) + new Vector3(Mathf.Cos(ang) * 1.0f, 0f, Mathf.Sin(ang) * 1.0f);
-                float reach = 11.5f + (float)(rng.NextDouble() * 3.0f);
-                float tipY = 12.8f + (float)(rng.NextDouble() * 2.2f);
+                float reach = 12.0f + (float)(rng.NextDouble() * 3.0f);
+                float tipY = 13.0f + (float)(rng.NextDouble() * 2.2f);
                 Vector3 cEnd = new Vector3(Mathf.Cos(ang) * reach, tipY, Mathf.Sin(ang) * reach);
 
                 float phase = i * 1.3f;
-                AddGnarledBranch(cStart, cEnd, 1.6f, 1.25f, 0.65f, 13, phase, vineAnchors, lanternAnchors, true, true);
+                AddGnarledBranch(cStart, cEnd, 1.7f, 1.30f, 0.66f, 13, phase, vineAnchors, lanternAnchors, true, true);
 
-                // 2 cành thứ cấp rẽ trái/phải từ mỗi cành tầng thấp
                 float[] forkRatios = { 0.52f, 0.68f };
                 float[] forkSign = { -1f, 1f };
                 for (int f = 0; f < 2; f++)
                 {
                     float fr = forkRatios[f];
-                    Vector3 fStart = EvalBranchPoint(cStart, cEnd, 1.6f, phase, fr);
+                    Vector3 fStart = EvalBranchPoint(cStart, cEnd, 1.7f, phase, fr);
                     float fAng = ang + forkSign[f] * (32f * Mathf.Deg2Rad);
-                    float fLen = 4.5f + (float)(rng.NextDouble() * 1.5f);
-                    Vector3 fEnd = fStart + new Vector3(Mathf.Cos(fAng) * fLen, 1.4f, Mathf.Sin(fAng) * fLen);
-                    AddGnarledBranch(fStart, fEnd, 0.7f, 0.80f, 0.46f, 7, phase + f * 1.5f, vineAnchors, lanternAnchors, false, true);
+                    float fLen = 4.8f + (float)(rng.NextDouble() * 1.5f);
+                    Vector3 fEnd = fStart + new Vector3(Mathf.Cos(fAng) * fLen, 1.5f, Mathf.Sin(fAng) * fLen);
+                    AddGnarledBranch(fStart, fEnd, 0.7f, 0.82f, 0.46f, 7, phase + f * 1.5f, vineAnchors, lanternAnchors, false, true);
                 }
             }
 
-            // 4 Cành tầng cao vươn vòm (y = 11.2..12.0 -> r = 8.5..11.5m, y = 15.8..18.2m)
+            // 4 Cành tầng cao vươn vòm (r = 9..12m, y = 16.2..18.6m)
             for (int i = 0; i < 4; i++)
             {
                 float deg = i * 90f + 63f + (float)(rng.NextDouble() * 10.0 - 5.0);
                 float ang = deg * Mathf.Deg2Rad;
-                float startY = 11.2f + (i % 2) * 0.6f;
+                float startY = 11.4f + (i % 2) * 0.6f;
                 Vector3 cStart = TrunkCenterAtY(startY) + new Vector3(Mathf.Cos(ang) * 0.8f, 0f, Mathf.Sin(ang) * 0.8f);
-                float reach = 8.5f + (float)(rng.NextDouble() * 3.0f);
-                float tipY = 15.8f + (float)(rng.NextDouble() * 2.4f);
+                float reach = 9.0f + (float)(rng.NextDouble() * 3.0f);
+                float tipY = 16.2f + (float)(rng.NextDouble() * 2.4f);
                 Vector3 cEnd = new Vector3(Mathf.Cos(ang) * reach, tipY, Mathf.Sin(ang) * reach);
 
                 float phase = i * 1.4f + 2.0f;
-                AddGnarledBranch(cStart, cEnd, 1.7f, 1.10f, 0.58f, 11, phase, vineAnchors, lanternAnchors, true, true);
+                AddGnarledBranch(cStart, cEnd, 1.8f, 1.12f, 0.60f, 11, phase, vineAnchors, lanternAnchors, true, true);
             }
 
             // 1 Cành ngọn trung tâm vươn đỡ đỉnh tán
-            AddGnarledBranch(TrunkCenterAtY(12.0f), new Vector3(0.3f, 18.8f, 0.2f), 0.6f, 1.0f, 0.55f, 9, 0.8f,
+            AddGnarledBranch(TrunkCenterAtY(12.2f), new Vector3(0.3f, 19.2f, 0.2f), 0.6f, 1.05f, 0.56f, 9, 0.8f,
                 vineAnchors, lanternAnchors, false, false);
 
-            // 5. Tán Hoa Anh Đào 3 Tông Màu tách cụm thanh thoát (~20 cụm tán, đường kính 28-32m, đỉnh y~23.5m)
+            // 5. Tán Hoa Anh Đào 3 Tông Màu (~22 cụm tán tách lớp tinh xảo, rộng 32-34m, đỉnh y~24m)
             var canopyClusters = new List<Vector4>();
-            // 4 Cụm đỉnh vòm tách lớp nhẹ
-            canopyClusters.Add(new Vector4(0.0f, 21.0f, 0.0f, 5.4f));
+            // 4 Cụm đỉnh vòm
+            canopyClusters.Add(new Vector4(0.0f, 21.5f, 0.0f, 5.6f));
             for (int i = 0; i < 3; i++)
             {
                 float ang = (i * 120f + 20f) * Mathf.Deg2Rad;
-                float r = 4.0f + (i % 2) * 0.8f;
-                canopyClusters.Add(new Vector4(Mathf.Cos(ang) * r, 19.6f + (i % 2) * 0.7f, Mathf.Sin(ang) * r, 4.4f + (i % 2) * 0.5f));
+                float r = 4.2f + (i % 2) * 0.8f;
+                canopyClusters.Add(new Vector4(Mathf.Cos(ang) * r, 20.0f + (i % 2) * 0.7f, Mathf.Sin(ang) * r, 4.5f + (i % 2) * 0.5f));
             }
             // 8 Cụm tầng giữa
             for (int i = 0; i < 8; i++)
             {
                 float ang = (i * 45f + 12f) * Mathf.Deg2Rad;
-                float r = 6.8f + (i % 3) * 1.4f;
-                float cy = 16.6f + (i % 3) * 0.9f;
-                float rad = 3.9f + (i % 2) * 0.8f;
+                float r = 7.2f + (i % 3) * 1.3f;
+                float cy = 16.8f + (i % 3) * 0.9f;
+                float rad = 4.1f + (i % 2) * 0.8f;
                 canopyClusters.Add(new Vector4(Mathf.Cos(ang) * r, cy, Mathf.Sin(ang) * r, rad));
             }
-            // 8 Cụm vành ngoài tạo vòm tán ~30-32m thoáng mắt
-            for (int i = 0; i < 8; i++)
+            // 10 Cụm vành ngoài tạo vòm tán 32-34m mềm mại
+            for (int i = 0; i < 10; i++)
             {
-                float ang = (i * 45f + 34f) * Mathf.Deg2Rad;
-                float r = 10.6f + (i % 3) * 1.4f;
-                float cy = 14.2f + (i % 3) * 0.8f;
-                float rad = 3.3f + (i % 2) * 0.8f;
+                float ang = (i * 36f + 18f) * Mathf.Deg2Rad;
+                float r = 11.2f + (i % 3) * 1.3f;
+                float cy = 14.4f + (i % 3) * 0.8f;
+                float rad = 3.4f + (i % 2) * 0.8f;
                 canopyClusters.Add(new Vector4(Mathf.Cos(ang) * r, cy, Mathf.Sin(ang) * r, rad));
             }
 
-            float step = 1.25f;
+            float step = 1.28f;
             var placedBlossoms = new HashSet<Vector3Int>();
             foreach (var c in canopyClusters)
             {
@@ -690,7 +764,7 @@ namespace Shaderwing.Procedural
                             BlockType blossomMat;
                             double roll = rng.NextDouble();
                             bool isUnderside = (iy <= -ySteps + 1) || (worldP.y < c.y - c.w * 0.16f);
-                            bool isSunlit = (worldP.y >= 18.8f) || (iy >= ySteps - 1) ||
+                            bool isSunlit = (worldP.y >= 19.2f) || (iy >= ySteps - 1) ||
                                             (norm > 0.58f && (worldP.x * 0.55f + worldP.z * 0.85f) > 5.0f);
 
                             if (isUnderside)
@@ -717,15 +791,15 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            // 6. Dây Hoa Anh Đào Rủ Liễu thanh mảnh (~42 dải) & Dây Rêu Xanh Mảnh (~24 dải)
+            // 6. Dây Hoa Anh Đào Rủ Liễu thanh mảnh (~50 dải) & Dây Rêu Xanh Mảnh (~24 dải)
             int branchPinkVines = 0;
             int branchGreenVines = 0;
             for (int i = 0; i < vineAnchors.Count; i++)
             {
                 Vector3 anc = vineAnchors[i];
-                if (i % 3 != 2 && branchPinkVines < 18 && rng.NextDouble() < 0.72)
+                if (i % 3 != 2 && branchPinkVines < 22 && rng.NextDouble() < 0.75)
                 {
-                    AddWeepingSakuraVine(anc, 3.2f + (float)(rng.NextDouble() * 4.0f), rng);
+                    AddWeepingSakuraVine(anc, 3.4f + (float)(rng.NextDouble() * 4.2f), rng);
                     branchPinkVines++;
                 }
                 else if (branchGreenVines < 10 && rng.NextDouble() < 0.55)
@@ -736,35 +810,35 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            for (int i = 0; i < 24; i++)
+            for (int i = 0; i < 28; i++)
             {
-                float ang = (i / 24f) * Mathf.PI * 2f + (float)(rng.NextDouble() * 0.12);
-                float r = 6.0f + (float)(rng.NextDouble() * 8.5f);
-                float topY = 13.5f + (float)(rng.NextDouble() * 2.7f);
-                float len = 2.8f + (float)(rng.NextDouble() * 4.0f);
+                float ang = (i / 28f) * Mathf.PI * 2f + (float)(rng.NextDouble() * 0.12);
+                float r = 6.2f + (float)(rng.NextDouble() * 9.0f);
+                float topY = 13.8f + (float)(rng.NextDouble() * 2.8f);
+                float len = 2.9f + (float)(rng.NextDouble() * 4.2f);
                 AddWeepingSakuraVine(new Vector3(Mathf.Cos(ang) * r, topY, Mathf.Sin(ang) * r), len, rng);
             }
 
             for (int i = 0; i < 14; i++)
             {
                 float ang = (i / 14f) * Mathf.PI * 2f + (float)(rng.NextDouble() * 0.18);
-                float r = 6.0f + (float)(rng.NextDouble() * 8.2f);
-                float topY = 13.5f + (float)(rng.NextDouble() * 2.6f);
+                float r = 6.2f + (float)(rng.NextDouble() * 8.6f);
+                float topY = 13.8f + (float)(rng.NextDouble() * 2.6f);
                 float len = 2.8f + (float)(rng.NextDouble() * 3.8f);
                 AddHangingGreenVine(new Vector3(Mathf.Cos(ang) * r, topY, Mathf.Sin(ang) * r), len, rng);
             }
 
-            // 7. 12 Đèn Lồng Vàng Ấm Treo Xích Mảnh Dưới Các Cành Chính (8 từ 4 cành thấp + 4 từ 4 cành cao)
+            // 7. 14 Đèn Lồng Vàng Ấm Treo Xích Mảnh Dưới Các Cành Chính
             int lanternsPlaced = 0;
-            for (int i = 0; i < lanternAnchors.Count && lanternsPlaced < 12; i++)
+            for (int i = 0; i < lanternAnchors.Count && lanternsPlaced < 14; i++)
             {
-                if (i >= 8 && (i % 2) == 1) continue;
+                if (i == 9 || i == 13) continue;
                 float drop = 2.0f + ((lanternsPlaced * 5 + rng.Next(3)) % 7) * 0.42f;
                 AddHangingSakuraLantern(lanternAnchors[i], drop);
                 lanternsPlaced++;
             }
 
-            // 8. Hàng rào gỗ mộc kèm đèn lồng ở 4 góc chéo tiền cảnh (r = 22m, chừa thông thoáng 4 trục đường N/S/E/W)
+            // 8. Hàng rào gỗ mộc kèm đèn lồng ở 4 góc chéo tiền cảnh (r = 22.5m, chừa thông thoáng 4 trục đường N/S/E/W)
             float[,] fenceArcs = { { 34f, 56f }, { 124f, 146f }, { 214f, 236f }, { 304f, 326f } };
             for (int q = 0; q < 4; q++)
             {
@@ -776,7 +850,7 @@ namespace Shaderwing.Procedural
                 {
                     float deg = Mathf.Lerp(startDeg, endDeg, p / (float)(posts - 1));
                     float rad = deg * Mathf.Deg2Rad;
-                    Vector3 postFloor = new Vector3(Mathf.Cos(rad) * 22.0f, 0.5f, Mathf.Sin(rad) * 22.0f);
+                    Vector3 postFloor = new Vector3(Mathf.Cos(rad) * 22.5f, 0.5f, Mathf.Sin(rad) * 22.5f);
                     AddExtraWorldBox(BlockType.WoodDark, postFloor + new Vector3(0f, 0.75f, 0f),
                         Quaternion.identity, new Vector3(0.42f, 1.50f, 0.42f));
 
@@ -1248,42 +1322,27 @@ namespace Shaderwing.Procedural
         {
             System.Random rng = new System.Random(512512);
 
-            // 0. Đặt ~26 cây Hoa Anh Đào rủ liễu tinh xảo tại các điểm cảnh quan quanh quảng trường, bờ hồ, đồi Đông Nam & rừng Tây/Bắc
-            Vector3[] plazaLakeSakuras = {
-                new Vector3(-44f, 0.96f,  34f), new Vector3( 46f, 0.92f,  32f),
-                new Vector3(-56f, 1.02f,  -6f), new Vector3( 56f, 0.95f,  -8f),
-                new Vector3(-48f, 1.05f, -44f), new Vector3( 42f, 0.98f, -46f),
-                new Vector3(-54f, 0.94f, -92f), new Vector3( 38f, 0.96f, -96f)
+            // 0. Đặt ~27 cây Hoa Anh Đào Voxel cao ráo tại các điểm cảnh quan (nhẹ tuyệt đối nhờ Face-Culling + Chunking 8x8)
+            Vector2[] scenicSakuraCoords = {
+                new Vector2(-44f,  34f), new Vector2( 46f,  32f),
+                new Vector2(-56f,  -6f), new Vector2( 56f,  -8f),
+                new Vector2(-48f, -44f), new Vector2( 42f, -46f),
+                new Vector2(-54f, -92f), new Vector2( 38f, -96f),
+                new Vector2( 62f,  -74f), new Vector2( 92f, -104f),
+                new Vector2(148f, -108f), new Vector2(166f,  -86f),
+                new Vector2(-22f, -138f), new Vector2( 44f, -148f),
+                new Vector2( -92f,  14f), new Vector2(-118f,  46f),
+                new Vector2(-136f, -18f), new Vector2( -96f, -78f),
+                new Vector2(-18f,  56f), new Vector2( 26f,  62f),
+                new Vector2(-52f,  64f), new Vector2( 68f,  48f),
+                new Vector2(112f,  38f), new Vector2(144f,  24f),
+                new Vector2( 42f, 106f), new Vector2( 96f,  82f),
+                new Vector2( -8f, 104f)
             };
-            for (int i = 0; i < plazaLakeSakuras.Length; i++)
-                TrySpawnScenicSakuraAtWorld(plazaLakeSakuras[i].x, plazaLakeSakuras[i].z, plazaLakeSakuras[i].y, 6100 + i, true, true);
+            for (int i = 0; i < scenicSakuraCoords.Length; i++)
+                TrySpawnTallVoxelSakuraAtWorld(scenicSakuraCoords[i].x, scenicSakuraCoords[i].y, rng.Next(6, 10));
 
-            Vector3[] southEastCliffSakuras = {
-                new Vector3( 62f, 1.00f,  -74f), new Vector3( 92f, 0.95f, -104f),
-                new Vector3(148f, 0.92f, -108f), new Vector3(166f, 0.88f,  -86f),
-                new Vector3(-22f, 0.90f, -138f), new Vector3( 44f, 0.88f, -148f)
-            };
-            for (int i = 0; i < southEastCliffSakuras.Length; i++)
-                TrySpawnScenicSakuraAtWorld(southEastCliffSakuras[i].x, southEastCliffSakuras[i].z, southEastCliffSakuras[i].y, 6200 + i, (i % 2 == 0), (i < 2));
-
-            Vector3[] westForestSakuras = {
-                new Vector3( -92f, 0.96f,  14f), new Vector3(-118f, 0.92f,  46f),
-                new Vector3(-136f, 0.88f, -18f), new Vector3( -96f, 0.94f, -78f)
-            };
-            for (int i = 0; i < westForestSakuras.Length; i++)
-                TrySpawnScenicSakuraAtWorld(westForestSakuras[i].x, westForestSakuras[i].z, westForestSakuras[i].y, 6300 + i, (i % 2 == 0), false);
-
-            Vector3[] northMeadowSakuras = {
-                new Vector3(-18f, 0.95f,  56f), new Vector3( 26f, 0.98f,  62f),
-                new Vector3(-52f, 0.90f,  64f), new Vector3( 68f, 0.92f,  48f),
-                new Vector3(112f, 0.90f,  38f), new Vector3(144f, 0.88f,  24f),
-                new Vector3( 42f, 0.94f, 106f), new Vector3( 96f, 0.90f,  82f),
-                new Vector3( -8f, 0.88f, 104f)
-            };
-            for (int i = 0; i < northMeadowSakuras.Length; i++)
-                TrySpawnScenicSakuraAtWorld(northMeadowSakuras[i].x, northMeadowSakuras[i].z, northMeadowSakuras[i].y, 6400 + i, (i % 2 == 0), false);
-
-            // 1. 60 mỏm đá rêu & đá đỏ tự nhiên rải rác trên 512x512m
+            // 1. 65 mỏm đá rêu & đá đỏ tự nhiên rải rác trên 512x512m
             for (int i = 0; i < 65; i++)
             {
                 int cx = rng.Next(-gridHalfSize + 18, gridHalfSize - 18);
@@ -1305,9 +1364,7 @@ namespace Shaderwing.Procedural
                 MarkBlocked(cx, cz, r + 1);
             }
 
-            // 2. 460+ cây xanh, cây thông tuyết & ~24 cây Hoa Anh Đào rủ liễu phân bố toàn bản đồ!
-            int scatteredSakuraCount = 0;
-            const int maxScatteredSakura = 24;
+            // 2. 460+ cây xanh cao ráo, thông tuyết cao & Hoa Anh Đào Voxel nhẹ mượt trên khắp bản đồ!
             for (int i = 0; i < 520; i++)
             {
                 int cx = rng.Next(-gridHalfSize + 14, gridHalfSize - 14);
@@ -1324,23 +1381,18 @@ namespace Shaderwing.Procedural
 
                 if (surface == BlockType.Snow)
                 {
-                    SpawnPineTreeAtCell(cx, y + 1, cz, rng.Next(5, 8));
+                    SpawnPineTreeAtCell(cx, y + 1, cz, rng.Next(8, 13));
                     MarkBlocked(cx, cz, 3);
                 }
-                else if (scatteredSakuraCount < maxScatteredSakura &&
-                         (surface == BlockType.Grass || surface == BlockType.GrassLight || surface == BlockType.GrassDark) &&
-                         rng.NextDouble() < 0.14)
+                else if ((surface == BlockType.Grass || surface == BlockType.GrassLight || surface == BlockType.GrassDark) &&
+                         rng.NextDouble() < 0.16)
                 {
-                    float sScale = 0.70f + (float)(rng.NextDouble() * 0.24f);
-                    SpawnDetailedSakuraTree(
-                        new Vector3(cx * cellSizeXZ, y * cellSizeY + 0.5f, cz * cellSizeXZ),
-                        sScale, 7000 + i, (scatteredSakuraCount % 4 == 0), false);
-                    scatteredSakuraCount++;
-                    MarkBlocked(cx, cz, 5);
+                    SpawnTallVoxelSakuraTree(cx, y + 1, cz, rng.Next(6, 10));
+                    MarkBlocked(cx, cz, 4);
                 }
                 else
                 {
-                    SpawnTreeAtCell(cx, y + 1, cz, BlockType.GreenLeaf, BlockType.GreenLeafDark, rng.Next(3, 6));
+                    SpawnTreeAtCell(cx, y + 1, cz, BlockType.GreenLeaf, BlockType.GreenLeafDark, rng.Next(6, 10));
                     MarkBlocked(cx, cz, 3);
                 }
             }
@@ -1364,7 +1416,7 @@ namespace Shaderwing.Procedural
             }
         }
 
-        private bool TrySpawnScenicSakuraAtWorld(float wx, float wz, float scale, int seed, bool withLanterns, bool withMound)
+        private bool TrySpawnTallVoxelSakuraAtWorld(float wx, float wz, int trunkH)
         {
             int cx = Mathf.RoundToInt(wx / cellSizeXZ);
             int cz = Mathf.RoundToInt(wz / cellSizeXZ);
@@ -1380,210 +1432,54 @@ namespace Shaderwing.Procedural
             if (surface != BlockType.Grass && surface != BlockType.GrassLight && surface != BlockType.GrassDark)
                 return false;
 
-            SpawnDetailedSakuraTree(new Vector3(cx * cellSizeXZ, y * cellSizeY + 0.5f, cz * cellSizeXZ),
-                scale, seed, withLanterns, withMound);
+            SpawnTallVoxelSakuraTree(cx, y + 1, cz, trunkH);
             MarkBlocked(cx, cz, 4);
             return true;
         }
 
-        private void SpawnDetailedSakuraTree(Vector3 baseWorldPos, float scale, int seed, bool withHangingLanterns, bool withMossyMound)
+        private void SpawnTallVoxelSakuraTree(int cx, int cy, int cz, int trunkH)
         {
-            System.Random rng = new System.Random(seed);
+            for (int i = 0; i < trunkH; i++)
+                SetCell(cx, cy + i, cz, BlockType.WoodDark);
 
-            // Đế gỗ chôn âm xuống nền để không bị hở chân trên địa hình dốc
-            AddExtraWorldBox(BlockType.WoodDark, baseWorldPos + Vector3.down * 0.6f,
-                Quaternion.identity, new Vector3(1.35f * scale, 1.4f, 1.35f * scale));
+            // Cành nhánh ngắn ở phần ngọn thân
+            int branchY = cy + trunkH - 1;
+            SetCell(cx + 1, branchY, cz, BlockType.Wood);
+            SetCell(cx - 1, branchY, cz + 1, BlockType.Wood);
+            SetCell(cx, branchY, cz - 1, BlockType.Wood);
 
-            // Bồn đá rêu nhỏ quanh gốc (tùy chọn cho cây cảnh quan lớn)
-            if (withMossyMound)
+            // Tán 2 tầng rộng (3 màu hoa anh đào) hoàn toàn bằng Voxel gọn nhẹ
+            for (int ly = trunkH; ly <= trunkH + 1; ly++)
             {
-                for (int i = 0; i < 7; i++)
+                for (int dx = -3; dx <= 3; dx++)
                 {
-                    float ang = (i / 7f) * Mathf.PI * 2f + (float)(rng.NextDouble() * 0.4);
-                    float r = (1.6f + (float)(rng.NextDouble() * 0.7f)) * scale;
-                    BlockType bt = (i % 3 == 0) ? BlockType.GreenLeaf : (i % 2 == 0 ? BlockType.StoneLight : BlockType.StoneDark);
-                    AddExtraWorldBox(bt, baseWorldPos + new Vector3(Mathf.Cos(ang) * r, 0.25f, Mathf.Sin(ang) * r),
-                        Quaternion.identity, new Vector3(0.95f * scale, 0.90f, 0.95f * scale));
-                }
-            }
-
-            // 4 rễ nổi ngắn bám mặt đất
-            for (int i = 0; i < 4; i++)
-            {
-                float rAng = (i * 90f + (float)(rng.NextDouble() * 35.0 - 17.5)) * Mathf.Deg2Rad;
-                AddExtraWorldBox(BlockType.WoodDark,
-                    baseWorldPos + new Vector3(Mathf.Cos(rAng) * 0.95f * scale, 0.65f * scale, Mathf.Sin(rAng) * 0.95f * scale),
-                    Quaternion.identity, Vector3.one * (0.78f * scale));
-                AddExtraWorldBox(BlockType.Wood,
-                    baseWorldPos + new Vector3(Mathf.Cos(rAng) * 1.60f * scale, 0.22f * scale, Mathf.Sin(rAng) * 1.60f * scale),
-                    Quaternion.identity, Vector3.one * (0.62f * scale));
-            }
-
-            // Thân uốn cong mềm mại
-            float leanAng = (float)(rng.NextDouble() * Mathf.PI * 2f);
-            Vector3 leanDir = new Vector3(Mathf.Cos(leanAng), 0f, Mathf.Sin(leanAng));
-            float trunkH = (5.2f + (float)(rng.NextDouble() * 1.6f)) * scale;
-            int tSteps = 6;
-            for (int s = 0; s <= tSteps; s++)
-            {
-                float r = s / (float)tSteps;
-                Vector3 p = baseWorldPos + leanDir * (Mathf.Sin(r * Mathf.PI * 0.85f) * 0.75f * scale) + Vector3.up * (r * trunkH);
-                float thick = Mathf.Lerp(1.15f, 0.72f, r) * scale;
-                AddExtraWorldBox((s & 1) == 0 ? BlockType.WoodDark : BlockType.Wood, p, Quaternion.identity, Vector3.one * thick);
-            }
-            Vector3 trunkTop = baseWorldPos + leanDir * (Mathf.Sin(Mathf.PI * 0.85f) * 0.75f * scale) + Vector3.up * trunkH;
-
-            // 5 cành chính tỏa tròn 360 độ
-            var branchTips = new List<Vector3>();
-            var vineAnchors = new List<Vector3>();
-            var lanternAnchors = new List<Vector3>();
-
-            float baseRot = (float)(rng.NextDouble() * Mathf.PI * 2f);
-            for (int b = 0; b < 5; b++)
-            {
-                float ang = baseRot + b * (72f * Mathf.Deg2Rad) + (float)(rng.NextDouble() * 0.28 - 0.14);
-                float reach = (4.2f + (float)(rng.NextDouble() * 2.0f)) * scale;
-                float tipY = (6.4f + (float)(rng.NextDouble() * 2.2f)) * scale;
-                Vector3 bStart = Vector3.Lerp(baseWorldPos + Vector3.up * (trunkH * 0.78f), trunkTop, (b & 1) == 0 ? 0.55f : 1.0f);
-                Vector3 bEnd = baseWorldPos + new Vector3(Mathf.Cos(ang) * reach, tipY, Mathf.Sin(ang) * reach);
-
-                for (int s = 1; s <= 4; s++)
-                {
-                    float r = s / 4f;
-                    Vector3 p = Vector3.Lerp(bStart, bEnd, r);
-                    p.y += Mathf.Sin(r * Mathf.PI) * 0.65f * scale;
-                    float thick = Mathf.Lerp(0.78f, 0.42f, r) * scale;
-                    AddExtraWorldBox((s & 1) == 0 ? BlockType.WoodDark : BlockType.Wood, p, Quaternion.identity, Vector3.one * thick);
-
-                    if (s == 2 || s == 4)
-                        vineAnchors.Add(p + Vector3.down * (thick * 0.45f));
-                    if (withHangingLanterns && (b == 0 || b == 2 || b == 4) && s == 3)
-                        lanternAnchors.Add(p + Vector3.down * (thick * 0.48f));
-                }
-                branchTips.Add(bEnd);
-            }
-
-            // 8 cụm tán hoa Anh Đào 3 tông màu thoáng đẹp (1 đỉnh + 5 đầu cành + 2 tầng giữa)
-            var clusters = new List<Vector4>();
-            Vector3 crownCenter = trunkTop + Vector3.up * (2.55f * scale);
-            clusters.Add(new Vector4(crownCenter.x, crownCenter.y, crownCenter.z, 3.2f * scale));
-            for (int b = 0; b < branchTips.Count; b++)
-            {
-                Vector3 tip = branchTips[b];
-                float rad = (2.35f + (float)(rng.NextDouble() * 0.85f)) * scale;
-                clusters.Add(new Vector4(tip.x, tip.y + 0.9f * scale, tip.z, rad));
-                if (b == 1 || b == 3)
-                {
-                    Vector3 mid = Vector3.Lerp(crownCenter, tip, 0.52f);
-                    clusters.Add(new Vector4(mid.x, mid.y + 0.4f * scale, mid.z, 2.55f * scale));
-                }
-            }
-
-            float step = 1.40f * scale;
-            var placed = new HashSet<Vector3Int>();
-            float sunlitYCut = baseWorldPos.y + 7.9f * scale;
-            foreach (var c in clusters)
-            {
-                int rSteps = Mathf.CeilToInt(c.w / step);
-                int ySteps = Mathf.CeilToInt((c.w * 0.56f) / step);
-                for (int ix = -rSteps; ix <= rSteps; ix++)
-                {
-                    for (int iy = -ySteps; iy <= ySteps; iy++)
+                    for (int dz = -3; dz <= 3; dz++)
                     {
-                        for (int iz = -rSteps; iz <= rSteps; iz++)
-                        {
-                            float lx = ix * step;
-                            float ly = iy * step;
-                            float lz = iz * step;
-                            float norm = (lx * lx + lz * lz) / (c.w * c.w) + (ly * ly) / ((c.w * 0.56f) * (c.w * 0.56f));
-                            float n = Mathf.PerlinNoise((c.x + lx) * 0.32f + 2f, (c.z + lz) * 0.32f + (c.y + ly) * 0.25f);
-                            if (norm > 0.72f + n * 0.40f) continue;
-                            if (norm < 0.25f && iy > -ySteps + 1 && iy < ySteps - 1) continue;
-
-                            Vector3 worldP = new Vector3(c.x + lx, c.y + ly, c.z + lz);
-                            Vector3Int key = new Vector3Int(Mathf.RoundToInt(worldP.x / step), Mathf.RoundToInt(worldP.y / step), Mathf.RoundToInt(worldP.z / step));
-                            if (!placed.Add(key)) continue;
-
-                            BlockType matType;
-                            double roll = rng.NextDouble();
-                            if (iy <= -ySteps + 1 || worldP.y < c.y - c.w * 0.14f)
-                                matType = roll < 0.60 ? BlockType.SakuraLeafDeep : BlockType.SakuraLeaf;
-                            else if (worldP.y >= sunlitYCut || iy >= ySteps - 1)
-                                matType = roll < 0.75 ? BlockType.SakuraLeafLight : BlockType.SakuraLeaf;
-                            else
-                                matType = roll < 0.55 ? BlockType.SakuraLeaf : (roll < 0.80 ? BlockType.SakuraLeafLight : BlockType.SakuraLeafDeep);
-
-                            AddExtraWorldBox(matType, worldP, Quaternion.identity, Vector3.one * (step * 1.04f));
-                        }
+                        if (dx * dx + dz * dz > 9 || (Mathf.Abs(dx) == 3 && Mathf.Abs(dz) == 3)) continue;
+                        BlockType bt = (ly == trunkH)
+                            ? (((dx + dz) & 1) == 0 ? BlockType.SakuraLeafDeep : BlockType.SakuraLeaf)
+                            : (((dx + ly + dz) & 1) == 0 ? BlockType.SakuraLeafLight : BlockType.SakuraLeaf);
+                        SetCell(cx + dx, cy + ly, cz + dz, bt);
                     }
                 }
             }
 
-            // 10-12 dải hoa rủ mảnh + 4-5 dây rêu xanh (luôn giữ cao hơn mặt đất >= 3.0m để nhân vật đi qua thoải mái)
-            float minStrandY = baseWorldPos.y + 3.0f;
-            int pinkCount = Mathf.Min(11, vineAnchors.Count + 2);
-            for (int i = 0; i < pinkCount; i++)
-            {
-                Vector3 topP;
-                if (i < vineAnchors.Count)
-                {
-                    topP = vineAnchors[i];
-                }
-                else
-                {
-                    Vector3 tip = branchTips[i % branchTips.Count];
-                    topP = tip + Vector3.down * (0.25f * scale);
-                }
+            // Chỏm tán trên
+            for (int dx = -2; dx <= 2; dx++)
+                for (int dz = -2; dz <= 2; dz++)
+                    if (dx * dx + dz * dz <= 5)
+                        SetCell(cx + dx, cy + trunkH + 2, cz + dz, ((dx + dz) & 1) == 0 ? BlockType.SakuraLeafLight : BlockType.SakuraLeaf);
 
-                float maxLen = Mathf.Max(0.8f, topP.y - minStrandY);
-                float len = Mathf.Min((1.8f + (float)(rng.NextDouble() * 1.9f)) * scale, maxLen);
-                int segs = Mathf.Max(3, Mathf.RoundToInt(len / 0.62f));
-                for (int k = 0; k <= segs; k++)
-                {
-                    float u = k / (float)segs;
-                    float w = Mathf.Lerp(0.52f, 0.28f, u);
-                    BlockType bt = (k == segs) ? BlockType.SakuraLeafLight : ((k & 1) == 0 ? BlockType.SakuraLeaf : BlockType.SakuraLeafDeep);
-                    AddExtraWorldBox(bt, topP + Vector3.down * (k * 0.62f), Quaternion.identity, new Vector3(w, 0.68f, w));
-                }
-            }
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dz = -1; dz <= 1; dz++)
+                    if (Mathf.Abs(dx) + Mathf.Abs(dz) <= 1)
+                        SetCell(cx + dx, cy + trunkH + 3, cz + dz, BlockType.SakuraLeafLight);
 
-            int greenCount = Mathf.Min(5, vineAnchors.Count);
-            for (int i = 0; i < greenCount; i++)
-            {
-                Vector3 topP = vineAnchors[(i * 2) % vineAnchors.Count] + new Vector3(0.32f, 0f, -0.28f);
-                float maxLen = Mathf.Max(0.8f, topP.y - minStrandY);
-                float len = Mathf.Min((1.6f + (float)(rng.NextDouble() * 1.5f)) * scale, maxLen);
-                int segs = Mathf.Max(2, Mathf.RoundToInt(len / 0.60f));
-                for (int k = 0; k <= segs; k++)
-                {
-                    float w = Mathf.Lerp(0.28f, 0.20f, k / (float)segs);
-                    AddExtraWorldBox(BlockType.VineGreen, topP + Vector3.down * (k * 0.60f), Quaternion.identity, new Vector3(w, 0.65f, w));
-                }
-            }
-
-            // 2-3 đèn lồng vàng nhỏ treo xích
-            for (int i = 0; i < lanternAnchors.Count && i < 3; i++)
-            {
-                Vector3 anchor = lanternAnchors[i];
-                float maxDrop = Mathf.Max(0.75f, anchor.y - (baseWorldPos.y + 3.55f));
-                float drop = Mathf.Clamp((1.35f + i * 0.40f) * scale, 0.75f, maxDrop);
-                AddExtraWorldBox(BlockType.WoodDark, anchor + Vector3.down * (drop * 0.5f), Quaternion.identity, new Vector3(0.11f, drop, 0.11f));
-                Vector3 lPos = anchor + Vector3.down * (drop + 0.42f);
-                AddExtraWorldBox(BlockType.WoodDark, lPos + Vector3.up * 0.40f, Quaternion.identity, new Vector3(0.68f, 0.12f, 0.68f));
-                AddExtraWorldBox(BlockType.LanternGlow, lPos, Quaternion.identity, new Vector3(0.52f, 0.74f, 0.52f));
-                AddExtraWorldBox(BlockType.WoodDark, lPos + Vector3.down * 0.40f, Quaternion.identity, new Vector3(0.62f, 0.12f, 0.62f));
-            }
-
-            // 8 cánh hoa rụng quanh gốc cây
-            for (int i = 0; i < 8; i++)
-            {
-                float pAng = (float)(rng.NextDouble() * Mathf.PI * 2f);
-                float pDist = (2.0f + (float)(rng.NextDouble() * 4.2f)) * scale;
-                float pSize = 0.45f + (float)(rng.NextDouble() * 0.40f);
-                AddExtraWorldBox((i & 1) == 0 ? BlockType.SakuraLeafLight : BlockType.SakuraLeaf,
-                    baseWorldPos + new Vector3(Mathf.Cos(pAng) * pDist, 0.04f, Mathf.Sin(pAng) * pDist),
-                    Quaternion.Euler(0f, (float)(rng.NextDouble() * 90f), 0f), new Vector3(pSize, 0.08f, pSize));
-            }
+            // 4 đầu cành rủ nhẹ quanh mép dưới tán
+            SetCell(cx + 2, branchY, cz, BlockType.SakuraLeaf);
+            SetCell(cx - 2, branchY, cz, BlockType.SakuraLeaf);
+            SetCell(cx, branchY, cz + 2, BlockType.SakuraLeaf);
+            SetCell(cx, branchY, cz - 2, BlockType.SakuraLeaf);
         }
 
         private void SpawnTreeAtCell(int cx, int cy, int cz, BlockType leafMain, BlockType leafAlt, int trunkH)
@@ -1591,11 +1487,23 @@ namespace Shaderwing.Procedural
             for (int i = 0; i < trunkH; i++)
                 SetCell(cx, cy + i, cz, BlockType.WoodDark);
 
-            for (int lx = -2; lx <= 2; lx++)
-                for (int ly = trunkH; ly <= trunkH + 2; ly++)
-                    for (int lz = -2; lz <= 2; lz++)
-                        if (Mathf.Abs(lx) + Mathf.Abs(lz) <= 3 && !(ly == trunkH + 2 && (Mathf.Abs(lx) == 2 || Mathf.Abs(lz) == 2)))
+            // Tán tròn 4 tầng cao ráo thoáng mắt
+            for (int ly = trunkH; ly <= trunkH + 3; ly++)
+            {
+                int limit = (ly == trunkH + 3) ? 1 : 2;
+                for (int lx = -limit; lx <= limit; lx++)
+                {
+                    for (int lz = -limit; lz <= limit; lz++)
+                    {
+                        if (ly <= trunkH + 1 && Mathf.Abs(lx) + Mathf.Abs(lz) <= 3)
                             SetCell(cx + lx, cy + ly, cz + lz, ((lx + ly + lz) & 1) == 0 ? leafAlt : leafMain);
+                        else if (ly == trunkH + 2 && Mathf.Abs(lx) + Mathf.Abs(lz) <= 3 && !(Mathf.Abs(lx) == 2 && Mathf.Abs(lz) == 2))
+                            SetCell(cx + lx, cy + ly, cz + lz, ((lx + ly + lz) & 1) == 0 ? leafAlt : leafMain);
+                        else if (ly == trunkH + 3 && Mathf.Abs(lx) + Mathf.Abs(lz) <= 1)
+                            SetCell(cx + lx, cy + ly, cz + lz, leafAlt);
+                    }
+                }
+            }
         }
 
         private void SpawnPineTreeAtCell(int cx, int cy, int cz, int height)
@@ -1603,9 +1511,10 @@ namespace Shaderwing.Procedural
             for (int i = 0; i < height; i++)
                 SetCell(cx, cy + i, cz, BlockType.WoodDark);
 
-            for (int ly = 2; ly <= height + 1; ly++)
+            for (int ly = 3; ly <= height + 2; ly++)
             {
-                int r = (ly < height - 1) ? 2 : (ly < height + 1 ? 1 : 0);
+                float prog = (ly - 3f) / Mathf.Max(1f, (height + 2) - 3f);
+                int r = (ly == height + 2) ? 0 : (prog < 0.45f ? 2 : (prog < 0.82f ? 1 : 0));
                 for (int lx = -r; lx <= r; lx++)
                     for (int lz = -r; lz <= r; lz++)
                         if (Mathf.Abs(lx) + Mathf.Abs(lz) <= r + 1)
@@ -1613,133 +1522,58 @@ namespace Shaderwing.Procedural
             }
         }
 
+        private static readonly Vector3[] ChunkFaceDirs =
+        {
+            Vector3.up, Vector3.down, Vector3.right, Vector3.left, Vector3.forward, Vector3.back
+        };
+
+        private static readonly int[,] ChunkFaceOffsets =
+        {
+            { 0, 1, 0 }, { 0, -1, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 }
+        };
+
         private void BuildChunkedMeshesAndAtmosphere()
         {
             var container = new GameObject(MapContainerName);
             container.hideFlags = HideFlags.DontSave;
             container.transform.SetParent(transform, false);
+            _containerTransform = container.transform;
+
+            var debrisGo = new GameObject("__CraterDebris");
+            debrisGo.hideFlags = HideFlags.DontSave;
+            debrisGo.transform.SetParent(_containerTransform, false);
+            _debrisContainer = debrisGo.transform;
 
             Shader mapShader = customVoxelShader != null
                 ? customVoxelShader
                 : (Shader.Find("Shaderwing/VoxelWorldLit") ?? Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
 
             // Tạo sẵn Material dùng chung cho tất cả 16 Chunk (giảm Draw Call & tiết kiệm RAM cho Mobile)
-            var sharedMats = new Dictionary<BlockType, Material>();
+            _sharedMats = new Dictionary<BlockType, Material>();
             foreach (BlockType bt in System.Enum.GetValues(typeof(BlockType)))
             {
                 if (bt == BlockType.Air) continue;
                 var m = GetMaterialForType(mapShader, bt);
-                sharedMats[bt] = m;
+                _sharedMats[bt] = m;
                 _createdMaterials.Add(m);
             }
 
-            Vector3[] dirs = { Vector3.up, Vector3.down, Vector3.right, Vector3.left, Vector3.forward, Vector3.back };
-            int[,] offsets = { { 0, 1, 0 }, { 0, -1, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+            _chunkStepX = Mathf.CeilToInt((float)_sizeX / ChunkGridDiv);
+            _chunkStepZ = Mathf.CeilToInt((float)_sizeZ / ChunkGridDiv);
+            _chunkObjects = new GameObject[ChunkGridDiv, ChunkGridDiv];
+            _chunkMeshes = new List<Mesh>[ChunkGridDiv, ChunkGridDiv];
 
-            int chunkStepX = Mathf.CeilToInt((float)_sizeX / ChunkGridDiv);
-            int chunkStepZ = Mathf.CeilToInt((float)_sizeZ / ChunkGridDiv);
-            float hx = cellSizeXZ * 0.5f;
-            float hy = cellSizeY * 0.5f;
-
-            // Sinh Mesh chia thành 4x4 Chunk (mỗi Chunk 128m x 128m) -> Frustum Culling + Raycast Collider siêu nhanh!
+            // Sinh Mesh chia thành 8x8 Chunk (mỗi Chunk 64m x 64m) -> Frustum Culling + Raycast Collider + Đục hố cục bộ siêu nhanh!
             for (int cxIdx = 0; cxIdx < ChunkGridDiv; cxIdx++)
-            {
                 for (int czIdx = 0; czIdx < ChunkGridDiv; czIdx++)
-                {
-                    int xStart = cxIdx * chunkStepX;
-                    int xEnd = Mathf.Min(xStart + chunkStepX, _sizeX);
-                    int zStart = czIdx * chunkStepZ;
-                    int zEnd = Mathf.Min(zStart + chunkStepZ, _sizeZ);
-
-                    var builders = new Dictionary<BlockType, MeshBuilder>();
-
-                    for (int gx = xStart; gx < xEnd; gx++)
-                    {
-                        for (int gy = 0; gy < _sizeY; gy++)
-                        {
-                            for (int gz = zStart; gz < zEnd; gz++)
-                            {
-                                BlockType bt = _voxels[gx, gy, gz];
-                                if (bt == BlockType.Air) continue;
-
-                                if (!builders.TryGetValue(bt, out var mb))
-                                {
-                                    mb = new MeshBuilder();
-                                    builders[bt] = mb;
-                                }
-
-                                float wx = (gx - gridHalfSize) * cellSizeXZ;
-                                float wy = (gy + MinY) * cellSizeY;
-                                float wz = (gz - gridHalfSize) * cellSizeXZ;
-
-                                for (int d = 0; d < 6; d++)
-                                {
-                                    BlockType nb = GetCell(gx + offsets[d, 0], gy + offsets[d, 1], gz + offsets[d, 2]);
-                                    if (nb != BlockType.Air && !(nb == BlockType.Water && bt != BlockType.Water))
-                                        continue;
-
-                                    switch (d)
-                                    {
-                                        case 0:
-                                            mb.AddQuad(new Vector3(wx - hx, wy + hy, wz - hx), new Vector3(wx - hx, wy + hy, wz + hx),
-                                                       new Vector3(wx + hx, wy + hy, wz + hx), new Vector3(wx + hx, wy + hy, wz - hx), dirs[0]);
-                                            break;
-                                        case 1:
-                                            mb.AddQuad(new Vector3(wx - hx, wy - hy, wz + hx), new Vector3(wx - hx, wy - hy, wz - hx),
-                                                       new Vector3(wx + hx, wy - hy, wz - hx), new Vector3(wx + hx, wy - hy, wz + hx), dirs[1]);
-                                            break;
-                                        case 2:
-                                            mb.AddQuad(new Vector3(wx + hx, wy - hy, wz - hx), new Vector3(wx + hx, wy + hy, wz - hx),
-                                                       new Vector3(wx + hx, wy + hy, wz + hx), new Vector3(wx + hx, wy - hy, wz + hx), dirs[2]);
-                                            break;
-                                        case 3:
-                                            mb.AddQuad(new Vector3(wx - hx, wy - hy, wz + hx), new Vector3(wx - hx, wy + hy, wz + hx),
-                                                       new Vector3(wx - hx, wy + hy, wz - hx), new Vector3(wx - hx, wy - hy, wz - hx), dirs[3]);
-                                            break;
-                                        case 4:
-                                            mb.AddQuad(new Vector3(wx + hx, wy - hy, wz + hx), new Vector3(wx + hx, wy + hy, wz + hx),
-                                                       new Vector3(wx - hx, wy + hy, wz + hx), new Vector3(wx - hx, wy - hy, wz + hx), dirs[4]);
-                                            break;
-                                        case 5:
-                                            mb.AddQuad(new Vector3(wx - hx, wy - hy, wz - hx), new Vector3(wx - hx, wy + hy, wz - hx),
-                                                       new Vector3(wx + hx, wy + hy, wz - hx), new Vector3(wx + hx, wy - hy, wz - hx), dirs[5]);
-                                            break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (builders.Count == 0) continue;
-
-                    var chunkGo = new GameObject($"Chunk_{cxIdx}_{czIdx}");
-                    chunkGo.transform.SetParent(container.transform, false);
-
-                    foreach (var kvp in builders)
-                    {
-                        if (kvp.Value.Verts.Count == 0) continue;
-                        var mesh = new Mesh { name = $"Mesh_{cxIdx}_{czIdx}_{kvp.Key}" };
-                        mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-                        mesh.SetVertices(kvp.Value.Verts);
-                        mesh.SetNormals(kvp.Value.Normals);
-                        mesh.SetTriangles(kvp.Value.Tris, 0);
-                        _createdMeshes.Add(mesh);
-
-                        var go = new GameObject($"Mat_{kvp.Key}");
-                        go.transform.SetParent(chunkGo.transform, false);
-                        go.AddComponent<MeshFilter>().sharedMesh = mesh;
-                        go.AddComponent<MeshRenderer>().sharedMaterial = sharedMats[kvp.Key];
-
-                        if (generateColliderForRaycast && kvp.Key != BlockType.Water && kvp.Key != BlockType.WaterFoam)
-                            go.AddComponent<MeshCollider>().sharedMesh = mesh;
-                    }
-                }
-            }
+                    RebuildSingleChunk(cxIdx, czIdx, false);
+            if (Application.isPlaying)
+                Physics.SyncTransforms();
 
             // Biển mây, Mặt trời vuông, Cánh cối xay gió, Hoa & 36 Đèn lồng trời bay lơ lửng
             BuildOuterCloudsAndSun();
-            FinalizeExtraProps(container.transform, sharedMats);
-            CreateFloatingSkyLanterns(container.transform, sharedMats);
+            FinalizeExtraProps(container.transform, _sharedMats);
+            CreateFloatingSkyLanterns(container.transform, _sharedMats);
 
             // PointLight ánh lửa ấm trong Hang Boss Rồng, Hang Đông Nam, Đình Gỗ & 3 đèn vàng dưới tán Đại thụ Anh Đào
             CreateWarmPointLight(container.transform, "SakuraCanopyLight_Center", new Vector3(0f, 11.8f, 0f), new Color(1f, 0.74f, 0.30f), 30f, 45f);
@@ -1754,16 +1588,711 @@ namespace Shaderwing.Procedural
             CreateSunsetSkyDome(container.transform);
         }
 
+        private void RebuildSingleChunk(int cxIdx, int czIdx, bool syncTransforms = true)
+        {
+            if (_containerTransform == null || _voxels == null || _sharedMats == null) return;
+            if (cxIdx < 0 || cxIdx >= ChunkGridDiv || czIdx < 0 || czIdx >= ChunkGridDiv) return;
+
+            if (_chunkObjects[cxIdx, czIdx] != null)
+            {
+                var oldGo = _chunkObjects[cxIdx, czIdx];
+                oldGo.SetActive(false);
+#if UNITY_EDITOR
+                if (UnityEditor.Selection.activeTransform != null && UnityEditor.Selection.activeTransform.IsChildOf(oldGo.transform))
+                    UnityEditor.Selection.activeTransform = transform;
+#endif
+                if (Application.isPlaying) Destroy(oldGo);
+                else DestroyImmediate(oldGo);
+                _chunkObjects[cxIdx, czIdx] = null;
+            }
+
+            if (_chunkMeshes[cxIdx, czIdx] != null)
+            {
+                var oldList = _chunkMeshes[cxIdx, czIdx];
+                for (int i = 0; i < oldList.Count; i++)
+                {
+                    if (oldList[i] == null) continue;
+                    if (Application.isPlaying) Destroy(oldList[i]);
+                    else DestroyImmediate(oldList[i]);
+                }
+                oldList.Clear();
+            }
+            else
+            {
+                _chunkMeshes[cxIdx, czIdx] = new List<Mesh>();
+            }
+
+            int xStart = cxIdx * _chunkStepX;
+            int xEnd = Mathf.Min(xStart + _chunkStepX, _sizeX);
+            int zStart = czIdx * _chunkStepZ;
+            int zEnd = Mathf.Min(zStart + _chunkStepZ, _sizeZ);
+            float hx = cellSizeXZ * 0.5f;
+            float hy = cellSizeY * 0.5f;
+
+            var builders = new Dictionary<BlockType, MeshBuilder>();
+
+            for (int gx = xStart; gx < xEnd; gx++)
+            {
+                for (int gy = 0; gy < _sizeY; gy++)
+                {
+                    for (int gz = zStart; gz < zEnd; gz++)
+                    {
+                        BlockType bt = _voxels[gx, gy, gz];
+                        if (bt == BlockType.Air) continue;
+
+                        if (!builders.TryGetValue(bt, out var mb))
+                        {
+                            mb = new MeshBuilder();
+                            builders[bt] = mb;
+                        }
+
+                        float wx = (gx - gridHalfSize) * cellSizeXZ;
+                        float wy = (gy + MinY) * cellSizeY;
+                        float wz = (gz - gridHalfSize) * cellSizeXZ;
+
+                        for (int d = 0; d < 6; d++)
+                        {
+                            BlockType nb = GetCell(gx + ChunkFaceOffsets[d, 0], gy + ChunkFaceOffsets[d, 1], gz + ChunkFaceOffsets[d, 2]);
+                            if (nb != BlockType.Air && !(nb == BlockType.Water && bt != BlockType.Water))
+                                continue;
+
+                            switch (d)
+                            {
+                                case 0:
+                                    mb.AddQuad(new Vector3(wx - hx, wy + hy, wz - hx), new Vector3(wx - hx, wy + hy, wz + hx),
+                                               new Vector3(wx + hx, wy + hy, wz + hx), new Vector3(wx + hx, wy + hy, wz - hx), ChunkFaceDirs[0]);
+                                    break;
+                                case 1:
+                                    mb.AddQuad(new Vector3(wx - hx, wy - hy, wz + hx), new Vector3(wx - hx, wy - hy, wz - hx),
+                                               new Vector3(wx + hx, wy - hy, wz - hx), new Vector3(wx + hx, wy - hy, wz + hx), ChunkFaceDirs[1]);
+                                    break;
+                                case 2:
+                                    mb.AddQuad(new Vector3(wx + hx, wy - hy, wz - hx), new Vector3(wx + hx, wy + hy, wz - hx),
+                                               new Vector3(wx + hx, wy + hy, wz + hx), new Vector3(wx + hx, wy - hy, wz + hx), ChunkFaceDirs[2]);
+                                    break;
+                                case 3:
+                                    mb.AddQuad(new Vector3(wx - hx, wy - hy, wz + hx), new Vector3(wx - hx, wy + hy, wz + hx),
+                                               new Vector3(wx - hx, wy + hy, wz - hx), new Vector3(wx - hx, wy - hy, wz - hx), ChunkFaceDirs[3]);
+                                    break;
+                                case 4:
+                                    mb.AddQuad(new Vector3(wx + hx, wy - hy, wz + hx), new Vector3(wx + hx, wy + hy, wz + hx),
+                                               new Vector3(wx - hx, wy + hy, wz + hx), new Vector3(wx - hx, wy - hy, wz + hx), ChunkFaceDirs[4]);
+                                    break;
+                                case 5:
+                                    mb.AddQuad(new Vector3(wx - hx, wy - hy, wz - hx), new Vector3(wx - hx, wy + hy, wz - hx),
+                                               new Vector3(wx + hx, wy + hy, wz - hx), new Vector3(wx + hx, wy - hy, wz - hx), ChunkFaceDirs[5]);
+                                    break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (builders.Count == 0)
+            {
+                if (syncTransforms && Application.isPlaying) Physics.SyncTransforms();
+                return;
+            }
+
+            var chunkGo = new GameObject($"Chunk_{cxIdx}_{czIdx}");
+            chunkGo.transform.SetParent(_containerTransform, false);
+            _chunkObjects[cxIdx, czIdx] = chunkGo;
+
+            var meshList = _chunkMeshes[cxIdx, czIdx];
+            foreach (var kvp in builders)
+            {
+                if (kvp.Value.Verts.Count == 0) continue;
+                var mesh = new Mesh { name = $"Mesh_{cxIdx}_{czIdx}_{kvp.Key}" };
+                mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                mesh.SetVertices(kvp.Value.Verts);
+                mesh.SetNormals(kvp.Value.Normals);
+                mesh.SetTriangles(kvp.Value.Tris, 0);
+                meshList.Add(mesh);
+
+                var go = new GameObject($"Mat_{kvp.Key}");
+                go.transform.SetParent(chunkGo.transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                go.AddComponent<MeshRenderer>().sharedMaterial = _sharedMats[kvp.Key];
+
+                if (generateColliderForRaycast && kvp.Key != BlockType.Water && kvp.Key != BlockType.WaterFoam)
+                    go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            }
+
+            if (syncTransforms && Application.isPlaying)
+                Physics.SyncTransforms();
+        }
+
+        private void MarkDirtyChunksForCell(int gx, int gz, HashSet<Vector2Int> dirtyChunks)
+        {
+            int cxIdx = Mathf.Clamp(gx / _chunkStepX, 0, ChunkGridDiv - 1);
+            int czIdx = Mathf.Clamp(gz / _chunkStepZ, 0, ChunkGridDiv - 1);
+            dirtyChunks.Add(new Vector2Int(cxIdx, czIdx));
+
+            int xStart = cxIdx * _chunkStepX;
+            int xEnd = Mathf.Min(xStart + _chunkStepX, _sizeX);
+            int zStart = czIdx * _chunkStepZ;
+            int zEnd = Mathf.Min(zStart + _chunkStepZ, _sizeZ);
+
+            if (gx == xStart && cxIdx > 0) dirtyChunks.Add(new Vector2Int(cxIdx - 1, czIdx));
+            if (gx == xEnd - 1 && cxIdx < ChunkGridDiv - 1) dirtyChunks.Add(new Vector2Int(cxIdx + 1, czIdx));
+            if (gz == zStart && czIdx > 0) dirtyChunks.Add(new Vector2Int(cxIdx, czIdx - 1));
+            if (gz == zEnd - 1 && czIdx < ChunkGridDiv - 1) dirtyChunks.Add(new Vector2Int(cxIdx, czIdx + 1));
+        }
+
+        private bool HasSolidBedrockBelow(int gx, int gy, int gz, int requiredLayers)
+        {
+            for (int k = 1; k <= requiredLayers; k++)
+            {
+                int checkGy = gy - k;
+                if (checkGy < 0) return false;
+                BlockType b = _voxels[gx, checkGy, gz];
+                if (b == BlockType.Air || b == BlockType.Water || b == BlockType.WaterFoam)
+                    return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Kiểm tra xem nhân vật có đang lún chân trong khối rắn hoặc lọt xuống dưới tầng đá đáy đảo hay không.
+        /// Nếu có, trả về safeY để đẩy lên mặt thoáng gần nhất (không kéo lên nóc hang khi đứng trong hang tự nhiên).
+        /// </summary>
+        public bool TryGetSafeFloorY(float wx, float currentY, float wz, out float safeY)
+        {
+            safeY = currentY;
+            if (_voxels == null) return false;
+
+            int cx = Mathf.RoundToInt(wx / cellSizeXZ);
+            int cz = Mathf.RoundToInt(wz / cellSizeXZ);
+            int gx = cx + gridHalfSize;
+            int gz = cz + gridHalfSize;
+            if (gx < 0 || gx >= _sizeX || gz < 0 || gz >= _sizeZ || !_isInsideIsland[gx, gz])
+                return false;
+
+            // Đo tại cao độ cổ chân/ống đồng (+0.28m) để tránh kích hoạt nhầm khi đứng bình thường trên đỉnh khối (top face +0.5f)
+            int checkGy = Mathf.RoundToInt((currentY + 0.28f) / cellSizeY) - MinY;
+            BlockType curBlock = (checkGy >= 0 && checkGy < _sizeY) ? _voxels[gx, checkGy, gz] : BlockType.Air;
+            bool isSolidAtFeet = curBlock != BlockType.Air && curBlock != BlockType.Water && curBlock != BlockType.WaterFoam;
+
+            if (isSolidAtFeet)
+            {
+                for (int gy = Mathf.Max(0, checkGy + 1); gy < _sizeY - 2; gy++)
+                {
+                    if (_voxels[gx, gy, gz] == BlockType.Air && _voxels[gx, gy + 1, gz] == BlockType.Air)
+                    {
+                        safeY = (gy - 1 + MinY) * cellSizeY + cellSizeY * 0.5f;
+                        return true;
+                    }
+                }
+                safeY = _surfaceY[gx, gz] * cellSizeY + cellSizeY * 0.5f;
+                return true;
+            }
+
+            // Chỉ cứu hộ khi không còn bất kỳ khối đá rắn nào ở phía dưới chân (lọt dưới đáy đảo bay)
+            bool hasSolidBelow = false;
+            int checkLimit = Mathf.Min(checkGy, _sizeY - 1);
+            for (int gy = 0; gy <= checkLimit; gy++)
+            {
+                BlockType b = _voxels[gx, gy, gz];
+                if (b != BlockType.Air && b != BlockType.Water && b != BlockType.WaterFoam)
+                {
+                    hasSolidBelow = true;
+                    break;
+                }
+            }
+
+            if (!hasSolidBelow)
+            {
+                int startUp = Mathf.Max(0, checkGy + 1);
+                for (int gy = startUp; gy < _sizeY - 2; gy++)
+                {
+                    BlockType b = _voxels[gx, gy, gz];
+                    if (b != BlockType.Air && b != BlockType.Water && b != BlockType.WaterFoam)
+                    {
+                        for (int airGy = gy + 1; airGy < _sizeY - 2; airGy++)
+                        {
+                            if (_voxels[gx, airGy, gz] == BlockType.Air && _voxels[gx, airGy + 1, gz] == BlockType.Air)
+                            {
+                                safeY = (airGy - 1 + MinY) * cellSizeY + cellSizeY * 0.5f;
+                                return true;
+                            }
+                        }
+                        safeY = _surfaceY[gx, gz] * cellSizeY + cellSizeY * 0.5f;
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private void FlushPendingChunkRebuilds()
+        {
+            if (_pendingChunkRebuilds.Count == 0) return;
+
+            _chunkRebuildWorkList.Clear();
+            foreach (var c in _pendingChunkRebuilds)
+                _chunkRebuildWorkList.Add(c);
+
+            if (_chunkRebuildWorkList.Count > MaxChunkRebuildsPerFrame && Camera.main != null)
+            {
+                Vector3 camPos = Camera.main.transform.position;
+                _chunkRebuildWorkList.Sort((a, b) =>
+                {
+                    float ax = ((a.x + 0.5f) * _chunkStepX - gridHalfSize) * cellSizeXZ - camPos.x;
+                    float az = ((a.y + 0.5f) * _chunkStepZ - gridHalfSize) * cellSizeXZ - camPos.z;
+                    float bx = ((b.x + 0.5f) * _chunkStepX - gridHalfSize) * cellSizeXZ - camPos.x;
+                    float bz = ((b.y + 0.5f) * _chunkStepZ - gridHalfSize) * cellSizeXZ - camPos.z;
+                    return (ax * ax + az * az).CompareTo(bx * bx + bz * bz);
+                });
+            }
+
+            int count = Mathf.Min(MaxChunkRebuildsPerFrame, _chunkRebuildWorkList.Count);
+            for (int i = 0; i < count; i++)
+            {
+                Vector2Int c = _chunkRebuildWorkList[i];
+                RebuildSingleChunk(c.x, c.y, false);
+                _pendingChunkRebuilds.Remove(c);
+            }
+
+            if (Application.isPlaying)
+                Physics.SyncTransforms();
+        }
+
+        private GameObject AcquireDebrisPiece(Material mat)
+        {
+            if (_debrisContainer == null || _unitCubeMesh == null) return null;
+
+            GameObject go = null;
+            while (_debrisPool.Count > 0 && go == null)
+                go = _debrisPool.Pop();
+
+            if (go == null)
+            {
+                go = new GameObject("CraterDebrisPiece");
+                go.hideFlags = HideFlags.DontSave;
+                go.transform.SetParent(_debrisContainer, false);
+                go.AddComponent<MeshFilter>().sharedMesh = _unitCubeMesh;
+                var mr = go.AddComponent<MeshRenderer>();
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                mr.sharedMaterial = mat;
+            }
+            else
+            {
+                var mr = go.GetComponent<MeshRenderer>();
+                if (mr != null) mr.sharedMaterial = mat;
+                go.SetActive(true);
+            }
+
+            _activeDebrisCount++;
+            return go;
+        }
+
+        private void ReleaseDebrisPiece(GameObject go)
+        {
+            if (go == null) return;
+            _activeDebrisCount = Mathf.Max(0, _activeDebrisCount - 1);
+            go.SetActive(false);
+            if (_debrisPool.Count < MaxActiveCraterDebris * 2)
+                _debrisPool.Push(go);
+            else
+                Destroy(go);
+        }
+
+        /// <summary>
+        /// Tạo hố nổ phá vỡ địa hình thực tế (mất đất/đá thành hố sụt, văng mảnh vỡ đất đá tung tóe)
+        /// rồi tự động bay ngược và khôi phục nguyên trạng bản đồ sau restoreDelay giây (mặc định 3.0s).
+        /// Tự gom lệnh rebuild theo frame & giới hạn mảnh vỡ toàn cục nên không bao giờ giật/sập game dù spam chiêu liên tục.
+        /// </summary>
+        public void CreateTemporaryCrater(Vector3 worldCenter, float worldRadius, float restoreDelay = 3.0f, bool allowSkipUnderHeavyLoad = false)
+        {
+            if (!Application.isPlaying || _voxels == null || _sharedMats == null || _unitCubeMesh == null) return;
+            if (allowSkipUnderHeavyLoad && _activeCraterCells.Count > 260) return;
+            if (_activeCraterCells.Count >= MaxActiveCraterCellsCap) return;
+
+            int centerGx = Mathf.RoundToInt(worldCenter.x / cellSizeXZ) + gridHalfSize;
+            int centerGz = Mathf.RoundToInt(worldCenter.z / cellSizeXZ) + gridHalfSize;
+            int centerGy = Mathf.RoundToInt(worldCenter.y / cellSizeY) - MinY;
+
+            int radCellsXZ = Mathf.Clamp(Mathf.CeilToInt(worldRadius / cellSizeXZ), 1, 6);
+            int maxDepthY = Mathf.Clamp(Mathf.RoundToInt(worldRadius * 0.42f), 2, 4);
+
+            var brokenBlocks = new List<(Vector3 origin, BlockType bt, bool isTop)>();
+            float restoreAt = Time.time + restoreDelay;
+
+            for (int dx = -radCellsXZ; dx <= radCellsXZ; dx++)
+            {
+                for (int dz = -radCellsXZ; dz <= radCellsXZ; dz++)
+                {
+                    int gx = centerGx + dx;
+                    int gz = centerGz + dz;
+                    if (gx < 1 || gx >= _sizeX - 1 || gz < 1 || gz >= _sizeZ - 1) continue;
+                    if (!_isInsideIsland[gx, gz]) continue;
+
+                    float wx = (gx - gridHalfSize) * cellSizeXZ;
+                    float wz = (gz - gridHalfSize) * cellSizeXZ;
+                    float distXZ = Vector2.Distance(new Vector2(wx, wz), new Vector2(worldCenter.x, worldCenter.z));
+
+                    // Nhiễu viền hố tự nhiên dạng răng cưa
+                    float edgeNoise = (Mathf.PerlinNoise(wx * 0.24f + 7.3f, wz * 0.24f + 7.3f) - 0.5f) * 2.4f;
+                    float effectiveR = Mathf.Max(cellSizeXZ * 0.75f, worldRadius + edgeNoise);
+                    if (distXZ > effectiveR) continue;
+
+                    float ratio = Mathf.Clamp01(distXZ / effectiveR);
+                    int localDepth = Mathf.Max(1, Mathf.RoundToInt(maxDepthY * (1f - ratio * ratio * 0.85f)));
+
+                    // Chốt đáy an toàn 2 lớp: không bao giờ đào sâu hơn 4m so với mặt địa hình gốc và luôn giữ >= 4m đá đáy liền bên dưới
+                    int origSurfaceGy = _surfaceY[gx, gz] - MinY;
+                    int hardFloorGy = Mathf.Max(6, origSurfaceGy - 4);
+
+                    // Tìm lớp bề mặt gần độ cao vụ nổ nhất
+                    int searchTop = Mathf.Clamp(centerGy + 3, hardFloorGy, _sizeY - 1);
+                    int searchBot = Mathf.Clamp(centerGy - 3, hardFloorGy, _sizeY - 1);
+                    int topGy = -1;
+                    for (int gy = searchTop; gy >= searchBot; gy--)
+                    {
+                        BlockType cur = _voxels[gx, gy, gz];
+                        if (cur != BlockType.Air && cur != BlockType.Water && cur != BlockType.WaterFoam)
+                        {
+                            topGy = gy;
+                            break;
+                        }
+                    }
+                    if (topGy < hardFloorGy) continue;
+
+                    int bottomGy = Mathf.Max(hardFloorGy, topGy - localDepth + 1);
+                    for (int gy = topGy; gy >= bottomGy; gy--)
+                    {
+                        BlockType bt = _voxels[gx, gy, gz];
+                        if (bt == BlockType.Air || bt == BlockType.Water || bt == BlockType.WaterFoam ||
+                            bt == BlockType.LanternGlow || bt == BlockType.CaveFireGlow)
+                            continue;
+
+                        // Kiểm tra bắt buộc phải có ít nhất 4 lớp đá rắn nguyên vẹn ngay bên dưới mới cho phép vỡ
+                        if (!HasSolidBedrockBelow(gx, gy, gz, 4))
+                            break;
+
+                        var key = new Vector3Int(gx, gy, gz);
+                        if (_activeCraterCells.TryGetValue(key, out var existing))
+                        {
+                            existing.RestoreAtTime = Mathf.Max(existing.RestoreAtTime, restoreAt);
+                            _activeCraterCells[key] = existing;
+                        }
+                        else
+                        {
+                            if (_activeCraterCells.Count >= MaxActiveCraterCellsCap) break;
+                            _activeCraterCells[key] = new PendingCraterRestore
+                            {
+                                OriginalBlock = bt,
+                                RestoreAtTime = restoreAt
+                            };
+                        }
+
+                        _voxels[gx, gy, gz] = BlockType.Air;
+                        MarkDirtyChunksForCell(gx, gz, _pendingChunkRebuilds);
+
+                        float wy = (gy + MinY) * cellSizeY;
+                        brokenBlocks.Add((new Vector3(wx, wy, wz), bt, gy == topGy));
+                    }
+                }
+            }
+
+            if (brokenBlocks.Count == 0) return;
+
+            bool withinCamView = Camera.main == null || (Camera.main.transform.position - worldCenter).sqrMagnitude <= 90f * 90f;
+            if (withinCamView && _activeDebrisCount < MaxActiveCraterDebris)
+                StartCoroutine(CraterDebrisRoutine(worldCenter, brokenBlocks, restoreDelay));
+        }
+
+        private void ProcessExpiredCraterRestores()
+        {
+            float now = Time.time;
+            _expiredKeysBuffer.Clear();
+
+            foreach (var kvp in _activeCraterCells)
+            {
+                if (now >= kvp.Value.RestoreAtTime)
+                    _expiredKeysBuffer.Add(kvp.Key);
+            }
+
+            if (_expiredKeysBuffer.Count == 0) return;
+
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+
+            for (int i = 0; i < _expiredKeysBuffer.Count; i++)
+            {
+                Vector3Int key = _expiredKeysBuffer[i];
+                if (_activeCraterCells.TryGetValue(key, out var restore))
+                {
+                    _voxels[key.x, key.y, key.z] = restore.OriginalBlock;
+                    _activeCraterCells.Remove(key);
+                    MarkDirtyChunksForCell(key.x, key.z, _pendingChunkRebuilds);
+
+                    float wx = (key.x - gridHalfSize) * cellSizeXZ;
+                    float wz = (key.z - gridHalfSize) * cellSizeXZ;
+                    if (wx < minX) minX = wx;
+                    if (wx > maxX) maxX = wx;
+                    if (wz < minZ) minZ = wz;
+                    if (wz > maxZ) maxZ = wz;
+                }
+            }
+
+            FlushPendingChunkRebuilds();
+            LiftActorsOutOfRestoredCrater(minX - 2.5f, maxX + 2.5f, minZ - 2.5f, maxZ + 2.5f);
+        }
+
+        private void LiftActorsOutOfRestoredCrater(float minX, float maxX, float minZ, float maxZ)
+        {
+            var players = MultiClassPlayerController.ActivePlayers;
+            for (int i = 0; i < players.Count; i++)
+            {
+                var p = players[i];
+                if (p == null) continue;
+                Vector3 pos = p.transform.position;
+                if (pos.x < minX || pos.x > maxX || pos.z < minZ || pos.z > maxZ) continue;
+
+                if (TryGetSafeFloorY(pos.x, pos.y, pos.z, out float safeY) && safeY > pos.y + 0.02f)
+                    p.transform.position = new Vector3(pos.x, safeY, pos.z);
+                else if (Physics.Raycast(pos + Vector3.up * 4.5f, Vector3.down, out RaycastHit hit, 8f) && hit.point.y > pos.y + 0.05f)
+                    p.transform.position = new Vector3(pos.x, hit.point.y, pos.z);
+            }
+
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                var e = enemies[i];
+                if (e == null) continue;
+                Vector3 pos = e.transform.position;
+                if (pos.x < minX || pos.x > maxX || pos.z < minZ || pos.z > maxZ) continue;
+
+                if (TryGetSafeFloorY(pos.x, pos.y, pos.z, out float safeY) && safeY > pos.y + 0.02f)
+                    e.transform.position = new Vector3(pos.x, safeY, pos.z);
+                else if (Physics.Raycast(pos + Vector3.up * 4.5f, Vector3.down, out RaycastHit hit, 8f) && hit.point.y > pos.y + 0.05f)
+                    e.transform.position = new Vector3(pos.x, hit.point.y, pos.z);
+            }
+        }
+
+        private struct CraterDebrisPiece
+        {
+            public Transform Tr;
+            public Vector3 OriginPos;
+            public Vector3 BaseScale;
+            public Vector3 Velocity;
+            public Vector3 RotSpeed;
+            public float FloorY;
+            public Vector3 ReturnStartPos;
+            public Quaternion ReturnStartRot;
+            public bool Settled;
+        }
+
+        private IEnumerator CraterDebrisRoutine(Vector3 center, List<(Vector3 origin, BlockType bt, bool isTop)> brokenBlocks, float restoreDelay)
+        {
+            if (_debrisContainer == null || _sharedMats == null || _unitCubeMesh == null) yield break;
+
+            int maxDebris = Mathf.Min(28, MaxActiveCraterDebris - _activeDebrisCount);
+            if (maxDebris <= 0) yield break;
+
+            // Chọn các tảng đất đá đại diện trong phạm vi ngân sách toàn cục (ưu tiên lớp cỏ/đất mặt trên)
+            var selected = new List<(Vector3 origin, BlockType bt)>();
+            for (int i = 0; i < brokenBlocks.Count; i++)
+                if (brokenBlocks[i].isTop) selected.Add((brokenBlocks[i].origin, brokenBlocks[i].bt));
+            for (int i = 0; i < brokenBlocks.Count && selected.Count < 42; i++)
+                if (!brokenBlocks[i].isTop) selected.Add((brokenBlocks[i].origin, brokenBlocks[i].bt));
+
+            while (selected.Count > maxDebris)
+            {
+                int rm = Random.Range(0, selected.Count);
+                selected.RemoveAt(rm);
+            }
+
+            var pieces = new List<CraterDebrisPiece>(selected.Count);
+            for (int i = 0; i < selected.Count; i++)
+            {
+                var item = selected[i];
+                if (!_sharedMats.TryGetValue(item.bt, out var mat)) continue;
+
+                var go = AcquireDebrisPiece(mat);
+                if (go == null) break;
+                go.transform.position = item.origin + Vector3.up * 0.25f;
+                go.transform.rotation = Quaternion.identity;
+
+                Vector3 sc = new Vector3(
+                    cellSizeXZ * Random.Range(0.42f, 0.72f),
+                    cellSizeY * Random.Range(0.58f, 0.95f),
+                    cellSizeXZ * Random.Range(0.42f, 0.72f));
+                go.transform.localScale = sc;
+
+                Vector3 outDir = item.origin - center;
+                outDir.y = 0f;
+                if (outDir.sqrMagnitude < 0.05f)
+                {
+                    float a = Random.Range(0f, Mathf.PI * 2f);
+                    outDir = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
+                }
+                outDir.Normalize();
+
+                Vector3 vel = outDir * Random.Range(5.5f, 13.5f) + Vector3.up * Random.Range(8.0f, 16.5f);
+                Vector3 rotSpd = new Vector3(Random.Range(-360f, 360f), Random.Range(-360f, 360f), Random.Range(-360f, 360f));
+
+                pieces.Add(new CraterDebrisPiece
+                {
+                    Tr = go.transform,
+                    OriginPos = item.origin,
+                    BaseScale = sc,
+                    Velocity = vel,
+                    RotSpeed = rotSpd,
+                    FloorY = center.y + 0.12f,
+                    Settled = false
+                });
+            }
+
+            // Bụi đất bốc lên khi đất vỡ (giới hạn trong ngân sách debris toàn cục)
+            int dustCount = Mathf.Min(8, Mathf.Max(0, MaxActiveCraterDebris - _activeDebrisCount));
+            var dustList = new List<(Transform tr, Vector3 vel, float baseScale)>(dustCount);
+            Material dustMat = _sharedMats.TryGetValue(BlockType.StoneLight, out var sm) ? sm : _sharedMats[BlockType.Stone];
+            for (int i = 0; i < dustCount; i++)
+            {
+                var dGo = AcquireDebrisPiece(dustMat);
+                if (dGo == null) break;
+                float a = (i / (float)Mathf.Max(1, dustCount)) * Mathf.PI * 2f + Random.Range(-0.2f, 0.2f);
+                float r = Random.Range(0.6f, 3.2f);
+                dGo.transform.position = center + new Vector3(Mathf.Cos(a) * r, 0.5f, Mathf.Sin(a) * r);
+                dGo.transform.rotation = Quaternion.identity;
+                float ds = Random.Range(0.55f, 1.15f);
+                dGo.transform.localScale = Vector3.one * ds;
+
+                Vector3 dVel = new Vector3(Mathf.Cos(a) * Random.Range(3.0f, 6.5f), Random.Range(3.5f, 7.5f), Mathf.Sin(a) * Random.Range(3.0f, 6.5f));
+                dustList.Add((dGo.transform, dVel, ds));
+            }
+
+            float returnDur = Mathf.Min(0.62f, restoreDelay * 0.35f);
+            float scatterDur = Mathf.Max(0.4f, restoreDelay - returnDur);
+            float elapsed = 0f;
+            bool capturedReturnStarts = false;
+
+            while (elapsed < restoreDelay)
+            {
+                float dt = Time.deltaTime;
+                elapsed += dt;
+
+                // Cập nhật bụi đất tan biến trong 0.85s đầu
+                if (dustList.Count > 0)
+                {
+                    float du = Mathf.Clamp01(elapsed / 0.85f);
+                    for (int i = 0; i < dustList.Count; i++)
+                    {
+                        var d = dustList[i];
+                        if (d.tr == null) continue;
+                        if (du >= 1f)
+                        {
+                            ReleaseDebrisPiece(d.tr.gameObject);
+                        }
+                        else
+                        {
+                            d.tr.position += d.vel * (1f - du * 0.7f) * dt;
+                            d.tr.Rotate(120f * dt, 90f * dt, 0f);
+                            d.tr.localScale = Vector3.one * (d.baseScale * (1f - du));
+                        }
+                    }
+                    if (du >= 1f) dustList.Clear();
+                }
+
+                if (elapsed < scatterDur)
+                {
+                    // Pha 1 & 2: Mảnh đất đá văng lên, rơi chịu trọng lực, nảy trên mặt đất rồi nằm quanh miệng hố
+                    bool tremor = elapsed > scatterDur - 0.35f;
+                    for (int i = 0; i < pieces.Count; i++)
+                    {
+                        var p = pieces[i];
+                        if (p.Tr == null) continue;
+
+                        if (!p.Settled)
+                        {
+                            p.Velocity.y -= 28.0f * dt;
+                            Vector3 nextPos = p.Tr.position + p.Velocity * dt;
+                            float halfH = p.BaseScale.y * 0.5f;
+
+                            if (nextPos.y <= p.FloorY + halfH && p.Velocity.y < 0f)
+                            {
+                                // Đo mặt đất thực 1 lần khi chạm để mảnh vỡ nằm chuẩn kể cả trên đồi dốc
+                                if (Physics.Raycast(nextPos + Vector3.up * 4f, Vector3.down, out RaycastHit gHit, 10f))
+                                    p.FloorY = gHit.point.y;
+
+                                nextPos.y = p.FloorY + halfH;
+                                p.Velocity.y = -p.Velocity.y * 0.30f;
+                                p.Velocity.x *= 0.62f;
+                                p.Velocity.z *= 0.62f;
+                                p.RotSpeed *= 0.60f;
+
+                                if (Mathf.Abs(p.Velocity.y) < 1.3f && (p.Velocity.x * p.Velocity.x + p.Velocity.z * p.Velocity.z) < 0.8f)
+                                    p.Settled = true;
+                            }
+
+                            p.Tr.position = nextPos;
+                            p.Tr.Rotate(p.RotSpeed * dt, Space.World);
+                        }
+                        else if (tremor)
+                        {
+                            // Rung nhẹ ngay trước lúc bay ngược tái tạo
+                            p.Tr.position += new Vector3(Random.Range(-0.04f, 0.04f), 0.15f * dt, Random.Range(-0.04f, 0.04f));
+                        }
+
+                        pieces[i] = p;
+                    }
+                }
+                else
+                {
+                    // Pha 3: Hút ngược toàn bộ mảnh đất đá về khớp lại hố nổ trước khi địa hình phục hồi ở giây thứ 3!
+                    if (!capturedReturnStarts)
+                    {
+                        capturedReturnStarts = true;
+                        for (int i = 0; i < pieces.Count; i++)
+                        {
+                            var p = pieces[i];
+                            if (p.Tr == null) continue;
+                            p.ReturnStartPos = p.Tr.position;
+                            p.ReturnStartRot = p.Tr.rotation;
+                            pieces[i] = p;
+                        }
+                    }
+
+                    float u = Mathf.Clamp01((elapsed - scatterDur) / returnDur);
+                    float smooth = u * u * (3f - 2f * u);
+                    float arcLift = Mathf.Sin(u * Mathf.PI) * 1.35f;
+
+                    for (int i = 0; i < pieces.Count; i++)
+                    {
+                        var p = pieces[i];
+                        if (p.Tr == null) continue;
+                        Vector3 pos = Vector3.Lerp(p.ReturnStartPos, p.OriginPos, smooth);
+                        pos.y += arcLift;
+                        p.Tr.position = pos;
+                        p.Tr.rotation = Quaternion.Slerp(p.ReturnStartRot, Quaternion.identity, smooth);
+                        p.Tr.localScale = Vector3.Lerp(p.BaseScale, new Vector3(cellSizeXZ * 0.92f, cellSizeY * 0.92f, cellSizeXZ * 0.92f), smooth);
+                    }
+                }
+
+                yield return null;
+            }
+
+            // Trả toàn bộ mảnh vỡ & bụi đất về Pool đúng lúc địa hình khôi phục
+            for (int i = 0; i < pieces.Count; i++)
+                if (pieces[i].Tr != null) ReleaseDebrisPiece(pieces[i].Tr.gameObject);
+            for (int i = 0; i < dustList.Count; i++)
+                if (dustList[i].tr != null) ReleaseDebrisPiece(dustList[i].tr.gameObject);
+        }
+
         private void BuildOuterCloudsAndSun()
         {
             // Biển mây Voxel rộng bên dưới đại lục 512x512m
             Vector3[] lowerClouds = {
-                new Vector3(-220f, -24f, -150f), new Vector3(-80f, -25f, -240f),
-                new Vector3(95f, -24f, -230f),   new Vector3(230f, -23f, -120f),
-                new Vector3(-250f, -23f, 45f),   new Vector3(250f, -24f, 60f),
-                new Vector3(0f, -26f, 260f),     new Vector3(-175f, -25f, 225f),
-                new Vector3(175f, -25f, 220f),   new Vector3(-240f, -24f, 160f),
-                new Vector3(240f, -24f, 160f)
+                new Vector3(-220f, -32f, -150f), new Vector3(-80f, -33f, -240f),
+                new Vector3(95f, -32f, -230f),   new Vector3(230f, -31f, -120f),
+                new Vector3(-250f, -31f, 45f),   new Vector3(250f, -32f, 60f),
+                new Vector3(0f, -34f, 260f),     new Vector3(-175f, -33f, 225f),
+                new Vector3(175f, -33f, 220f),   new Vector3(-240f, -32f, 160f),
+                new Vector3(240f, -32f, 160f)
             };
             foreach (var c in lowerClouds)
             {
@@ -1867,7 +2396,8 @@ namespace Shaderwing.Procedural
                 var go = new GameObject($"Props_{kvp.Key}");
                 go.transform.SetParent(parent, false);
                 go.AddComponent<MeshFilter>().sharedMesh = mesh;
-                go.AddComponent<MeshRenderer>().sharedMaterial = sharedMats[kvp.Key];
+                var mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = sharedMats[kvp.Key];
 
                 bool isWalkableOrSolidProp = kvp.Key != BlockType.Cloud &&
                                              kvp.Key != BlockType.CloudPink &&
@@ -1881,6 +2411,12 @@ namespace Shaderwing.Procedural
                                              kvp.Key != BlockType.VineGreen &&
                                              kvp.Key != BlockType.Water &&
                                              kvp.Key != BlockType.WaterFoam;
+
+                if (!isWalkableOrSolidProp)
+                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+                if (kvp.Key == BlockType.Cloud || kvp.Key == BlockType.CloudPink || kvp.Key == BlockType.SunGlow)
+                    mr.receiveShadows = false;
 
                 if (generateColliderForRaycast && isWalkableOrSolidProp)
                     go.AddComponent<MeshCollider>().sharedMesh = mesh;
@@ -1966,6 +2502,22 @@ namespace Shaderwing.Procedural
             mr.receiveShadows = false;
         }
 
+        private Mesh CreateUnitQuadMesh()
+        {
+            var mesh = new Mesh { name = "SakuraPetalQuadMesh" };
+            mesh.SetVertices(new List<Vector3>
+            {
+                new Vector3(-0.5f, -0.5f, 0f),
+                new Vector3(-0.5f,  0.5f, 0f),
+                new Vector3( 0.5f,  0.5f, 0f),
+                new Vector3( 0.5f, -0.5f, 0f)
+            });
+            mesh.SetTriangles(new[] { 0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2 }, 0);
+            mesh.RecalculateBounds();
+            _createdMeshes.Add(mesh);
+            return mesh;
+        }
+
         private void CreateSakuraPetalsVFX(Transform parent)
         {
             var vfxGo = new GameObject("SakuraPetalsVFX");
@@ -1978,20 +2530,20 @@ namespace Shaderwing.Procedural
             main.prewarm = true;
             main.startLifetime = new ParticleSystem.MinMaxCurve(6.0f, 10.0f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(0.2f, 0.7f);
-            main.startSize = new ParticleSystem.MinMaxCurve(0.28f, 0.48f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.26f, 0.44f);
             main.startRotation3D = true;
             main.startRotationX = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
             main.startRotationY = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
             main.startRotationZ = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
             main.gravityModifier = 0.055f;
-            main.maxParticles = 400;
+            main.maxParticles = 180;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             main.startColor = new ParticleSystem.MinMaxGradient(
                 new Color(1.0f, 0.48f, 0.74f, 1.0f),
                 new Color(1.0f, 0.82f, 0.92f, 1.0f));
 
             var emission = ps.emission;
-            emission.rateOverTime = 58f;
+            emission.rateOverTime = 26f;
 
             var shape = ps.shape;
             shape.shapeType = ParticleSystemShapeType.Sphere;
@@ -2004,10 +2556,7 @@ namespace Shaderwing.Procedural
             vel.z = new ParticleSystem.MinMaxCurve(-0.35f, 0.25f);
 
             var noise = ps.noise;
-            noise.enabled = true;
-            noise.strength = 0.65f;
-            noise.frequency = 0.45f;
-            noise.scrollSpeed = 0.35f;
+            noise.enabled = false;
 
             var rot = ps.rotationOverLifetime;
             rot.enabled = true;
@@ -2018,7 +2567,9 @@ namespace Shaderwing.Procedural
 
             var psr = vfxGo.GetComponent<ParticleSystemRenderer>();
             psr.renderMode = ParticleSystemRenderMode.Mesh;
-            psr.mesh = _unitCubeMesh;
+            psr.mesh = CreateUnitQuadMesh();
+            psr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            psr.receiveShadows = false;
             Shader particleShader = Shader.Find("Universal Render Pipeline/Particles/Unlit")
                                     ?? Shader.Find("Universal Render Pipeline/Unlit")
                                     ?? Shader.Find("Sprites/Default");

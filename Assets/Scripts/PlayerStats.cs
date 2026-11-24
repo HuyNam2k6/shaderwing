@@ -19,6 +19,30 @@ namespace Shaderwing
         public int diamonds = 0;
 
         private Texture2D whiteTex;
+        private GUIStyle _currencyStyle;
+        private GUIStyle _barLabelStyle;
+
+        private void EnsureGuiStyles()
+        {
+            if (_currencyStyle == null)
+            {
+                _currencyStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 15,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleRight
+                };
+            }
+            if (_barLabelStyle == null)
+            {
+                _barLabelStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontStyle = FontStyle.Bold,
+                    fontSize = 13
+                };
+            }
+        }
 
         private void Awake()
         {
@@ -54,8 +78,16 @@ namespace Shaderwing
             currentHp = Mathf.Max(0f, currentHp - dmg);
         }
 
+        public void Heal(float amount)
+        {
+            if (amount <= 0f) return;
+            currentHp = Mathf.Min(maxHp, currentHp + amount);
+        }
+
         private void OnGUI()
         {
+            EnsureGuiStyles();
+
             float barW = 260f;
             float barH = 22f;
             float x = 24f;
@@ -67,17 +99,11 @@ namespace Shaderwing
             DrawBar(x, y + 30f, barW, barH, currentEnergy / maxEnergy, new Color(0.15f, 0.65f, 0.95f), $"Nội năng: {Mathf.FloorToInt(currentEnergy)}/{maxEnergy}");
 
             // Gold Coins & Diamonds (Top-Right)
-            GUIStyle currencyStyle = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = 15,
-                fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleRight
-            };
             float sw = Screen.width;
             GUI.color = new Color(1f, 0.85f, 0.2f);
-            GUI.Label(new Rect(sw - 280f, 20f, 130f, 24f), $"Vàng: {goldCoins}", currencyStyle);
+            GUI.Label(new Rect(sw - 280f, 20f, 130f, 24f), $"Vàng: {goldCoins}", _currencyStyle);
             GUI.color = new Color(0.35f, 0.9f, 1f);
-            GUI.Label(new Rect(sw - 145f, 20f, 120f, 24f), $"KC: {diamonds}", currencyStyle);
+            GUI.Label(new Rect(sw - 145f, 20f, 120f, 24f), $"KC: {diamonds}", _currencyStyle);
             GUI.color = Color.white;
 
             // Events button (Top-Right below currency)
@@ -96,13 +122,7 @@ namespace Shaderwing
             GUI.DrawTexture(new Rect(x, y, w * Mathf.Clamp01(ratio), h), whiteTex);
 
             GUI.color = Color.white;
-            GUIStyle style = new GUIStyle(GUI.skin.label)
-            {
-                alignment = TextAnchor.MiddleCenter,
-                fontStyle = FontStyle.Bold,
-                fontSize = 13
-            };
-            GUI.Label(new Rect(x, y, w, h), label, style);
+            GUI.Label(new Rect(x, y, w, h), label, _barLabelStyle);
         }
     }
 }
