@@ -602,8 +602,9 @@ namespace Shaderwing
                 {
                     var e = enemies[i];
                     if (e == null || e.IsDead) continue;
-                    Vector3 enemyCenter = e.transform.position + Vector3.up * 1.1f;
-                    if (DistSqPointToSegment3D(enemyCenter, prevPos, nextPos) <= hitThresholdSq)
+                    Vector3 enemyCenter = e.transform.position + Vector3.up * (e.IsBoss ? 2.6f : 1.1f);
+                    float effHitSq = e.IsBoss ? (e.HitRadius + 1.0f) * (e.HitRadius + 1.0f) : hitThresholdSq;
+                    if (DistSqPointToSegment3D(enemyCenter, prevPos, nextPos) <= effHitSq)
                     {
                         explodePos = enemyCenter;
                         collided = true;
@@ -658,10 +659,11 @@ namespace Shaderwing
                 if (e == null || e.IsDead) continue;
 
                 Vector3 diff = e.transform.position - explodePos;
-                if (Mathf.Abs(diff.y) > 4.5f) continue;
+                if (Mathf.Abs(diff.y) > (e.IsBoss ? 8.5f : 4.5f)) continue;
                 diff.y = 0f;
 
-                if (diff.sqrMagnitude <= rSq)
+                float effR = radius + (e.IsBoss ? e.HitRadius : 0f);
+                if (diff.sqrMagnitude <= effR * effR)
                 {
                     float dealt = damage;
                     if (sharedVolleyHits != null)
@@ -1042,14 +1044,16 @@ namespace Shaderwing
                 if (e == null || e.IsDead) continue;
 
                 Vector3 diff = e.transform.position - beamOrigin;
-                if (Mathf.Abs(diff.y) > 3.8f) continue;
+                if (Mathf.Abs(diff.y) > (e.IsBoss ? 8.5f : 3.8f)) continue;
 
                 diff.y = 0f;
                 float proj = Vector3.Dot(diff, flatDir);
-                if (proj < -0.8f || proj > beamLen + 0.2f) continue;
+                float bossPad = e.IsBoss ? e.HitRadius : 0f;
+                if (proj < -0.8f - bossPad || proj > beamLen + 0.2f + bossPad) continue;
 
                 Vector3 perp = diff - flatDir * proj;
-                if (perp.sqrMagnitude <= halfWidthSq)
+                float effHW = halfWidth + bossPad;
+                if (perp.sqrMagnitude <= effHW * effHW)
                 {
                     e.TakeDamage(dmg);
                     if (!e.IsDead)

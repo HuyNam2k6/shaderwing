@@ -9,7 +9,11 @@ namespace Shaderwing
     {
         ArmoredSkeleton,    // 1. Skeleton đội giáp (cận chiến kiếm & khiên)
         OneHornDemon,       // 2. Quỷ 1 sừng (bắn tia sét từ sừng)
-        FlowerFlamethrower  // 3. Bông hoa hình người cầm súng phun lửa
+        FlowerFlamethrower, // 3. Bông hoa hình người cầm súng phun lửa
+        AncientDragonBoss,  // 4. World Boss Đấu Trường: Xích Diễm Long Vương (25,000 HP)
+        SkeletonLordBoss,   // 5. Boss Bãi Đất Đỏ: Cốt Vương Thiết Giáp (14,000 HP)
+        ThunderDemonBoss,   // 6. Boss Cao Nguyên Đông Bắc: Lôi Đế Độc Giác (18,000 HP)
+        InfernoFloraBoss    // 7. Boss Rừng Xanh Phía Tây: Hỏa Hoa Nữ Hoàng (16,000 HP)
     }
 
     /// <summary>
@@ -41,6 +45,9 @@ namespace Shaderwing
             _sharedBurnAlphaMat = null;
             _sharedBurnAddMat = null;
             _sharedHpUnlitMat = null;
+            _bossGuiWhiteTex = null;
+            _bossTitleStyle = null;
+            _bossHpTextStyle = null;
         }
 
         public EnemyType enemyType = EnemyType.ArmoredSkeleton;
@@ -63,11 +70,39 @@ namespace Shaderwing
         private Transform _hornTip;
         private Transform _flamethrowerNozzle;
 
+        // Khớp chuyển động riêng cho các Boss (Rồng, Cốt Vương, Lôi Đế, Hỏa Hoa Nữ Hoàng)
+        private Transform _bossNeckPivot, _bossHeadPivot, _bossJawPivot, _bossMouthTip;
+        private Transform _bossLeftWingPivot, _bossRightWingPivot, _bossLeftWingTip, _bossRightWingTip;
+        private Transform[] _bossTailSegments;
+        private Transform _bossAuraRing;
+        private Transform _bossBackHalo;
+        private Transform _flamethrowerNozzleLeft;
+        private float _bossLastHitTime = -99f;
+        private int _bossAttackCycle;
+        private static Texture2D _bossGuiWhiteTex;
+        private static GUIStyle _bossTitleStyle;
+        private static GUIStyle _bossHpTextStyle;
+
+        public bool IsBoss =>
+            enemyType == EnemyType.AncientDragonBoss ||
+            enemyType == EnemyType.SkeletonLordBoss ||
+            enemyType == EnemyType.ThunderDemonBoss ||
+            enemyType == EnemyType.InfernoFloraBoss;
+
+        public float HitRadius =>
+            enemyType == EnemyType.AncientDragonBoss ? 4.2f :
+            IsBoss ? 2.1f : 0.65f;
+
         private float _attackTimer;
         private float _walkTime;
         private bool _isAttacking;
         private bool _isDead;
         private Coroutine _hitShakeCo;
+
+        // Trạng thái Choáng (Stun)
+        private float _stunTimer;
+        private GameObject _stunVfxRoot;
+        private Transform _stunRingPivot;
 
         // Trạng thái Thiêu Đốt (Burn)
         private float _burnTimer;
@@ -138,6 +173,34 @@ namespace Shaderwing
                     attackRange = 9.5f;
                     attackCooldown = 2.6f;
                     break;
+                case EnemyType.AncientDragonBoss:
+                    maxHp = 25000f;
+                    moveSpeed = 3.4f;
+                    aggroRange = 36f;
+                    attackRange = 16.5f;
+                    attackCooldown = 4.2f;
+                    break;
+                case EnemyType.SkeletonLordBoss:
+                    maxHp = 14000f;
+                    moveSpeed = 4.6f;
+                    aggroRange = 28f;
+                    attackRange = 8.5f;
+                    attackCooldown = 3.6f;
+                    break;
+                case EnemyType.ThunderDemonBoss:
+                    maxHp = 18000f;
+                    moveSpeed = 4.2f;
+                    aggroRange = 32f;
+                    attackRange = 16.0f;
+                    attackCooldown = 3.8f;
+                    break;
+                case EnemyType.InfernoFloraBoss:
+                    maxHp = 16000f;
+                    moveSpeed = 3.6f;
+                    aggroRange = 30f;
+                    attackRange = 15.0f;
+                    attackCooldown = 3.8f;
+                    break;
             }
             currentHp = maxHp;
             _displayHpRatio = 1f;
@@ -145,6 +208,7 @@ namespace Shaderwing
             _lastDisplayedSwordStacks = 0;
             ClearBurnEffect();
             ClearSwordMarkEffect();
+            ClearStunEffect();
 
             BuildEnemyVisual();
             SnapToGround();
@@ -162,6 +226,7 @@ namespace Shaderwing
             ActiveEnemies.Remove(this);
             ClearBurnEffect();
             ClearSwordMarkEffect();
+            ClearStunEffect();
         }
 
         private void Start()
@@ -189,6 +254,13 @@ namespace Shaderwing
             if (_isDead) return;
             UpdateSwordMarkEffect();
             if (_isDead) return;
+            UpdateStunEffect();
+            if (_stunTimer > 0f)
+            {
+                if (_bodyRoot != null)
+                    _bodyRoot.localPosition = new Vector3(Mathf.Sin(Time.time * 48f) * 0.08f, 0f, 0f);
+                return;
+            }
 
             if (_player == null)
             {
@@ -202,6 +274,12 @@ namespace Shaderwing
             }
 
             if (_attackTimer > 0f) _attackTimer -= Time.deltaTime;
+
+            if (enemyType == EnemyType.AncientDragonBoss)
+                AnimateDragonBossContinuous();
+            else if (IsBoss)
+                AnimateArenaBossContinuous();
+
             if (_isAttacking) return;
 
             Vector3 toPlayer = _player.position - transform.position;
@@ -211,11 +289,12 @@ namespace Shaderwing
             Vector3 toHome = _homePos - transform.position;
             toHome.y = 0f;
 
-            if (distToPlayer <= aggroRange && toHome.magnitude < 26f)
+            float maxLeash = IsBoss ? 14f : 26f;
+            if (distToPlayer <= aggroRange && toHome.magnitude < maxLeash)
             {
                 // Quay mặt về phía Player
                 if (toPlayer.sqrMagnitude > 0.01f)
-                    transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(toPlayer.normalized), 10f * Time.deltaTime);
+                    transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(toPlayer.normalized), (IsBoss ? 4.5f : 10f) * Time.deltaTime);
 
                 if (distToPlayer <= attackRange)
                 {
@@ -296,15 +375,24 @@ namespace Shaderwing
 
             bool isCrit = forceCrit;
             float finalDmg = dmg;
-            if (!isCrit && !isBurnTick && Random.value < CritChance)
+            if (!isCrit && !isBurnTick && (SusanooController.IsAnySusanooActive || Random.value < CritChance))
             {
                 isCrit = true;
                 finalDmg = dmg * CritDamageMultiplier;
             }
+            else if (isCrit && !isBurnTick && SusanooController.IsAnySusanooActive)
+            {
+                // Đảm bảo sát thương Chí Mạng trong Susanoo cũng được nhân hệ số bạo kích đầy đủ
+                finalDmg = dmg * CritDamageMultiplier;
+            }
 
             currentHp = Mathf.Max(0f, currentHp - finalDmg);
+            if (IsBoss)
+                _bossLastHitTime = Time.time;
 
-            float popupY = enemyType == EnemyType.OneHornDemon ? 2.55f : 1.95f;
+            float popupY = enemyType == EnemyType.AncientDragonBoss ? 6.80f
+                         : (IsBoss ? 4.85f
+                         : (enemyType == EnemyType.OneHornDemon ? 2.55f : 1.95f));
             FloatingDamagePopup.Show(transform.position + Vector3.up * popupY, finalDmg, isCrit, isBurnTick);
 
             if (!isBurnTick)
@@ -319,6 +407,83 @@ namespace Shaderwing
             {
                 currentHp = 0f;
                 StartCoroutine(DieAndRespawnRoutine());
+            }
+        }
+
+        /// <summary>
+        /// Gây hiệu ứng Choáng (Stun): khóa hành động, ngắt đòn đánh và hiện vòng sao choáng xoay trên đầu quái/Boss.
+        /// </summary>
+        public void ApplyStun(float duration = 1.15f)
+        {
+            if (_isDead || !Application.isPlaying || duration <= 0f) return;
+
+            _stunTimer = Mathf.Max(_stunTimer, duration);
+
+            if (_stunVfxRoot == null)
+                BuildStunVfx();
+            if (_stunVfxRoot != null && !_stunVfxRoot.activeSelf)
+                _stunVfxRoot.SetActive(true);
+
+            UpdateHpBar(true);
+        }
+
+        private void ClearStunEffect()
+        {
+            _stunTimer = 0f;
+            if (_stunVfxRoot != null)
+                _stunVfxRoot.SetActive(false);
+            if (_bodyRoot != null)
+                _bodyRoot.localPosition = Vector3.zero;
+        }
+
+        private void UpdateStunEffect()
+        {
+            if (_stunTimer <= 0f)
+            {
+                if (_stunVfxRoot != null && _stunVfxRoot.activeSelf)
+                {
+                    _stunVfxRoot.SetActive(false);
+                    if (_bodyRoot != null) _bodyRoot.localPosition = Vector3.zero;
+                    UpdateHpBar(true);
+                }
+                return;
+            }
+
+            _stunTimer = Mathf.Max(0f, _stunTimer - Time.deltaTime);
+            if (_stunRingPivot != null)
+                _stunRingPivot.Rotate(0f, 320f * Time.deltaTime, 0f, Space.Self);
+
+            if (_stunTimer <= 0f)
+            {
+                if (_stunVfxRoot != null) _stunVfxRoot.SetActive(false);
+                if (_bodyRoot != null) _bodyRoot.localPosition = Vector3.zero;
+                UpdateHpBar(true);
+            }
+        }
+
+        private void BuildStunVfx()
+        {
+            var root = new GameObject("__EnemyStunVFX");
+            root.transform.SetParent(transform, false);
+            float stunY = enemyType == EnemyType.AncientDragonBoss ? 8.2f : (IsBoss ? 5.2f : 2.35f);
+            root.transform.localPosition = new Vector3(0f, stunY, 0f);
+            _stunVfxRoot = root;
+
+            _stunRingPivot = new GameObject("StunRingPivot").transform;
+            _stunRingPivot.SetParent(root.transform, false);
+
+            Shader s = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            Material starGold = MakeMat(s, new Color(1.0f, 0.90f, 0.18f), new Color(3.6f, 2.8f, 0.25f), 0.1f, 0.6f);
+            Material starPurple = MakeMat(s, new Color(0.85f, 0.32f, 1.0f), new Color(2.4f, 0.7f, 3.6f), 0.1f, 0.6f);
+
+            float rad = enemyType == EnemyType.AncientDragonBoss ? 2.4f : (IsBoss ? 1.4f : 0.65f);
+            float starSize = enemyType == EnemyType.AncientDragonBoss ? 0.42f : (IsBoss ? 0.28f : 0.16f);
+            for (int i = 0; i < 4; i++)
+            {
+                float ang = i * 90f * Mathf.Deg2Rad;
+                var star = MakePart($"StunStar_{i}", _stunRingPivot, new Vector3(Mathf.Cos(ang) * rad, 0f, Mathf.Sin(ang) * rad),
+                    Vector3.one * starSize, (i % 2 == 0) ? starGold : starPurple);
+                star.transform.localRotation = Quaternion.Euler(45f, i * 45f, 45f);
             }
         }
 
@@ -398,6 +563,7 @@ namespace Shaderwing
             _isDead = true;
             ClearBurnEffect();
             ClearSwordMarkEffect();
+            ClearStunEffect();
             if (_hitShakeCo != null)
             {
                 StopCoroutine(_hitShakeCo);
@@ -413,11 +579,11 @@ namespace Shaderwing
 
             if (_playerStats != null)
             {
-                _playerStats.goldCoins += 25;
-                _playerStats.GainEnergy(15f);
+                _playerStats.goldCoins += IsBoss ? 500 : 25;
+                _playerStats.GainEnergy(IsBoss ? 100f : 15f);
             }
 
-            yield return new WaitForSeconds(8.0f);
+            yield return new WaitForSeconds(IsBoss ? 6.0f : 8.0f);
 
             // Hồi sinh tại bãi quái gốc
             currentHp = maxHp;
@@ -719,12 +885,16 @@ namespace Shaderwing
                 }
             }
 
-            float barY = enemyType == EnemyType.OneHornDemon ? 3.50f
-                       : (enemyType == EnemyType.FlowerFlamethrower ? 2.70f : 2.65f);
+            float barY = enemyType == EnemyType.AncientDragonBoss ? 9.40f
+                       : (IsBoss ? 6.10f
+                       : (enemyType == EnemyType.OneHornDemon ? 3.50f
+                       : (enemyType == EnemyType.FlowerFlamethrower ? 2.70f : 2.65f)));
 
             var rootGo = new GameObject("__EnemyHpBar");
             rootGo.transform.SetParent(transform, false);
             rootGo.transform.localPosition = new Vector3(0f, barY, 0f);
+            if (IsBoss)
+                rootGo.transform.localScale = Vector3.one * (enemyType == EnemyType.AncientDragonBoss ? 2.0f : 1.55f);
             _hpBarRoot = rootGo.transform;
 
             if (_hpMpb == null) _hpMpb = new MaterialPropertyBlock();
@@ -789,7 +959,8 @@ namespace Shaderwing
             if (_cachedMainCam != null)
             {
                 Vector3 camDiff = _cachedMainCam.transform.position - transform.position;
-                bool inRange = camDiff.sqrMagnitude <= 42f * 42f;
+                float maxViewDist = IsBoss ? 110f : 42f;
+                bool inRange = camDiff.sqrMagnitude <= maxViewDist * maxViewDist;
                 if (_hpBarRoot.gameObject.activeSelf != inRange)
                     _hpBarRoot.gameObject.SetActive(inRange);
                 if (!inRange) return;
@@ -1028,6 +1199,18 @@ namespace Shaderwing
                 case EnemyType.FlowerFlamethrower:
                     yield return StartCoroutine(FlowerFlamethrowerAttack());
                     break;
+                case EnemyType.AncientDragonBoss:
+                    yield return StartCoroutine(DragonBossAttackRoutine());
+                    break;
+                case EnemyType.SkeletonLordBoss:
+                    yield return StartCoroutine(SkeletonLordBossAttackRoutine());
+                    break;
+                case EnemyType.ThunderDemonBoss:
+                    yield return StartCoroutine(ThunderDemonBossAttackRoutine());
+                    break;
+                case EnemyType.InfernoFloraBoss:
+                    yield return StartCoroutine(InfernoFloraBossAttackRoutine());
+                    break;
             }
             _isAttacking = false;
         }
@@ -1216,6 +1399,18 @@ namespace Shaderwing
                 case EnemyType.FlowerFlamethrower:
                     BuildFlowerFlamethrower(urpLit);
                     break;
+                case EnemyType.AncientDragonBoss:
+                    BuildAncientDragonBoss(urpLit);
+                    break;
+                case EnemyType.SkeletonLordBoss:
+                    BuildSkeletonLordBoss(urpLit);
+                    break;
+                case EnemyType.ThunderDemonBoss:
+                    BuildThunderDemonBoss(urpLit);
+                    break;
+                case EnemyType.InfernoFloraBoss:
+                    BuildInfernoFloraBoss(urpLit);
+                    break;
             }
 
             BuildHpBar();
@@ -1387,6 +1582,975 @@ namespace Shaderwing
             nozzleObj.transform.SetParent(_rightArmPivot, false);
             nozzleObj.transform.localPosition = new Vector3(0f, -0.52f, 1.32f);
             _flamethrowerNozzle = nozzleObj.transform;
+        }
+
+        /// <summary>
+        /// Dựng mô hình 3D Procedural World Boss: XÍCH DIỄM LONG VƯƠNG (cao ~9m, dài ~14m, sải cánh ~18m).
+        /// </summary>
+        private void BuildAncientDragonBoss(Shader shader)
+        {
+            Material crimsonScale = MakeMat(shader, new Color(0.72f, 0.10f, 0.12f), new Color(0.18f, 0.02f, 0.02f), 0.35f, 0.45f);
+            Material obsidianArmor = MakeMat(shader, new Color(0.14f, 0.10f, 0.16f), null, 0.72f, 0.58f);
+            Material bellyMagma = MakeMat(shader, new Color(1.0f, 0.42f, 0.08f), new Color(1.8f, 0.52f, 0.06f), 0.15f, 0.35f);
+            Material royalGold = MakeMat(shader, new Color(0.98f, 0.78f, 0.22f), new Color(0.42f, 0.28f, 0.04f), 0.88f, 0.78f);
+            Material wingMembrane = MakeMat(shader, new Color(0.86f, 0.18f, 0.10f), new Color(0.45f, 0.08f, 0.02f), 0.15f, 0.32f);
+            Material eyeBlaze = MakeMat(shader, new Color(1.0f, 0.94f, 0.24f), new Color(4.5f, 3.2f, 0.35f), 0f, 0.6f);
+            Material fangWhite = MakeMat(shader, new Color(0.98f, 0.96f, 0.90f), null, 0.1f, 0.5f);
+            Material auraFire = MakeMat(shader, new Color(1.0f, 0.36f, 0.06f), new Color(2.6f, 0.75f, 0.12f), 0f, 0.5f);
+
+            // 1. Vòng hào quang ma pháp xoay dưới chân Boss
+            _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.12f, 0f));
+            for (int i = 0; i < 12; i++)
+            {
+                float ang = i * 30f * Mathf.Deg2Rad;
+                Vector3 rp = new Vector3(Mathf.Cos(ang) * 5.2f, 0f, Mathf.Sin(ang) * 5.2f);
+                var rune = MakePart($"AuraRune_{i}", _bossAuraRing, rp, new Vector3(1.1f, 0.12f, 0.45f), (i % 2 == 0) ? auraFire : royalGold);
+                rune.transform.localRotation = Quaternion.Euler(0f, -i * 30f, 0f);
+            }
+
+            // 2. Thân Rồng đồ sộ & giáp ngực nham thạch
+            MakePart("DragonChest", _bodyRoot, new Vector3(0f, 3.4f, 0.6f), new Vector3(3.4f, 2.7f, 4.4f), crimsonScale);
+            MakePart("DragonBellyGlow", _bodyRoot, new Vector3(0f, 2.35f, 0.8f), new Vector3(2.4f, 0.75f, 3.8f), bellyMagma);
+            MakePart("DragonBackPlate", _bodyRoot, new Vector3(0f, 4.75f, 0.3f), new Vector3(2.8f, 0.65f, 4.0f), obsidianArmor);
+            MakePart("DragonPelvis", _bodyRoot, new Vector3(0f, 3.0f, -2.2f), new Vector3(2.7f, 2.1f, 2.8f), crimsonScale);
+
+            // Hàng gai sống lưng hoàng kim dọc thân
+            for (int s = 0; s < 5; s++)
+            {
+                float sz = 2.1f - s * 1.15f;
+                float sh = 1.15f - s * 0.08f;
+                var spike = MakePart($"BackSpike_{s}", _bodyRoot, new Vector3(0f, 5.25f - s * 0.12f, sz), new Vector3(0.32f, sh, 0.52f), royalGold);
+                spike.transform.localRotation = Quaternion.Euler(-22f, 0f, 0f);
+            }
+
+            // 3. Bốn chân rồng cơ bắp + móng vuốt hoàng kim bám đấu trường
+            _leftLegPivot = MakePivot("FrontLeg_L", _bodyRoot, new Vector3(-2.0f, 2.7f, 1.7f));
+            MakePart("UpperFL", _leftLegPivot, new Vector3(0f, -0.85f, 0.25f), new Vector3(1.05f, 1.75f, 1.15f), obsidianArmor);
+            MakePart("LowerFL", _leftLegPivot, new Vector3(0f, -2.05f, 0.45f), new Vector3(0.88f, 1.25f, 0.98f), crimsonScale);
+            MakePart("ClawFL_1", _leftLegPivot, new Vector3(-0.28f, -2.55f, 1.05f), new Vector3(0.24f, 0.34f, 0.72f), royalGold);
+            MakePart("ClawFL_2", _leftLegPivot, new Vector3(0f, -2.55f, 1.15f), new Vector3(0.24f, 0.36f, 0.80f), royalGold);
+            MakePart("ClawFL_3", _leftLegPivot, new Vector3(0.28f, -2.55f, 1.05f), new Vector3(0.24f, 0.34f, 0.72f), royalGold);
+
+            _rightLegPivot = MakePivot("FrontLeg_R", _bodyRoot, new Vector3(2.0f, 2.7f, 1.7f));
+            MakePart("UpperFR", _rightLegPivot, new Vector3(0f, -0.85f, 0.25f), new Vector3(1.05f, 1.75f, 1.15f), obsidianArmor);
+            MakePart("LowerFR", _rightLegPivot, new Vector3(0f, -2.05f, 0.45f), new Vector3(0.88f, 1.25f, 0.98f), crimsonScale);
+            MakePart("ClawFR_1", _rightLegPivot, new Vector3(-0.28f, -2.55f, 1.05f), new Vector3(0.24f, 0.34f, 0.72f), royalGold);
+            MakePart("ClawFR_2", _rightLegPivot, new Vector3(0f, -2.55f, 1.15f), new Vector3(0.24f, 0.36f, 0.80f), royalGold);
+            MakePart("ClawFR_3", _rightLegPivot, new Vector3(0.28f, -2.55f, 1.05f), new Vector3(0.24f, 0.34f, 0.72f), royalGold);
+
+            // 2 chân sau vững chãi
+            for (int side = -1; side <= 1; side += 2)
+            {
+                string tag = side < 0 ? "L" : "R";
+                var hind = MakePivot($"HindLeg_{tag}", _bodyRoot, new Vector3(side * 1.85f, 2.55f, -2.1f));
+                MakePart($"UpperH_{tag}", hind, new Vector3(0f, -0.80f, -0.15f), new Vector3(1.12f, 1.70f, 1.32f), crimsonScale);
+                MakePart($"LowerH_{tag}", hind, new Vector3(0f, -1.95f, 0.15f), new Vector3(0.86f, 1.25f, 0.96f), obsidianArmor);
+                MakePart($"ClawH_{tag}", hind, new Vector3(0f, -2.42f, 0.72f), new Vector3(0.75f, 0.32f, 0.88f), royalGold);
+            }
+
+            // 4. Cổ Rồng vươn cao uy nghi & Đầu Rồng khổng lồ có hàm mở gầm
+            _bossNeckPivot = MakePivot("DragonNeck", _bodyRoot, new Vector3(0f, 4.25f, 2.55f));
+            var neck1 = MakePart("NeckSeg1", _bossNeckPivot, new Vector3(0f, 0.85f, 0.65f), new Vector3(1.75f, 1.85f, 1.75f), crimsonScale);
+            neck1.transform.localRotation = Quaternion.Euler(26f, 0f, 0f);
+            MakePart("NeckBelly1", _bossNeckPivot, new Vector3(0f, 0.65f, 1.25f), new Vector3(1.15f, 1.55f, 0.55f), bellyMagma);
+            var neck2 = MakePart("NeckSeg2", _bossNeckPivot, new Vector3(0f, 2.15f, 1.35f), new Vector3(1.48f, 1.70f, 1.55f), crimsonScale);
+            neck2.transform.localRotation = Quaternion.Euler(14f, 0f, 0f);
+            MakePart("NeckSpike1", _bossNeckPivot, new Vector3(0f, 1.45f, -0.10f), new Vector3(0.28f, 0.85f, 0.45f), royalGold);
+            MakePart("NeckSpike2", _bossNeckPivot, new Vector3(0f, 2.55f, 0.45f), new Vector3(0.26f, 0.82f, 0.42f), royalGold);
+
+            _bossHeadPivot = MakePivot("DragonHead", _bossNeckPivot, new Vector3(0f, 3.05f, 1.85f));
+            MakePart("HeadCranium", _bossHeadPivot, new Vector3(0f, 0.32f, 0.35f), new Vector3(1.85f, 1.25f, 2.15f), obsidianArmor);
+            MakePart("UpperSnout", _bossHeadPivot, new Vector3(0f, 0.16f, 1.95f), new Vector3(1.38f, 0.72f, 1.75f), crimsonScale);
+            MakePart("NoseHorn", _bossHeadPivot, new Vector3(0f, 0.75f, 2.55f), new Vector3(0.28f, 0.72f, 0.36f), royalGold);
+            MakePart("Brow_L", _bossHeadPivot, new Vector3(-0.78f, 0.62f, 0.95f), new Vector3(0.45f, 0.24f, 0.88f), obsidianArmor);
+            MakePart("Brow_R", _bossHeadPivot, new Vector3(0.78f, 0.62f, 0.95f), new Vector3(0.45f, 0.24f, 0.88f), obsidianArmor);
+            MakePart("Eye_L", _bossHeadPivot, new Vector3(-0.84f, 0.38f, 1.10f), new Vector3(0.22f, 0.24f, 0.48f), eyeBlaze);
+            MakePart("Eye_R", _bossHeadPivot, new Vector3(0.84f, 0.38f, 1.10f), new Vector3(0.22f, 0.24f, 0.48f), eyeBlaze);
+
+            // Răng nanh hàm trên
+            MakePart("UpperFang_L", _bossHeadPivot, new Vector3(-0.48f, -0.26f, 2.38f), new Vector3(0.16f, 0.36f, 0.16f), fangWhite);
+            MakePart("UpperFang_R", _bossHeadPivot, new Vector3(0.48f, -0.26f, 2.38f), new Vector3(0.16f, 0.36f, 0.16f), fangWhite);
+
+            // 2 cặp Sừng Hoàng Kim cong vút về sau cực ngầu
+            for (int side = -1; side <= 1; side += 2)
+            {
+                string tag = side < 0 ? "L" : "R";
+                var h1 = MakePart($"MainHorn1_{tag}", _bossHeadPivot, new Vector3(side * 0.72f, 1.12f, -0.45f), new Vector3(0.32f, 1.45f, 0.34f), royalGold);
+                h1.transform.localRotation = Quaternion.Euler(-46f, 0f, side * -18f);
+                var h2 = MakePart($"MainHorn2_{tag}", _bossHeadPivot, new Vector3(side * 1.05f, 1.92f, -1.35f), new Vector3(0.22f, 1.35f, 0.24f), royalGold);
+                h2.transform.localRotation = Quaternion.Euler(-60f, 0f, side * -24f);
+                var hSide = MakePart($"CheekHorn_{tag}", _bossHeadPivot, new Vector3(side * 1.15f, 0.22f, -0.20f), new Vector3(0.20f, 0.92f, 0.22f), royalGold);
+                hSide.transform.localRotation = Quaternion.Euler(-55f, 0f, side * -48f);
+            }
+
+            // Hàm dưới có khớp xoay để há rộng khi gầm & phun lửa
+            _bossJawPivot = MakePivot("DragonJaw", _bossHeadPivot, new Vector3(0f, -0.22f, 0.60f));
+            MakePart("LowerJaw", _bossJawPivot, new Vector3(0f, -0.18f, 1.18f), new Vector3(1.18f, 0.42f, 1.75f), crimsonScale);
+            MakePart("JawCoreGlow", _bossJawPivot, new Vector3(0f, 0.06f, 0.95f), new Vector3(0.75f, 0.22f, 1.10f), auraFire);
+            MakePart("LowerFang_L", _bossJawPivot, new Vector3(-0.42f, 0.16f, 1.75f), new Vector3(0.14f, 0.30f, 0.14f), fangWhite);
+            MakePart("LowerFang_R", _bossJawPivot, new Vector3(0.42f, 0.16f, 1.75f), new Vector3(0.14f, 0.30f, 0.14f), fangWhite);
+
+            var mouthObj = new GameObject("DragonMouthTip");
+            mouthObj.transform.SetParent(_bossHeadPivot, false);
+            mouthObj.transform.localPosition = new Vector3(0f, -0.10f, 2.95f);
+            _bossMouthTip = mouthObj.transform;
+
+            // 5. Đôi Cánh Rồng Khổng Lồ 2 khớp (sải rộng ~18m)
+            _bossLeftWingPivot = MakePivot("WingRoot_L", _bodyRoot, new Vector3(-1.65f, 4.45f, 0.85f));
+            BuildDragonWingHalf(_bossLeftWingPivot, -1f, obsidianArmor, wingMembrane, royalGold, out _bossLeftWingTip);
+
+            _bossRightWingPivot = MakePivot("WingRoot_R", _bodyRoot, new Vector3(1.65f, 4.45f, 0.85f));
+            BuildDragonWingHalf(_bossRightWingPivot, 1f, obsidianArmor, wingMembrane, royalGold, out _bossRightWingTip);
+
+            // 6. Đuôi Rồng dài 6 đốt uốn sóng + chóp đuôi gai lửa
+            _bossTailSegments = new Transform[6];
+            Transform prevTail = _bodyRoot;
+            for (int t = 0; t < _bossTailSegments.Length; t++)
+            {
+                Vector3 localPos = t == 0 ? new Vector3(0f, 2.85f, -3.55f) : new Vector3(0f, -0.18f, -1.45f);
+                var segPivot = MakePivot($"TailSeg_{t}", prevTail, localPos);
+                float thick = Mathf.Lerp(1.65f, 0.52f, t / 5f);
+                MakePart($"TailBody_{t}", segPivot, new Vector3(0f, 0f, -0.68f), new Vector3(thick, thick * 0.85f, 1.55f), (t % 2 == 0) ? crimsonScale : obsidianArmor);
+                MakePart($"TailSpike_{t}", segPivot, new Vector3(0f, thick * 0.56f, -0.68f), new Vector3(0.22f, 0.58f - t * 0.05f, 0.38f), royalGold);
+                if (t == _bossTailSegments.Length - 1)
+                {
+                    var tipBlade = MakePart("TailFlameTip", segPivot, new Vector3(0f, 0.15f, -1.75f), new Vector3(0.92f, 0.24f, 1.45f), auraFire);
+                    tipBlade.transform.localRotation = Quaternion.Euler(0f, 45f, 0f);
+                }
+                _bossTailSegments[t] = segPivot;
+                prevTail = segPivot;
+            }
+        }
+
+        private void BuildDragonWingHalf(Transform wingRoot, float side, Material boneMat, Material memMat, Material goldMat, out Transform outerTip)
+        {
+            // Đoạn cánh trong (4.4m)
+            var armIn = MakePart("WingBoneIn", wingRoot, new Vector3(side * 2.2f, 0.95f, -0.35f), new Vector3(4.5f, 0.42f, 0.48f), boneMat);
+            armIn.transform.localRotation = Quaternion.Euler(0f, side * -12f, side * 22f);
+            var memIn = MakePart("WingMemIn", wingRoot, new Vector3(side * 2.1f, 0.15f, -1.65f), new Vector3(4.3f, 0.12f, 2.95f), memMat);
+            memIn.transform.localRotation = Quaternion.Euler(14f, side * -12f, side * 18f);
+            MakePart("WingThumbClaw", wingRoot, new Vector3(side * 4.25f, 2.05f, 0.25f), new Vector3(0.32f, 0.95f, 0.32f), goldMat);
+
+            // Khớp cánh ngoài (5.2m)
+            outerTip = MakePivot("WingTip", wingRoot, new Vector3(side * 4.15f, 1.75f, -0.65f));
+            var armOut = MakePart("WingBoneOut", outerTip, new Vector3(side * 2.55f, -0.35f, -0.45f), new Vector3(5.3f, 0.34f, 0.38f), boneMat);
+            armOut.transform.localRotation = Quaternion.Euler(0f, side * -8f, side * -12f);
+            var memOut = MakePart("WingMemOut", outerTip, new Vector3(side * 2.45f, -0.95f, -1.85f), new Vector3(5.1f, 0.10f, 3.25f), memMat);
+            memOut.transform.localRotation = Quaternion.Euler(10f, side * -8f, side * -10f);
+            var rib1 = MakePart("WingRib1", outerTip, new Vector3(side * 1.45f, -1.15f, -1.75f), new Vector3(0.22f, 0.20f, 3.35f), boneMat);
+            rib1.transform.localRotation = Quaternion.Euler(10f, side * 12f, 0f);
+            var rib2 = MakePart("WingRib2", outerTip, new Vector3(side * 3.45f, -1.25f, -1.95f), new Vector3(0.20f, 0.18f, 3.15f), boneMat);
+            rib2.transform.localRotation = Quaternion.Euler(8f, side * -16f, 0f);
+        }
+
+        private void AnimateDragonBossContinuous()
+        {
+            float t = Time.time;
+
+            // Vỗ cánh oai phong nhịp nhàng
+            float flap = Mathf.Sin(t * 2.4f);
+            float wingAngle = 14f + flap * 24f;
+            float tipAngle = -10f + Mathf.Sin(t * 2.4f - 0.7f) * 20f;
+            if (_bossLeftWingPivot != null)
+                _bossLeftWingPivot.localRotation = Quaternion.Euler(0f, 8f, -wingAngle);
+            if (_bossRightWingPivot != null)
+                _bossRightWingPivot.localRotation = Quaternion.Euler(0f, -8f, wingAngle);
+            if (_bossLeftWingTip != null)
+                _bossLeftWingTip.localRotation = Quaternion.Euler(0f, 0f, -tipAngle);
+            if (_bossRightWingTip != null)
+                _bossRightWingTip.localRotation = Quaternion.Euler(0f, 0f, tipAngle);
+
+            // Thở & lắc nhẹ cổ + đầu
+            if (_bossNeckPivot != null)
+                _bossNeckPivot.localRotation = Quaternion.Euler(Mathf.Sin(t * 1.6f) * 5f, Mathf.Sin(t * 0.9f) * 6f, 0f);
+            if (_bossJawPivot != null && !_isAttacking)
+                _bossJawPivot.localRotation = Quaternion.Euler(6f + Mathf.Sin(t * 2.1f) * 4f, 0f, 0f);
+
+            // Đuôi 6 đốt uốn sóng sin mềm mại
+            if (_bossTailSegments != null)
+            {
+                for (int i = 0; i < _bossTailSegments.Length; i++)
+                {
+                    if (_bossTailSegments[i] == null) continue;
+                    float yaw = Mathf.Sin(t * 2.2f - i * 0.65f) * (10f + i * 2.5f);
+                    float pitch = Mathf.Cos(t * 1.8f - i * 0.5f) * 4f;
+                    _bossTailSegments[i].localRotation = Quaternion.Euler(pitch, yaw, 0f);
+                }
+            }
+
+            // Vòng ma pháp xoay chậm dưới chân
+            if (_bossAuraRing != null)
+                _bossAuraRing.Rotate(0f, 22f * Time.deltaTime, 0f, Space.Self);
+        }
+
+        private IEnumerator DragonBossAttackRoutine()
+        {
+            _bossAttackCycle++;
+            if (_bossAttackCycle % 2 == 1)
+                yield return StartCoroutine(DragonBossFireBreathAttack());
+            else
+                yield return StartCoroutine(DragonBossFlameRingSlamAttack());
+        }
+
+        private IEnumerator DragonBossFireBreathAttack()
+        {
+            // Há rộng hàm + tụ cầu lửa rực sáng 0.75s báo hiệu rõ ràng
+            Vector3 mouthPos = _bossMouthTip != null ? _bossMouthTip.position : (transform.position + transform.forward * 4.5f + Vector3.up * 5.8f);
+            GameObject chargeOrb = CreateEmissiveCube("BossFireCharge", mouthPos, Vector3.one * 0.55f,
+                new Color(1.0f, 0.52f, 0.08f), new Color(4.0f, 1.6f, 0.2f));
+
+            float t = 0f;
+            while (t < 0.75f)
+            {
+                t += Time.deltaTime;
+                float r = t / 0.75f;
+                if (_bossJawPivot != null)
+                    _bossJawPivot.localRotation = Quaternion.Euler(Mathf.Lerp(8f, 44f, r), 0f, 0f);
+                if (_player != null)
+                {
+                    Vector3 look = _player.position - transform.position;
+                    look.y = 0f;
+                    if (look.sqrMagnitude > 0.01f)
+                        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(look.normalized), 5f * Time.deltaTime);
+                }
+                if (chargeOrb != null && _bossMouthTip != null)
+                {
+                    chargeOrb.transform.position = _bossMouthTip.position;
+                    chargeOrb.transform.localScale = Vector3.one * Mathf.Lerp(0.45f, 1.45f, r);
+                }
+                yield return null;
+            }
+            if (chargeOrb != null) Destroy(chargeOrb);
+
+            // Phun 8 cầu lửa liên tiếp tốc độ vừa phải (dễ né để test combo)
+            for (int shot = 0; shot < 8; shot++)
+            {
+                Vector3 start = _bossMouthTip != null ? _bossMouthTip.position : (transform.position + transform.forward * 4.5f + Vector3.up * 5.5f);
+                Vector3 target = _player != null ? (_player.position + Vector3.up * 1.0f) : (start + transform.forward * 14f);
+                Vector3 dir = (target - start).normalized;
+                dir = Quaternion.Euler(Random.Range(-4f, 4f), Random.Range(-10f, 10f), 0f) * dir;
+                StartCoroutine(BossFireballProjectileRoutine(start, dir));
+                yield return new WaitForSeconds(0.11f);
+            }
+
+            if (_bossJawPivot != null)
+                _bossJawPivot.localRotation = Quaternion.Euler(8f, 0f, 0f);
+        }
+
+        private IEnumerator BossFireballProjectileRoutine(Vector3 start, Vector3 dir)
+        {
+            var orb = CreateEmissiveCube("BossFireball", start, Vector3.one * 0.95f,
+                new Color(1.0f, 0.34f, 0.06f), new Color(3.8f, 1.1f, 0.14f));
+
+            float dur = 1.15f;
+            float t = 0f;
+            bool hitPlayer = false;
+            while (t < dur && orb != null)
+            {
+                t += Time.deltaTime;
+                orb.transform.position += dir * 18f * Time.deltaTime;
+                orb.transform.Rotate(240f * Time.deltaTime, 190f * Time.deltaTime, 0f);
+                if (!hitPlayer && _player != null && Vector3.Distance(orb.transform.position, _player.position + Vector3.up * 1.0f) < 1.85f)
+                {
+                    hitPlayer = true;
+                    if (_playerStats != null) _playerStats.TakeDamage(7f);
+                    break;
+                }
+                yield return null;
+            }
+            if (orb != null) Destroy(orb);
+        }
+
+        private IEnumerator DragonBossFlameRingSlamAttack()
+        {
+            // Hiện vòng cảnh báo đỏ 0.95s rồi dậm tạo sóng lửa
+            Vector3 center = transform.position + Vector3.up * 0.25f;
+            var warnRing = CreateEmissiveCube("BossSlamWarn", center, new Vector3(17f, 0.10f, 17f),
+                new Color(1.0f, 0.12f, 0.08f), new Color(2.4f, 0.22f, 0.10f));
+
+            float t = 0f;
+            while (t < 0.95f)
+            {
+                t += Time.deltaTime;
+                float r = t / 0.95f;
+                if (_bodyRoot != null)
+                    _bodyRoot.localPosition = new Vector3(0f, Mathf.Sin(r * Mathf.PI * 0.5f) * 2.4f, 0f);
+                if (warnRing != null)
+                {
+                    float pulse = 0.85f + 0.15f * Mathf.Sin(t * 24f);
+                    warnRing.transform.localScale = new Vector3(17f * pulse, 0.10f, 17f * pulse);
+                }
+                yield return null;
+            }
+            if (warnRing != null) Destroy(warnRing);
+
+            // Dậm xuống đất
+            if (_bodyRoot != null) _bodyRoot.localPosition = Vector3.zero;
+            if (_player != null)
+            {
+                Vector3 diff = _player.position - transform.position;
+                diff.y = 0f;
+                if (diff.magnitude <= 9.2f && _player.position.y - transform.position.y < 2.8f)
+                {
+                    if (_playerStats != null) _playerStats.TakeDamage(12f);
+                }
+            }
+
+            // Vòng sóng lửa tỏa rộng
+            var shock = CreateEmissiveCube("BossFlameWave", transform.position + Vector3.up * 0.55f, new Vector3(4f, 0.65f, 4f),
+                new Color(1.0f, 0.44f, 0.08f), new Color(4.0f, 1.4f, 0.18f));
+            float st = 0f;
+            while (st < 0.45f && shock != null)
+            {
+                st += Time.deltaTime;
+                float sr = st / 0.45f;
+                float s = Mathf.Lerp(4f, 20f, sr);
+                shock.transform.localScale = new Vector3(s, Mathf.Lerp(0.85f, 0.10f, sr), s);
+                yield return null;
+            }
+            if (shock != null) Destroy(shock);
+        }
+
+        private void AnimateArenaBossContinuous()
+        {
+            float dt = Time.deltaTime;
+            if (_bossAuraRing != null)
+                _bossAuraRing.Rotate(0f, 32f * dt, 0f, Space.Self);
+
+            if (_bossBackHalo != null)
+            {
+                if (enemyType == EnemyType.ThunderDemonBoss)
+                    _bossBackHalo.Rotate(0f, 0f, 58f * dt, Space.Self);
+                else if (enemyType == EnemyType.InfernoFloraBoss)
+                    _bossBackHalo.Rotate(0f, 0f, (_isAttacking ? 185f : 38f) * dt, Space.Self);
+                else
+                    _bossBackHalo.Rotate(0f, 45f * dt, 0f, Space.Self);
+            }
+        }
+
+        #region 3 Boss Bãi Quái: Mô Hình 3D & 9 Kỹ Năng Đa Dạng
+
+        private void BuildSkeletonLordBoss(Shader shader)
+        {
+            Material boneMat = MakeMat(shader, new Color(0.92f, 0.90f, 0.84f), null, 0.08f, 0.25f);
+            Material darkArmor = MakeMat(shader, new Color(0.16f, 0.18f, 0.24f), null, 0.86f, 0.72f);
+            Material goldTrim = MakeMat(shader, new Color(0.95f, 0.78f, 0.26f), new Color(0.32f, 0.22f, 0.04f), 0.88f, 0.75f);
+            Material soulGreen = MakeMat(shader, new Color(0.22f, 1.0f, 0.56f), new Color(0.65f, 3.2f, 1.35f), 0.1f, 0.6f);
+            Material capeDark = MakeMat(shader, new Color(0.08f, 0.14f, 0.12f), null, 0.1f, 0.2f);
+
+            _bodyRoot.localScale = Vector3.one * 2.15f;
+
+            // Vòng linh hồn xanh lục xoay dưới chân
+            _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.05f, 0f));
+            for (int i = 0; i < 8; i++)
+            {
+                float ang = i * 45f * Mathf.Deg2Rad;
+                var rune = MakePart($"SoulRune_{i}", _bossAuraRing, new Vector3(Mathf.Cos(ang) * 1.45f, 0f, Mathf.Sin(ang) * 1.45f),
+                    new Vector3(0.38f, 0.05f, 0.18f), (i % 2 == 0) ? soulGreen : goldTrim);
+                rune.transform.localRotation = Quaternion.Euler(0f, -i * 45f, 0f);
+            }
+
+            _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.22f, 0.84f, 0f));
+            MakePart("LordLeg_L", _leftLegPivot, new Vector3(0f, -0.42f, 0f), new Vector3(0.26f, 0.84f, 0.28f), darkArmor);
+
+            _rightLegPivot = MakePivot("Leg_R", _bodyRoot, new Vector3(0.22f, 0.84f, 0f));
+            MakePart("LordLeg_R", _rightLegPivot, new Vector3(0f, -0.42f, 0f), new Vector3(0.26f, 0.84f, 0.28f), darkArmor);
+
+            // Giáp ngực hắc kim + lõi linh hồn xanh lục + áo choàng vương giả
+            MakePart("LordTorso", _bodyRoot, new Vector3(0f, 1.28f, 0f), new Vector3(0.86f, 0.78f, 0.48f), darkArmor);
+            MakePart("LordChestCore", _bodyRoot, new Vector3(0f, 1.32f, 0.25f), new Vector3(0.26f, 0.26f, 0.06f), soulGreen);
+            MakePart("LordBelt", _bodyRoot, new Vector3(0f, 0.90f, 0f), new Vector3(0.90f, 0.16f, 0.52f), goldTrim);
+            MakePart("LordCape", _bodyRoot, new Vector3(0f, 1.05f, -0.30f), new Vector3(0.92f, 1.45f, 0.07f), capeDark);
+
+            // Đầu sọ đội Vương Miện Gai Vàng Kim + Mắt Hồn Lục rực cháy
+            Transform skull = MakePart("LordSkull", _bodyRoot, new Vector3(0f, 1.92f, 0f), new Vector3(0.48f, 0.48f, 0.48f), boneMat).transform;
+            MakePart("CrownBase", skull, new Vector3(0f, 0.24f, 0f), new Vector3(0.56f, 0.14f, 0.56f), goldTrim);
+            for (int c = 0; c < 4; c++)
+            {
+                float ang = c * 90f * Mathf.Deg2Rad;
+                MakePart($"CrownSpike_{c}", skull, new Vector3(Mathf.Cos(ang) * 0.24f, 0.40f, Mathf.Sin(ang) * 0.24f),
+                    new Vector3(0.10f, 0.24f, 0.10f), goldTrim);
+            }
+            MakePart("Eye_L", skull, new Vector3(-0.11f, 0.05f, 0.25f), new Vector3(0.10f, 0.07f, 0.03f), soulGreen);
+            MakePart("Eye_R", skull, new Vector3(0.11f, 0.05f, 0.25f), new Vector3(0.10f, 0.07f, 0.03f), soulGreen);
+
+            // Tay trái cầm Đại Khiên Hồn Lục
+            _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.56f, 1.54f, 0f));
+            MakePart("Pauldron_L", _leftArmPivot, new Vector3(-0.06f, 0.08f, 0f), new Vector3(0.42f, 0.34f, 0.44f), darkArmor);
+            MakePart("ArmBone_L", _leftArmPivot, new Vector3(0f, -0.32f, 0f), new Vector3(0.20f, 0.62f, 0.20f), darkArmor);
+            MakePart("GreatShield", _leftArmPivot, new Vector3(-0.18f, -0.48f, 0.22f), new Vector3(0.12f, 1.05f, 0.72f), darkArmor);
+            MakePart("ShieldCore", _leftArmPivot, new Vector3(-0.25f, -0.48f, 0.22f), new Vector3(0.05f, 0.55f, 0.36f), soulGreen);
+
+            // Tay phải cầm Đại Kiếm Cự Cốt phát sáng xanh lục (dài ~3.8m sau scale)
+            _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.56f, 1.54f, 0f));
+            MakePart("Pauldron_R", _rightArmPivot, new Vector3(0.06f, 0.08f, 0f), new Vector3(0.42f, 0.34f, 0.44f), darkArmor);
+            MakePart("ArmBone_R", _rightArmPivot, new Vector3(0f, -0.32f, 0f), new Vector3(0.20f, 0.62f, 0.20f), darkArmor);
+            MakePart("GreatSwordGuard", _rightArmPivot, new Vector3(0f, -0.58f, 0.26f), new Vector3(0.48f, 0.12f, 0.12f), goldTrim);
+            MakePart("GreatSwordBlade", _rightArmPivot, new Vector3(0f, -0.58f, 1.25f), new Vector3(0.22f, 0.08f, 1.95f), darkArmor);
+            MakePart("GreatSwordEdge", _rightArmPivot, new Vector3(0f, -0.58f, 1.30f), new Vector3(0.26f, 0.04f, 1.85f), soulGreen);
+        }
+
+        private void BuildThunderDemonBoss(Shader shader)
+        {
+            Material demonSkin = MakeMat(shader, new Color(0.54f, 0.08f, 0.24f), null, 0.15f, 0.35f);
+            Material voidArmor = MakeMat(shader, new Color(0.14f, 0.08f, 0.24f), null, 0.75f, 0.65f);
+            Material thunderCyan = MakeMat(shader, new Color(0.35f, 0.92f, 1.0f), new Color(0.95f, 3.0f, 4.2f), 0.2f, 0.85f);
+            Material thunderPurple = MakeMat(shader, new Color(0.68f, 0.26f, 1.0f), new Color(1.9f, 0.65f, 3.6f), 0.2f, 0.80f);
+            Material eyeGold = MakeMat(shader, new Color(1.0f, 0.94f, 0.22f), new Color(3.6f, 2.8f, 0.3f), 0f, 0.6f);
+
+            _bodyRoot.localScale = Vector3.one * 2.25f;
+
+            // Vòng lôi điện xoay dưới chân
+            _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.05f, 0f));
+            for (int i = 0; i < 8; i++)
+            {
+                float ang = i * 45f * Mathf.Deg2Rad;
+                var rune = MakePart($"ThunderRune_{i}", _bossAuraRing, new Vector3(Mathf.Cos(ang) * 1.48f, 0f, Mathf.Sin(ang) * 1.48f),
+                    new Vector3(0.40f, 0.05f, 0.16f), (i % 2 == 0) ? thunderCyan : thunderPurple);
+                rune.transform.localRotation = Quaternion.Euler(0f, -i * 45f, 0f);
+            }
+
+            // Vòng 6 Trống Lôi Thần (Raijin Drums) xoay rực rỡ sau lưng!
+            _bossBackHalo = MakePivot("RaijinHalo", _bodyRoot, new Vector3(0f, 1.55f, -0.42f));
+            for (int d = 0; d < 6; d++)
+            {
+                float ang = d * 60f * Mathf.Deg2Rad;
+                Vector3 dp = new Vector3(Mathf.Cos(ang) * 0.92f, Mathf.Sin(ang) * 0.92f, 0f);
+                MakePart($"ThunderDrum_{d}", _bossBackHalo, dp, new Vector3(0.26f, 0.26f, 0.14f), voidArmor);
+                MakePart($"ThunderDrumCore_{d}", _bossBackHalo, dp + new Vector3(0f, 0f, 0.06f), new Vector3(0.16f, 0.16f, 0.06f), (d % 2 == 0) ? thunderCyan : thunderPurple);
+            }
+
+            _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.24f, 0.86f, 0f));
+            MakePart("DemonLeg_L", _leftLegPivot, new Vector3(0f, -0.43f, 0f), new Vector3(0.32f, 0.86f, 0.32f), voidArmor);
+
+            _rightLegPivot = MakePivot("Leg_R", _bodyRoot, new Vector3(0.24f, 0.86f, 0f));
+            MakePart("DemonLeg_R", _rightLegPivot, new Vector3(0f, -0.43f, 0f), new Vector3(0.32f, 0.86f, 0.32f), voidArmor);
+
+            MakePart("DemonTorso", _bodyRoot, new Vector3(0f, 1.28f, 0f), new Vector3(0.92f, 0.88f, 0.50f), demonSkin);
+            MakePart("DemonArmorChest", _bodyRoot, new Vector3(0f, 1.32f, 0.02f), new Vector3(0.96f, 0.52f, 0.54f), voidArmor);
+            MakePart("DemonChestSigil", _bodyRoot, new Vector3(0f, 1.32f, 0.30f), new Vector3(0.26f, 0.30f, 0.05f), thunderCyan);
+
+            Transform head = MakePart("DemonHead", _bodyRoot, new Vector3(0f, 1.96f, 0f), new Vector3(0.56f, 0.54f, 0.54f), demonSkin).transform;
+            MakePart("Eye_L", head, new Vector3(-0.14f, 0.05f, 0.28f), new Vector3(0.12f, 0.08f, 0.03f), eyeGold);
+            MakePart("Eye_R", head, new Vector3(0.14f, 0.05f, 0.28f), new Vector3(0.12f, 0.08f, 0.03f), eyeGold);
+
+            // Cự Giác Lôi Thần khổng lồ giữa trán + 2 sừng phụ bên thái dương
+            MakePart("MegaHornBase", head, new Vector3(0f, 0.44f, 0.10f), new Vector3(0.22f, 0.52f, 0.22f), thunderPurple);
+            var tip = MakePart("MegaHornTip", head, new Vector3(0f, 0.88f, 0.20f), new Vector3(0.14f, 0.55f, 0.14f), thunderCyan);
+            tip.transform.localRotation = Quaternion.Euler(16f, 0f, 0f);
+            MakePart("SideHorn_L", head, new Vector3(-0.34f, 0.26f, 0f), new Vector3(0.10f, 0.32f, 0.10f), thunderCyan).transform.localRotation = Quaternion.Euler(0f, 0f, 32f);
+            MakePart("SideHorn_R", head, new Vector3(0.34f, 0.26f, 0f), new Vector3(0.10f, 0.32f, 0.10f), thunderCyan).transform.localRotation = Quaternion.Euler(0f, 0f, -32f);
+
+            var tipObj = new GameObject("HornLightningTip");
+            tipObj.transform.SetParent(head, false);
+            tipObj.transform.localPosition = new Vector3(0f, 1.18f, 0.26f);
+            _hornTip = tipObj.transform;
+
+            _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.62f, 1.56f, 0f));
+            MakePart("DemonArm_L", _leftArmPivot, new Vector3(0f, -0.36f, 0f), new Vector3(0.32f, 0.74f, 0.32f), demonSkin);
+            MakePart("Gauntlet_L", _leftArmPivot, new Vector3(0f, -0.62f, 0f), new Vector3(0.38f, 0.28f, 0.38f), thunderCyan);
+
+            _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.62f, 1.56f, 0f));
+            MakePart("DemonArm_R", _rightArmPivot, new Vector3(0f, -0.36f, 0f), new Vector3(0.32f, 0.74f, 0.32f), demonSkin);
+            MakePart("Gauntlet_R", _rightArmPivot, new Vector3(0f, -0.62f, 0f), new Vector3(0.38f, 0.28f, 0.38f), thunderCyan);
+        }
+
+        private void BuildInfernoFloraBoss(Shader shader)
+        {
+            Material stemDark = MakeMat(shader, new Color(0.12f, 0.44f, 0.16f), null, 0.1f, 0.25f);
+            Material vineArmor = MakeMat(shader, new Color(0.24f, 0.56f, 0.18f), null, 0.15f, 0.3f);
+            Material centerSun = MakeMat(shader, new Color(1.0f, 0.86f, 0.18f), new Color(1.4f, 0.95f, 0.12f), 0.1f, 0.4f);
+            Material petalCrimson = MakeMat(shader, new Color(1.0f, 0.20f, 0.36f), new Color(1.2f, 0.16f, 0.22f), 0.1f, 0.4f);
+            Material petalFlame = MakeMat(shader, new Color(1.0f, 0.54f, 0.12f), new Color(1.8f, 0.65f, 0.08f), 0.1f, 0.4f);
+            Material gunMetal = MakeMat(shader, new Color(0.28f, 0.30f, 0.36f), null, 0.85f, 0.70f);
+            Material magmaFuel = MakeMat(shader, new Color(1.0f, 0.34f, 0.08f), new Color(3.2f, 0.95f, 0.12f), 0.2f, 0.5f);
+            Material darkEye = MakeMat(shader, new Color(0.10f, 0.04f, 0.06f), null, 0f, 0.3f);
+
+            _bodyRoot.localScale = Vector3.one * 2.15f;
+
+            // Vòng hoa lửa xoay dưới chân
+            _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.05f, 0f));
+            for (int i = 0; i < 8; i++)
+            {
+                float ang = i * 45f * Mathf.Deg2Rad;
+                var rune = MakePart($"FloraRune_{i}", _bossAuraRing, new Vector3(Mathf.Cos(ang) * 1.45f, 0f, Mathf.Sin(ang) * 1.45f),
+                    new Vector3(0.38f, 0.05f, 0.18f), (i % 2 == 0) ? petalFlame : petalCrimson);
+                rune.transform.localRotation = Quaternion.Euler(0f, -i * 45f, 0f);
+            }
+
+            _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.20f, 0.78f, 0f));
+            MakePart("RootLeg_L", _leftLegPivot, new Vector3(0f, -0.39f, 0f), new Vector3(0.26f, 0.78f, 0.26f), stemDark);
+
+            _rightLegPivot = MakePivot("Leg_R", _bodyRoot, new Vector3(0.20f, 0.78f, 0f));
+            MakePart("RootLeg_R", _rightLegPivot, new Vector3(0f, -0.39f, 0f), new Vector3(0.26f, 0.78f, 0.26f), stemDark);
+
+            MakePart("QueenTorso", _bodyRoot, new Vector3(0f, 1.18f, 0f), new Vector3(0.64f, 0.82f, 0.42f), vineArmor);
+            MakePart("LeafMantle", _bodyRoot, new Vector3(0f, 1.54f, 0f), new Vector3(0.92f, 0.18f, 0.64f), stemDark);
+            MakePart("MagmaTank_L", _bodyRoot, new Vector3(-0.18f, 1.24f, -0.34f), new Vector3(0.26f, 0.66f, 0.26f), magmaFuel);
+            MakePart("MagmaTank_R", _bodyRoot, new Vector3(0.18f, 1.24f, -0.34f), new Vector3(0.26f, 0.66f, 0.26f), magmaFuel);
+
+            // Đầu Đóa Hoa Mặt Trời + 12 Cánh Hoa Lửa xoay phía sau!
+            Transform flowerHead = MakePart("QueenFace", _bodyRoot, new Vector3(0f, 1.94f, 0f), new Vector3(0.56f, 0.56f, 0.36f), centerSun).transform;
+            MakePart("Eye_L", flowerHead, new Vector3(-0.12f, 0.06f, 0.19f), new Vector3(0.10f, 0.10f, 0.03f), darkEye);
+            MakePart("Eye_R", flowerHead, new Vector3(0.12f, 0.06f, 0.19f), new Vector3(0.10f, 0.10f, 0.03f), darkEye);
+            MakePart("Mouth", flowerHead, new Vector3(0f, -0.12f, 0.19f), new Vector3(0.20f, 0.06f, 0.03f), darkEye);
+
+            _bossBackHalo = MakePivot("BlazingPetalsRing", flowerHead, new Vector3(0f, 0f, -0.06f));
+            for (int i = 0; i < 12; i++)
+            {
+                float ang = i * 30f * Mathf.Deg2Rad;
+                Vector3 pPos = new Vector3(Mathf.Cos(ang) * 0.54f, Mathf.Sin(ang) * 0.54f, 0f);
+                var petal = MakePart($"QueenPetal_{i}", _bossBackHalo, pPos, new Vector3(0.28f, 0.44f, 0.12f), (i % 2 == 0) ? petalCrimson : petalFlame);
+                petal.transform.localRotation = Quaternion.Euler(0f, 0f, i * 30f - 90f);
+            }
+
+            // 2 Tay cầm 2 Khẩu Pháo Phun Lửa Hỏa Ngục song song
+            _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.46f, 1.42f, 0f));
+            _leftArmPivot.localRotation = Quaternion.Euler(-22f, 0f, 0f);
+            MakePart("VineArm_L", _leftArmPivot, new Vector3(0f, -0.28f, 0f), new Vector3(0.22f, 0.56f, 0.22f), stemDark);
+            MakePart("CannonBody_L", _leftArmPivot, new Vector3(0f, -0.52f, 0.42f), new Vector3(0.26f, 0.28f, 0.96f), gunMetal);
+            MakePart("CannonNozzle_L", _leftArmPivot, new Vector3(0f, -0.52f, 0.98f), new Vector3(0.22f, 0.22f, 0.18f), magmaFuel);
+            var nozL = new GameObject("NozzleTip_L");
+            nozL.transform.SetParent(_leftArmPivot, false);
+            nozL.transform.localPosition = new Vector3(0f, -0.52f, 1.15f);
+            _flamethrowerNozzleLeft = nozL.transform;
+
+            _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.46f, 1.42f, 0f));
+            _rightArmPivot.localRotation = Quaternion.Euler(-22f, 0f, 0f);
+            MakePart("VineArm_R", _rightArmPivot, new Vector3(0f, -0.28f, 0f), new Vector3(0.22f, 0.56f, 0.22f), stemDark);
+            MakePart("CannonBody_R", _rightArmPivot, new Vector3(0f, -0.52f, 0.42f), new Vector3(0.26f, 0.28f, 0.96f), gunMetal);
+            MakePart("CannonNozzle_R", _rightArmPivot, new Vector3(0f, -0.52f, 0.98f), new Vector3(0.22f, 0.22f, 0.18f), magmaFuel);
+            var nozR = new GameObject("NozzleTip_R");
+            nozR.transform.SetParent(_rightArmPivot, false);
+            nozR.transform.localPosition = new Vector3(0f, -0.52f, 1.15f);
+            _flamethrowerNozzle = nozR.transform;
+        }
+
+        // --- KỸ NĂNG BOSS 1: CỐT VƯƠNG THIẾT GIÁP (3 CHIÊU) ---
+        private IEnumerator SkeletonLordBossAttackRoutine()
+        {
+            _bossAttackCycle++;
+            int mode = _bossAttackCycle % 3;
+            if (mode == 1) yield return StartCoroutine(SkeletonBossWhirlwindAttack());
+            else if (mode == 2) yield return StartCoroutine(SkeletonBossTripleWaveAttack());
+            else yield return StartCoroutine(SkeletonBossBonePillarAttack());
+        }
+
+        private IEnumerator SkeletonBossWhirlwindAttack()
+        {
+            // Chiêu 1: Vòng Trảm Hồn Lục — quay tròn 720° quét đại kiếm tạo 2 vòng kiếm khí xanh lục
+            var warn = CreateEmissiveCube("SkelWhirlWarn", transform.position + Vector3.up * 0.18f, new Vector3(13f, 0.08f, 13f),
+                new Color(0.15f, 0.95f, 0.45f), new Color(0.4f, 2.2f, 0.8f));
+            yield return new WaitForSeconds(0.55f);
+            if (warn != null) Destroy(warn);
+
+            float t = 0f;
+            bool hit = false;
+            var ring = CreateEmissiveCube("SoulWhirlRing", transform.position + Vector3.up * 1.6f, new Vector3(11.5f, 0.22f, 11.5f),
+                new Color(0.22f, 1.0f, 0.56f), new Color(0.75f, 3.4f, 1.4f));
+            while (t < 0.72f)
+            {
+                t += Time.deltaTime;
+                if (_bodyRoot != null) _bodyRoot.Rotate(0f, 1000f * Time.deltaTime, 0f, Space.Self);
+                if (ring != null)
+                {
+                    ring.transform.position = transform.position + Vector3.up * 1.6f;
+                    ring.transform.Rotate(0f, 720f * Time.deltaTime, 0f);
+                }
+                if (!hit && _player != null && Vector3.Distance(_player.position, transform.position) <= 6.8f)
+                {
+                    hit = true;
+                    if (_playerStats != null) _playerStats.TakeDamage(10f);
+                }
+                yield return null;
+            }
+            if (_bodyRoot != null) _bodyRoot.localRotation = Quaternion.identity;
+            if (ring != null) Destroy(ring);
+        }
+
+        private IEnumerator SkeletonBossTripleWaveAttack()
+        {
+            // Chiêu 2: Kiếm Khí Xé Đất — bổ đại kiếm phóng 3 luồng sóng xanh lục hình quạt
+            if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(-135f, 0f, 0f);
+            yield return new WaitForSeconds(0.45f);
+            if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(35f, 0f, 0f);
+
+            float[] angles = { -22f, 0f, 22f };
+            for (int i = 0; i < angles.Length; i++)
+            {
+                Vector3 dir = Quaternion.Euler(0f, angles[i], 0f) * transform.forward;
+                StartCoroutine(BossWaveProjectileRoutine(transform.position + Vector3.up * 1.1f + dir * 1.5f, dir,
+                    new Color(0.20f, 1.0f, 0.54f), new Color(0.7f, 3.2f, 1.2f), 9f));
+            }
+            yield return new WaitForSeconds(0.35f);
+            if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.identity;
+        }
+
+        private IEnumerator SkeletonBossBonePillarAttack()
+        {
+            // Chiêu 3: Địa Ngục Cốt Trụ — hiện 4 vòng cảnh báo rồi 4 cột gai xương trồi đất
+            Vector3 center = _player != null ? _player.position : (transform.position + transform.forward * 8f);
+            Vector3[] pts = new Vector3[4];
+            GameObject[] warns = new GameObject[4];
+            for (int i = 0; i < 4; i++)
+            {
+                float ang = i * 90f * Mathf.Deg2Rad + Random.Range(-0.25f, 0.25f);
+                Vector3 p = center + new Vector3(Mathf.Cos(ang) * (i == 0 ? 0.5f : 4.2f), 0f, Mathf.Sin(ang) * (i == 0 ? 0.5f : 4.2f));
+                if (Physics.Raycast(p + Vector3.up * 12f, Vector3.down, out RaycastHit h, 28f)) p.y = h.point.y;
+                pts[i] = p;
+                warns[i] = CreateEmissiveCube($"BoneWarn_{i}", p + Vector3.up * 0.15f, new Vector3(3.4f, 0.08f, 3.4f),
+                    new Color(0.22f, 1.0f, 0.55f), new Color(0.6f, 2.6f, 1.0f));
+            }
+
+            yield return new WaitForSeconds(0.80f);
+            for (int i = 0; i < 4; i++) if (warns[i] != null) Destroy(warns[i]);
+
+            GameObject[] pillars = new GameObject[4];
+            bool hit = false;
+            for (int i = 0; i < 4; i++)
+            {
+                pillars[i] = CreateEmissiveCube($"BonePillar_{i}", pts[i] + Vector3.up * 2.2f, new Vector3(1.4f, 4.6f, 1.4f),
+                    new Color(0.90f, 0.94f, 0.86f), new Color(0.45f, 1.8f, 0.85f));
+                if (!hit && _player != null && Vector3.Distance(_player.position, pts[i]) <= 2.4f)
+                {
+                    hit = true;
+                    if (_playerStats != null) _playerStats.TakeDamage(11f);
+                }
+            }
+            yield return new WaitForSeconds(0.65f);
+            for (int i = 0; i < 4; i++) if (pillars[i] != null) Destroy(pillars[i]);
+        }
+
+        // --- KỸ NĂNG BOSS 2: LÔI ĐẾ ĐỘC GIÁC (3 CHIÊU) ---
+        private IEnumerator ThunderDemonBossAttackRoutine()
+        {
+            _bossAttackCycle++;
+            int mode = _bossAttackCycle % 3;
+            if (mode == 1) yield return StartCoroutine(ThunderBossSkyStrikesAttack());
+            else if (mode == 2) yield return StartCoroutine(ThunderBossChainVolleyAttack());
+            else yield return StartCoroutine(ThunderBossNovaAttack());
+        }
+
+        private IEnumerator ThunderBossSkyStrikesAttack()
+        {
+            // Chiêu 1: Lôi Đình Phán Quyết — giáng 5 cột thiên lôi từ trên trời xuống!
+            Vector3 center = _player != null ? _player.position : (transform.position + transform.forward * 10f);
+            Vector3[] pts = new Vector3[5];
+            GameObject[] warns = new GameObject[5];
+            for (int i = 0; i < 5; i++)
+            {
+                float ang = i * 72f * Mathf.Deg2Rad;
+                float rad = i == 0 ? 0.4f : 4.8f;
+                Vector3 p = center + new Vector3(Mathf.Cos(ang) * rad, 0f, Mathf.Sin(ang) * rad);
+                if (Physics.Raycast(p + Vector3.up * 12f, Vector3.down, out RaycastHit h, 28f)) p.y = h.point.y;
+                pts[i] = p;
+                warns[i] = CreateEmissiveCube($"SkyBoltWarn_{i}", p + Vector3.up * 0.15f, new Vector3(3.2f, 0.08f, 3.2f),
+                    new Color(0.35f, 0.92f, 1.0f), new Color(0.9f, 2.8f, 4.0f));
+            }
+            yield return new WaitForSeconds(0.80f);
+            for (int i = 0; i < 5; i++) if (warns[i] != null) Destroy(warns[i]);
+
+            GameObject[] bolts = new GameObject[5];
+            bool hit = false;
+            for (int i = 0; i < 5; i++)
+            {
+                bolts[i] = CreateEmissiveCube($"SkyBolt_{i}", pts[i] + Vector3.up * 8.5f, new Vector3(0.85f, 17f, 0.85f),
+                    new Color(0.55f, 0.95f, 1.0f), new Color(1.5f, 3.8f, 5.0f));
+                if (!hit && _player != null && Vector3.Distance(_player.position, pts[i]) <= 2.3f)
+                {
+                    hit = true;
+                    if (_playerStats != null) _playerStats.TakeDamage(11f);
+                }
+            }
+            yield return new WaitForSeconds(0.38f);
+            for (int i = 0; i < 5; i++) if (bolts[i] != null) Destroy(bolts[i]);
+        }
+
+        private IEnumerator ThunderBossChainVolleyAttack()
+        {
+            // Chiêu 2: Bão Sét Liên Hoàn — bắn 3 tia sét zigzag lớn liên tiếp
+            for (int s = 0; s < 3; s++)
+            {
+                Vector3 startPos = _hornTip != null ? _hornTip.position : (transform.position + Vector3.up * 5.0f);
+                Vector3 targetPos = _player != null ? (_player.position + Vector3.up * 1.1f) : (startPos + transform.forward * 14f);
+                List<GameObject> segs = SpawnZigzagLightning(startPos, targetPos);
+                if (_player != null && Vector3.Distance(_player.position, targetPos) < 2.6f && _playerStats != null)
+                    _playerStats.TakeDamage(7f);
+                yield return new WaitForSeconds(0.24f);
+                foreach (var g in segs) if (g != null) Destroy(g);
+                yield return new WaitForSeconds(0.16f);
+            }
+        }
+
+        private IEnumerator ThunderBossNovaAttack()
+        {
+            // Chiêu 3: Lôi Vực Bộc Phá — lơ lửng tích điện rồi bung sóng xung kích xanh-tím
+            var warn = CreateEmissiveCube("ThunderNovaWarn", transform.position + Vector3.up * 0.2f, new Vector3(18f, 0.08f, 18f),
+                new Color(0.65f, 0.30f, 1.0f), new Color(1.8f, 0.7f, 3.6f));
+            float t = 0f;
+            while (t < 0.85f)
+            {
+                t += Time.deltaTime;
+                if (_bodyRoot != null) _bodyRoot.localPosition = new Vector3(0f, Mathf.Sin((t / 0.85f) * Mathf.PI) * 1.8f, 0f);
+                yield return null;
+            }
+            if (_bodyRoot != null) _bodyRoot.localPosition = Vector3.zero;
+            if (warn != null) Destroy(warn);
+
+            if (_player != null && Vector3.Distance(_player.position, transform.position) <= 9.5f && _playerStats != null)
+                _playerStats.TakeDamage(12f);
+
+            var nova = CreateEmissiveCube("ThunderNovaBlast", transform.position + Vector3.up * 0.9f, new Vector3(3f, 1.2f, 3f),
+                new Color(0.40f, 0.92f, 1.0f), new Color(1.2f, 3.5f, 4.8f));
+            float st = 0f;
+            while (st < 0.40f && nova != null)
+            {
+                st += Time.deltaTime;
+                float s = Mathf.Lerp(3f, 20f, st / 0.40f);
+                nova.transform.localScale = new Vector3(s, Mathf.Lerp(1.2f, 0.12f, st / 0.40f), s);
+                yield return null;
+            }
+            if (nova != null) Destroy(nova);
+        }
+
+        // --- KỸ NĂNG BOSS 3: HỎA HOA NỮ HOÀNG (3 CHIÊU) ---
+        private IEnumerator InfernoFloraBossAttackRoutine()
+        {
+            _bossAttackCycle++;
+            int mode = _bossAttackCycle % 3;
+            if (mode == 1) yield return StartCoroutine(FloraBossDualSweepAttack());
+            else if (mode == 2) yield return StartCoroutine(FloraBossPetalRainAttack());
+            else yield return StartCoroutine(FloraBossVortexAttack());
+        }
+
+        private IEnumerator FloraBossDualSweepAttack()
+        {
+            // Chiêu 1: Hỏa Long Quét Ngang — 2 khẩu pháo phun lửa song song quét chữ V
+            if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.Euler(-85f, -15f, 0f);
+            if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(-85f, 15f, 0f);
+
+            float elapsed = 0f, sprayTick = 0f, dmgTick = 0f;
+            while (elapsed < 1.35f)
+            {
+                elapsed += Time.deltaTime;
+                sprayTick += Time.deltaTime;
+                dmgTick += Time.deltaTime;
+                float sweep = Mathf.Sin(elapsed * 4.5f) * 28f;
+                Vector3 dirL = Quaternion.Euler(0f, -18f + sweep, 0f) * transform.forward;
+                Vector3 dirR = Quaternion.Euler(0f, 18f + sweep, 0f) * transform.forward;
+
+                if (sprayTick >= 0.08f)
+                {
+                    sprayTick = 0f;
+                    Vector3 nL = _flamethrowerNozzleLeft != null ? _flamethrowerNozzleLeft.position : (transform.position + Vector3.up * 2.4f);
+                    Vector3 nR = _flamethrowerNozzle != null ? _flamethrowerNozzle.position : (transform.position + Vector3.up * 2.4f);
+                    StartCoroutine(FireStreamParticleRoutine(nL, dirL));
+                    StartCoroutine(FireStreamParticleRoutine(nR, dirR));
+                }
+                if (dmgTick >= 0.40f)
+                {
+                    dmgTick = 0f;
+                    if (_player != null)
+                    {
+                        Vector3 toP = _player.position - transform.position;
+                        if (toP.magnitude <= 13f && Vector3.Dot(transform.forward, toP.normalized) > 0.52f && _playerStats != null)
+                            _playerStats.TakeDamage(6f);
+                    }
+                }
+                yield return null;
+            }
+            if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.Euler(-22f, 0f, 0f);
+            if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(-22f, 0f, 0f);
+        }
+
+        private IEnumerator FloraBossPetalRainAttack()
+        {
+            // Chiêu 2: Mưa Hạt Bộc Phá — 6 vòng cảnh báo đỏ rồi 6 cầu lửa rơi từ trên cao phát nổ
+            Vector3 center = _player != null ? _player.position : (transform.position + transform.forward * 9f);
+            Vector3[] pts = new Vector3[6];
+            GameObject[] warns = new GameObject[6];
+            for (int i = 0; i < 6; i++)
+            {
+                float ang = i * 60f * Mathf.Deg2Rad;
+                float rad = i == 0 ? 0.5f : 5.2f;
+                Vector3 p = center + new Vector3(Mathf.Cos(ang) * rad, 0f, Mathf.Sin(ang) * rad);
+                if (Physics.Raycast(p + Vector3.up * 12f, Vector3.down, out RaycastHit h, 28f)) p.y = h.point.y;
+                pts[i] = p;
+                warns[i] = CreateEmissiveCube($"PetalWarn_{i}", p + Vector3.up * 0.15f, new Vector3(3.4f, 0.08f, 3.4f),
+                    new Color(1.0f, 0.24f, 0.18f), new Color(2.6f, 0.45f, 0.18f));
+            }
+            yield return new WaitForSeconds(0.85f);
+            for (int i = 0; i < 6; i++) if (warns[i] != null) Destroy(warns[i]);
+
+            GameObject[] booms = new GameObject[6];
+            bool hit = false;
+            for (int i = 0; i < 6; i++)
+            {
+                booms[i] = CreateEmissiveCube($"PetalBoom_{i}", pts[i] + Vector3.up * 1.1f, Vector3.one * 2.6f,
+                    new Color(1.0f, 0.42f, 0.12f), new Color(3.8f, 1.2f, 0.2f));
+                if (!hit && _player != null && Vector3.Distance(_player.position, pts[i]) <= 2.4f)
+                {
+                    hit = true;
+                    if (_playerStats != null) _playerStats.TakeDamage(10f);
+                }
+            }
+            yield return new WaitForSeconds(0.35f);
+            for (int i = 0; i < 6; i++) if (booms[i] != null) Destroy(booms[i]);
+        }
+
+        private IEnumerator FloraBossVortexAttack()
+        {
+            // Chiêu 3: Lốc Xoáy Phấn Lửa — bắn 10 tia hoa lửa tỏa tròn 360°
+            yield return new WaitForSeconds(0.40f);
+            for (int i = 0; i < 10; i++)
+            {
+                float ang = i * 36f;
+                Vector3 dir = Quaternion.Euler(0f, ang, 0f) * Vector3.forward;
+                StartCoroutine(BossWaveProjectileRoutine(transform.position + Vector3.up * 2.2f + dir * 1.5f, dir,
+                    new Color(1.0f, 0.34f, 0.24f), new Color(3.6f, 0.9f, 0.25f), 8f));
+            }
+            yield return new WaitForSeconds(0.45f);
+        }
+
+        private IEnumerator BossWaveProjectileRoutine(Vector3 start, Vector3 dir, Color col, Color em, float dmg)
+        {
+            var proj = CreateEmissiveCube("BossWaveProj", start, new Vector3(1.1f, 0.75f, 1.35f), col, em);
+            proj.transform.rotation = Quaternion.LookRotation(dir);
+            float t = 0f;
+            bool hit = false;
+            while (t < 1.15f && proj != null)
+            {
+                t += Time.deltaTime;
+                proj.transform.position += dir * 16f * Time.deltaTime;
+                if (!hit && _player != null && Vector3.Distance(proj.transform.position, _player.position + Vector3.up * 1.0f) < 1.85f)
+                {
+                    hit = true;
+                    if (_playerStats != null) _playerStats.TakeDamage(dmg);
+                    break;
+                }
+                yield return null;
+            }
+            if (proj != null) Destroy(proj);
+        }
+
+        private bool IsPrimaryDisplayedBoss()
+        {
+            ProceduralEnemy best = null;
+            float bestScore = float.MaxValue;
+            for (int i = 0; i < ActiveEnemies.Count; i++)
+            {
+                var e = ActiveEnemies[i];
+                if (e == null || !e.IsBoss || e._isDead || e._player == null) continue;
+                float distSq = (e._player.position - e.transform.position).sqrMagnitude;
+                bool recent = (Time.time - e._bossLastHitTime) <= 8.5f;
+                if (distSq > 68f * 68f && !recent) continue;
+                float score = recent ? (distSq * 0.25f) : distSq;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = e;
+                }
+            }
+            return best == this;
+        }
+
+        #endregion
+
+        private void OnGUI()
+        {
+            if (!Application.isPlaying || !IsBoss || _isDead) return;
+            if (_player == null || !IsPrimaryDisplayedBoss()) return;
+
+            if (_bossGuiWhiteTex == null)
+            {
+                _bossGuiWhiteTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                _bossGuiWhiteTex.SetPixel(0, 0, Color.white);
+                _bossGuiWhiteTex.Apply();
+            }
+            if (_bossTitleStyle == null)
+            {
+                _bossTitleStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter
+                };
+            }
+            if (_bossHpTextStyle == null)
+            {
+                _bossHpTextStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter
+                };
+            }
+
+            float uiScale = Mathf.Clamp(Screen.height / 720f, 0.80f, 1.45f);
+            float barW = Mathf.Min(Screen.width - 40f, 540f * uiScale);
+            float barH = 22f * uiScale;
+            float x = (Screen.width - barW) * 0.5f;
+            float y = 106f * uiScale;
+
+            // Tiêu đề & màu thanh máu riêng cho từng Boss
+            _bossTitleStyle.fontSize = Mathf.RoundToInt(17f * uiScale);
+            string statusTag = "";
+            if (_stunTimer > 0f) statusTag += " [CHOÁNG!]";
+            if (_burnTimer > 0f) statusTag += " [THIÊU ĐỐT]";
+            if (_swordMarkTimer > 0f && _swordMarkStacks > 0) statusTag += $" [ẤN KIẾM x{_swordMarkStacks}]";
+
+            string bossName = enemyType == EnemyType.AncientDragonBoss ? "✦ XÍCH DIỄM LONG VƯƠNG [WORLD BOSS] ✦"
+                            : enemyType == EnemyType.SkeletonLordBoss ? "✦ CỐT VƯƠNG THIẾT GIÁP [BOSS ĐẤT ĐỎ] ✦"
+                            : enemyType == EnemyType.ThunderDemonBoss ? "✦ LÔI ĐẾ ĐỘC GIÁC [BOSS CAO NGUYÊN] ✦"
+                            : "✦ HỎA HOA NỮ HOÀNG [BOSS RỪNG XANH] ✦";
+
+            Color bossBarCol = enemyType == EnemyType.AncientDragonBoss ? new Color(0.92f, 0.14f, 0.10f, 1f)
+                             : enemyType == EnemyType.SkeletonLordBoss ? new Color(0.16f, 0.78f, 0.38f, 1f)
+                             : enemyType == EnemyType.ThunderDemonBoss ? new Color(0.46f, 0.24f, 0.96f, 1f)
+                             : new Color(0.96f, 0.32f, 0.16f, 1f);
+
+            string title = bossName + statusTag;
+
+            Rect titleRect = new Rect(x - 40f, y - 2f, barW + 80f, 24f * uiScale);
+            GUI.color = new Color(0f, 0f, 0f, 0.90f);
+            GUI.Label(new Rect(titleRect.x + 1.5f, titleRect.y + 1.5f, titleRect.width, titleRect.height), title, _bossTitleStyle);
+            GUI.color = new Color(1.0f, 0.84f, 0.24f, 1f);
+            GUI.Label(titleRect, title, _bossTitleStyle);
+
+            float barY = y + 23f * uiScale;
+
+            // Viền vàng kim & nền tối
+            GUI.color = new Color(0.95f, 0.72f, 0.22f, 0.95f);
+            GUI.DrawTexture(new Rect(x - 3f, barY - 3f, barW + 6f, barH + 6f), _bossGuiWhiteTex);
+            GUI.color = new Color(0.10f, 0.03f, 0.04f, 0.94f);
+            GUI.DrawTexture(new Rect(x, barY, barW, barH), _bossGuiWhiteTex);
+
+            float ratio = maxHp > 0.001f ? Mathf.Clamp01(currentHp / maxHp) : 0f;
+            float ghostRatio = Mathf.Clamp01(_displayHpRatio);
+
+            // Thanh Ghost tụt chậm màu vàng cam khi ăn combo
+            if (ghostRatio > 0.001f)
+            {
+                GUI.color = new Color(1.0f, 0.82f, 0.25f, 0.88f);
+                GUI.DrawTexture(new Rect(x, barY, barW * ghostRatio, barH), _bossGuiWhiteTex);
+            }
+
+            // Thanh máu chính theo màu chủ đề từng Boss
+            if (ratio > 0.001f)
+            {
+                GUI.color = bossBarCol;
+                GUI.DrawTexture(new Rect(x, barY, barW * ratio, barH), _bossGuiWhiteTex);
+                // Dải sáng bóng phía trên thanh máu
+                GUI.color = new Color(1.0f, 1.0f, 1.0f, 0.30f);
+                GUI.DrawTexture(new Rect(x, barY, barW * ratio, barH * 0.36f), _bossGuiWhiteTex);
+            }
+
+            // Chữ HP chính xác ở giữa thanh máu
+            _bossHpTextStyle.fontSize = Mathf.RoundToInt(14f * uiScale);
+            string hpText = $"{Mathf.CeilToInt(currentHp):N0} / {Mathf.CeilToInt(maxHp):N0} HP  ({ratio * 100f:0.0}%)";
+            Rect hpRect = new Rect(x, barY - 1f, barW, barH + 2f);
+            GUI.color = new Color(0f, 0f, 0f, 0.92f);
+            GUI.Label(new Rect(hpRect.x + 1.5f, hpRect.y + 1.5f, hpRect.width, hpRect.height), hpText, _bossHpTextStyle);
+            GUI.color = Color.white;
+            GUI.Label(hpRect, hpText, _bossHpTextStyle);
         }
 
         private Transform MakePivot(string name, Transform parent, Vector3 localPos)

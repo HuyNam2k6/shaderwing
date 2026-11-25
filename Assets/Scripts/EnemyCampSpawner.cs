@@ -3,21 +3,41 @@ using UnityEngine;
 namespace Shaderwing
 {
     /// <summary>
-    /// Quản lý & sinh 3 bãi quái vật tách biệt ở 3 khu vực khác nhau trên bản đồ:
-    /// - Bãi 1 (Phía Tây / Trái): Bãi Skeleton Đội Giáp
-    /// - Bãi 2 (Phía Bắc / Gần Núi Tuyết): Bãi Quỷ 1 Sừng Bắn Sét
-    /// - Bãi 3 (Phía Đông / Bên Phải): Bãi Bông Hoa Hình Người Cầm Súng Phun Lửa
+    /// Quản lý & sinh 3 bãi quái vật tách biệt + 4 Boss hoành tráng trên bản đồ 512 × 512 m:
+    /// - Đấu Trường Tinh Thể Tím (Đông Bắc): World Boss Xích Diễm Long Vương (25,000 HP)
+    /// - Bãi 1 (Nam / Đông Nam): 6 Skeleton Đội Giáp + Boss Cốt Vương Thiết Giáp (14,000 HP)
+    /// - Bãi 2 (Cao nguyên Đông Bắc): 6 Quỷ 1 Sừng + Boss Lôi Đế Độc Giác (18,000 HP)
+    /// - Bãi 3 (Rừng Xanh phía Tây): 6 Bông Hoa Phun Lửa + Boss Hỏa Hoa Nữ Hoàng (16,000 HP)
     /// </summary>
     [ExecuteAlways]
     public class EnemyCampSpawner : MonoBehaviour
     {
+        public static readonly Vector3 DragonBossArenaPos = new Vector3(92f, 8f, 116f);
+
+        public static readonly Vector3[] AllBossArenaPositions =
+        {
+            new Vector3(92f, 8f, 116f),    // 0: Xích Diễm Long Vương (Đấu Trường Tinh Thể Tím)
+            new Vector3(56f, 4f, -110f),   // 1: Cốt Vương Thiết Giáp (Bãi Đất Đỏ)
+            new Vector3(148f, 8f, 102f),   // 2: Lôi Đế Độc Giác (Cao Nguyên Đông Bắc)
+            new Vector3(-135f, 4f, -45f)   // 3: Hỏa Hoa Nữ Hoàng (Rừng Xanh Phía Tây)
+        };
+
+        public static readonly string[] AllBossDisplayNames =
+        {
+            "XÍCH DIỄM LONG VƯƠNG (25,000 HP)",
+            "CỐT VƯƠNG THIẾT GIÁP (14,000 HP)",
+            "LÔI ĐẾ ĐỘC GIÁC (18,000 HP)",
+            "HỎA HOA NỮ HOÀNG (16,000 HP)"
+        };
+
         [Header("Số lượng quái mỗi bãi")]
         public int monstersPerCamp = 6;
 
-        [Header("Tọa độ 3 bãi quái tách biệt trên bản đồ 512 × 512 m")]
-        public Vector3 skeletonCampCenter = new Vector3(56f, 4f, -110f);          // Bãi quái cấp thấp (100x120m - Đất Đỏ/Cát Nam-Đông Nam)
-        public Vector3 oneHornDemonCampCenter = new Vector3(92f, 8f, 116f);       // Khu quái mạnh / Boss (100x100m - Đấu trường Đông Bắc)
-        public Vector3 flowerFlamethrowerCampCenter = new Vector3(-135f, 4f, -45f); // Rừng quái (120x120m - Rừng Xanh phía Tây)
+        [Header("Tọa độ 3 bãi quái & Đấu trường Boss trên bản đồ 512 × 512 m")]
+        public Vector3 skeletonCampCenter = new Vector3(56f, 4f, -110f);             // Bãi quái cấp thấp + Boss Cốt Vương
+        public Vector3 oneHornDemonCampCenter = new Vector3(148f, 8f, 102f);         // Cao nguyên Quỷ 1 Sừng + Boss Lôi Đế
+        public Vector3 flowerFlamethrowerCampCenter = new Vector3(-135f, 4f, -45f);  // Rừng Xanh + Boss Hỏa Hoa Nữ Hoàng
+        public Vector3 dragonBossArenaCenter = new Vector3(92f, 8f, 116f);           // Đấu trường Tinh Thể Tím — World Boss Rồng
 
         private const string ContainerName = "__EnemyCamps";
 
@@ -47,9 +67,30 @@ namespace Shaderwing
             root.hideFlags = HideFlags.DontSave;
             root.transform.SetParent(transform, false);
 
-            SpawnCamp(root.transform, "Camp_ArmoredSkeletons_LowLevel", EnemyType.ArmoredSkeleton, skeletonCampCenter, 16f);
-            SpawnCamp(root.transform, "Camp_OneHornDemons_BossZone", EnemyType.OneHornDemon, oneHornDemonCampCenter, 16f);
+            SpawnCamp(root.transform, "Camp_ArmoredSkeletons_LowLevel", EnemyType.ArmoredSkeleton, skeletonCampCenter, 17f);
+            SpawnCamp(root.transform, "Camp_OneHornDemons_Highland", EnemyType.OneHornDemon, oneHornDemonCampCenter, 17f);
             SpawnCamp(root.transform, "Camp_FlowerFlamethrowers_Forest", EnemyType.FlowerFlamethrower, flowerFlamethrowerCampCenter, 18f);
+
+            // 1. World Boss Đấu Trường Tinh Thể Tím: Xích Diễm Long Vương
+            SpawnBoss(root.transform, "WorldBoss_AncientDragon", EnemyType.AncientDragonBoss, dragonBossArenaCenter, 180f);
+
+            // 2. Boss Bãi Đất Đỏ: Cốt Vương Thiết Giáp
+            SpawnBoss(root.transform, "Boss_SkeletonLord", EnemyType.SkeletonLordBoss, skeletonCampCenter, 0f);
+
+            // 3. Boss Cao Nguyên Đông Bắc: Lôi Đế Độc Giác
+            SpawnBoss(root.transform, "Boss_ThunderDemon", EnemyType.ThunderDemonBoss, oneHornDemonCampCenter, 225f);
+
+            // 4. Boss Rừng Xanh Phía Tây: Hỏa Hoa Nữ Hoàng
+            SpawnBoss(root.transform, "Boss_InfernoFlora", EnemyType.InfernoFloraBoss, flowerFlamethrowerCampCenter, 90f);
+        }
+
+        private void SpawnBoss(Transform parent, string bossName, EnemyType type, Vector3 pos, float yawDeg)
+        {
+            var bossGo = new GameObject(bossName);
+            bossGo.transform.SetParent(parent, false);
+            bossGo.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
+            var boss = bossGo.AddComponent<ProceduralEnemy>();
+            boss.Initialize(type, pos);
         }
 
         private void SpawnCamp(Transform parent, string campName, EnemyType type, Vector3 center, float spreadRadius)

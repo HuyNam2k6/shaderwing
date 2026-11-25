@@ -45,6 +45,7 @@ namespace Shaderwing
         private Transform _bodyRoot;
         private Transform _upperBodyPivot, _headPivot;
         private Transform _leftArmPivot, _rightArmPivot, _leftLegPivot, _rightLegPivot;
+        private GameObject _handSwordRoot;
         private Transform _camTransform;
 
         private float _verticalVelocity;
@@ -88,6 +89,11 @@ namespace Shaderwing
         private float _vanKiemChargeTime;
         private Coroutine _vanKiemAimCoroutine;
         private GameObject _vanKiemTargetZone;
+        private bool _isAimingDragonBarrage;
+        private bool _isDragonBarrageLaunching;
+        private float _dragonBarrageCooldown;
+        private Vector3 _dragonBarrageAimPos;
+        private GameObject _dragonBarrageReticle;
         private float _shakeTimer;
         private float _shakeMagnitude;
 
@@ -218,7 +224,7 @@ namespace Shaderwing
                 ActivePlayers.Add(this);
             BuildCharacterForClass(currentClass);
             if (Application.isPlaying && _bladeMaster != null)
-                _bladeMaster.SetEquippedVisible(currentClass == HeroClass.KiemThanh);
+                _bladeMaster.SetEquippedVisible(currentClass == HeroClass.KiemThanh && _bladeMaster.IsDomainActive);
         }
 
         private void OnDisable()
@@ -255,7 +261,7 @@ namespace Shaderwing
                 Camera.main.fieldOfView = mobileFieldOfView;
             }
             BuildCharacterForClass(currentClass);
-            _bladeMaster.SetEquippedVisible(currentClass == HeroClass.KiemThanh);
+            _bladeMaster.SetEquippedVisible(false);
             InitMobileHUDTextures();
             SnapToGround();
         }
@@ -266,6 +272,13 @@ namespace Shaderwing
 
             if (_switchBannerTimer > 0f)
                 _switchBannerTimer -= Time.deltaTime;
+
+            if (currentClass == HeroClass.KiemThanh && _handSwordRoot != null)
+            {
+                bool showHandSword = _bladeMaster == null || !_bladeMaster.IsDomainActive;
+                if (_handSwordRoot.activeSelf != showHandSword)
+                    _handSwordRoot.SetActive(showHandSword);
+            }
             if (_statusBannerTimer > 0f)
                 _statusBannerTimer -= Time.deltaTime;
 
@@ -386,6 +399,9 @@ namespace Shaderwing
                 if (kb.rKey.wasPressedThisFrame)
                     CycleHeroClass();
 
+                if (kb.bKey.wasPressedThisFrame)
+                    TeleportToDragonBossArena();
+
                 if (kb.spaceKey.wasPressedThisFrame)
                     TriggerJump();
 
@@ -396,7 +412,24 @@ namespace Shaderwing
                     TriggerSkill();
 
                 if (kb.lKey.wasPressedThisFrame)
-                    TriggerUltimate(GetKeyboardMoveOrForwardDir());
+                {
+                    if (currentClass == HeroClass.LongToc && _guardianDragons.Count > 0)
+                    {
+                        if (_isAimingDragonBarrage)
+                            FireDragonBarrageAtCurrentReticle();
+                        else if (_dragonBarrageCooldown <= 0f)
+                            BeginKeyboardDragonBarrageAim();
+                        else
+                        {
+                            _statusBannerText = $"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)";
+                            _statusBannerTimer = 0.8f;
+                        }
+                    }
+                    else
+                    {
+                        TriggerUltimate(GetKeyboardMoveOrForwardDir());
+                    }
+                }
 
                 if (kb.qKey.isPressed) _camYaw -= 100f * Time.deltaTime;
                 if (kb.eKey.isPressed) _camYaw += 100f * Time.deltaTime;
@@ -470,7 +503,7 @@ namespace Shaderwing
             _switchBannerTimer = 2.5f;
             BuildCharacterForClass(currentClass);
             if (_bladeMaster != null)
-                _bladeMaster.SetEquippedVisible(currentClass == HeroClass.KiemThanh);
+                _bladeMaster.SetEquippedVisible(false);
             SpawnSwitchFlashVFX();
         }
 
@@ -952,11 +985,11 @@ namespace Shaderwing
                 case HeroClass.TuLa:
                     if (_susanoo != null && _susanoo.IsActive)
                     {
-                        // Nhấn 1 cái chém bên Trái, nhấn 2 cái chém bên Phải (reset về Trái sau 1.8s không chém)
+                        // Tam Liên Chiến Thần Trảm (3 nhịp): Chém Trái -> Chém Phải -> Bổ Dọc Xé Đất (Hắc Hỏa)!
                         if (Time.time - _lastSusanooSlashTime > 1.8f)
                             _susanooSlashStep = 0;
 
-                        int susHits;
+                        int susHits = 0;
                         if (_susanooSlashStep == 0)
                         {
                             _susanoo.SwingLeftSword();
@@ -965,13 +998,21 @@ namespace Shaderwing
                             TriggerCameraShake(0.10f, 0.14f);
                             susHits = DamageEnemiesInRadius(transform.position + transform.forward * 4.2f - transform.right * 0.6f, 4.8f, 48f, 3.0f, 10f);
                         }
-                        else
+                        else if (_susanooSlashStep == 1)
                         {
                             _susanoo.SwingRightSword();
-                            _susanooSlashStep = 0;
+                            _susanooSlashStep = 2;
                             _lastSusanooSlashTime = Time.time;
                             TriggerCameraShake(0.12f, 0.16f);
                             susHits = DamageEnemiesInRadius(transform.position + transform.forward * 4.2f + transform.right * 0.6f, 4.8f, 52f, 3.5f, 12f);
+                        }
+                        else
+                        {
+                            _susanoo.PlayTectonicCleave(transform.forward, TriggerCameraShake, heal => { if (_stats != null) _stats.Heal(heal); });
+                            _susanooSlashStep = 0;
+                            _lastSusanooSlashTime = Time.time;
+                            _statusBannerText = "HẮC HỎA LIỆT ĐỊA!";
+                            _statusBannerTimer = 1.1f;
                         }
                         if (susHits > 0 && _stats != null)
                             _stats.Heal(3f);
@@ -1007,7 +1048,6 @@ namespace Shaderwing
                     StartCoroutine(SwordSlashRoutine(_comboStep));
                     if (_bladeMaster == null)
                         _bladeMaster = GetComponent<BladeMasterController>() ?? gameObject.AddComponent<BladeMasterController>();
-                    _bladeMaster.LaunchAttackSpiritSword(_comboStep, transform.position, transform.forward);
 
                     if (_comboStep == 1)
                     {
@@ -1026,7 +1066,10 @@ namespace Shaderwing
                         DamageEnemiesInRadius(transform.position + transform.forward * 1.4f, 4.6f, 42f, 0f, 0f, 1);
                     }
                     if (_bladeMaster.IsDomainActive)
+                    {
+                        _bladeMaster.LaunchAttackSpiritSword(_comboStep, transform.position, transform.forward);
                         _bladeMaster.FireSpiritSwordsOnAttack(transform.position + Vector3.up * 1.3f, transform.forward);
+                    }
                     break;
 
                 case HeroClass.LongToc:
@@ -1084,7 +1127,14 @@ namespace Shaderwing
 
             if (currentClass == HeroClass.TuLa)
             {
-                // Thiên Thạch Giáng Thế: kiểm tra đủ năng lượng rồi tụ 2s (di chuyển/nhảy sẽ hủy chiêu không mất năng lượng)
+                // Chỉ trong trạng thái Susanoo mới được dùng Song Thiên Thạch (Giữ K) & Câu Ngọc (Nhấn nhanh K)!
+                // Dạng Tu La thường nhấn K sẽ tung Tu La Bộc Phá cận chiến.
+                if (!IsSusanooActive())
+                {
+                    TriggerAsuraBurstDash();
+                    return;
+                }
+
                 if (_stats != null && _stats.currentEnergy < 25f)
                 {
                     _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 25)";
@@ -1121,6 +1171,33 @@ namespace Shaderwing
         private void TriggerUltimate(Vector3? explicitAimDir = null)
         {
             if (_isBusyInSkill) return;
+
+            // Nếu Long Tộc đang có 3 Rồng hoạt động -> thả nút [L] sẽ KHAI HỎA Vụ Nổ Kinh Hồn tại tâm ngắm!
+            if (currentClass == HeroClass.LongToc && _guardianDragons.Count > 0)
+            {
+                if (_dragonBarrageCooldown > 0f)
+                {
+                    HideDragonBarrageReticle();
+                    _statusBannerText = $"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)";
+                    _statusBannerTimer = 0.9f;
+                    return;
+                }
+
+                if (_isAimingDragonBarrage || _dragonBarrageReticle != null)
+                {
+                    FireDragonBarrageAtCurrentReticle();
+                }
+                else
+                {
+                    Vector3 aimDirQuick = (explicitAimDir.HasValue && explicitAimDir.Value.sqrMagnitude > 0.001f)
+                        ? explicitAimDir.Value.normalized
+                        : ResolveSkillAimDirection(_ultAimInput);
+                    Vector3 targetPt = ComputeDragonBarrageDefaultTarget(aimDirQuick);
+                    StartCoroutine(CataclysmicDragonBarrageRoutine(targetPt));
+                }
+                return;
+            }
+
             if (_stats != null && !_stats.TrySpendEnergy(50f))
             {
                 _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 50)";
@@ -1155,7 +1232,7 @@ namespace Shaderwing
                     _statusBannerTimer = 1.6f;
                     break;
                 case HeroClass.LongToc:
-                    SpawnThreeGuardianDragons(15f, aimDir);
+                    SpawnThreeGuardianDragons(18f, aimDir);
                     break;
             }
         }
@@ -1676,53 +1753,101 @@ namespace Shaderwing
                 yield return null;
             }
 
-            // Thả phím K -> Ném Thiên Thạch khổng lồ vào đúng tâm Vùng Đỏ!
+            // Nhấn nhanh [K] (< 0.30s) trong Susanoo -> Bát Xích Quỳnh Câu Ngọc (3 viên Câu Ngọc lửa bám mục tiêu)!
+            if (_meteorChargeTime < 0.30f && IsSusanooActive())
+            {
+                if (chargeOrb != null) Destroy(chargeOrb);
+                if (redZone != null) Destroy(redZone);
+                _meteorChargeOrb = null;
+                _meteorRedZone = null;
+                _isChannelingMeteor = false;
+                if (_stats != null) _stats.TrySpendEnergy(15f);
+                if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.identity;
+                if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.identity;
+                _isBusyInSkill = false;
+                _meteorCoroutine = null;
+
+                _susanoo.PlayYasakaMagatama(transform.forward, TriggerCameraShake, heal => { if (_stats != null) _stats.Heal(heal); });
+                _statusBannerText = "BÁT XÍCH QUỲNH CÂU NGỌC!";
+                _statusBannerTimer = 1.5f;
+                yield break;
+            }
+
+            // Giữ [K] (>= 0.30s) trong Susanoo -> SONG THIÊN THẠCH (Tengai Shinsei — 2 quả rơi nối đuôi nhau đều gây CHOÁNG)!
             if (_stats != null) _stats.TrySpendEnergy(25f);
             if (chargeOrb != null) Destroy(chargeOrb);
             _meteorChargeOrb = null;
             _isChannelingMeteor = false;
 
             float finalRatio = Mathf.Clamp01(_meteorChargeTime / maxCharge);
-            float finalRadius = Mathf.Lerp(4.5f, 11.5f, finalRatio);
-            float finalDamage = Mathf.Lerp(55f, 220f, finalRatio);
-            float meteorSize = Mathf.Lerp(3.2f, 7.6f, finalRatio);
-
-            Vector3 spawnSky = aimPos + Vector3.up * 28f - transform.forward * 6f;
-            GameObject meteor = BuildVolcanicMeteor(spawnSky, meteorSize);
+            float finalRadius = Mathf.Lerp(5.5f, 11.5f, finalRatio);
+            float finalDamage = Mathf.Lerp(65f, 190f, finalRatio);
+            float meteorSize = Mathf.Lerp(3.6f, 7.2f, finalRatio);
 
             if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.Euler(-45f, 0f, 0f);
             if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(-45f, 0f, 0f);
 
-            float dropDur = 0.58f;
+            // QUẢ THIÊN THẠCH 1 -> Nổ + CHOÁNG 1.1s
+            Vector3 spawnSky1 = aimPos + Vector3.up * 28f - transform.forward * 6f;
+            GameObject meteor1 = BuildVolcanicMeteor(spawnSky1, meteorSize);
+            float dropDur1 = 0.52f;
             float t = 0f;
-            while (t < dropDur)
+            while (t < dropDur1)
             {
                 t += Time.deltaTime;
-                float ease = (t / dropDur) * (t / dropDur);
-                if (meteor != null)
+                float ease = (t / dropDur1) * (t / dropDur1);
+                if (meteor1 != null)
                 {
-                    meteor.transform.position = Vector3.Lerp(spawnSky, aimPos + Vector3.up * (meteorSize * 0.35f), ease);
-                    meteor.transform.Rotate(210f * Time.deltaTime, 150f * Time.deltaTime, 90f * Time.deltaTime);
+                    meteor1.transform.position = Vector3.Lerp(spawnSky1, aimPos + Vector3.up * (meteorSize * 0.35f), ease);
+                    meteor1.transform.Rotate(210f * Time.deltaTime, 150f * Time.deltaTime, 90f * Time.deltaTime);
                 }
                 yield return null;
             }
+            if (meteor1 != null) Destroy(meteor1);
 
-            if (meteor != null) Destroy(meteor);
-            if (redZone != null) Destroy(redZone);
-            _meteorRedZone = null;
-
-            // Vụ nổ Thiên Thạch + Rung màn hình + Gây sát thương tỉ lệ theo thời gian tụ lực + Thiêu đốt!
-            TriggerCameraShake(0.45f, Mathf.Lerp(0.45f, 1.15f, finalRatio));
+            TriggerCameraShake(0.42f, Mathf.Lerp(0.45f, 0.95f, finalRatio));
             SpawnExplosionVFX(aimPos + Vector3.up * 0.6f, new Color(1f, 0.32f, 0.05f), finalRadius * 1.25f);
-            DamageEnemiesInRadius(aimPos, finalRadius, finalDamage, 3.5f, 12f);
+            DamageEnemiesInRadius(aimPos, finalRadius, finalDamage, 3.5f, 14f, 0, 1.1f);
+            _statusBannerText = "THIÊN THẠCH 1 — CHOÁNG! QUẢ 2 ĐANG GIÁNG XUỐNG!";
+            _statusBannerTimer = 1.4f;
 
-            _statusBannerText = $"THIÊN THẠCH NỔ! ({Mathf.RoundToInt(finalDamage)} DAME)";
-            _statusBannerTimer = 1.6f;
-
+            // Cho phép nhân vật tự do di chuyển trong lúc Quả 2 đang rơi xuống bồi!
             if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.identity;
             if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.identity;
             _isBusyInSkill = false;
             _meteorCoroutine = null;
+
+            // QUẢ THIÊN THẠCH 2 (To hơn 1.25x, rơi nối đuôi sau 0.55s) -> Nổ bồi + CHOÁNG 1.3s!
+            StartCoroutine(DropSecondSusanooMeteorRoutine(aimPos, redZone, finalRadius * 1.18f, finalDamage * 1.15f, meteorSize * 1.25f, finalRatio));
+        }
+
+        private IEnumerator DropSecondSusanooMeteorRoutine(Vector3 aimPos, GameObject redZone, float radius2, float dmg2, float size2, float ratio)
+        {
+            yield return new WaitForSeconds(0.18f);
+            Vector3 spawnSky2 = aimPos + Vector3.up * 34f - transform.forward * 3f;
+            GameObject meteor2 = BuildVolcanicMeteor(spawnSky2, size2);
+            float dropDur2 = 0.55f;
+            float t = 0f;
+            while (t < dropDur2)
+            {
+                t += Time.deltaTime;
+                float ease = (t / dropDur2) * (t / dropDur2);
+                if (meteor2 != null)
+                {
+                    meteor2.transform.position = Vector3.Lerp(spawnSky2, aimPos + Vector3.up * (size2 * 0.35f), ease);
+                    meteor2.transform.Rotate(-190f * Time.deltaTime, 175f * Time.deltaTime, 120f * Time.deltaTime);
+                }
+                yield return null;
+            }
+            if (meteor2 != null) Destroy(meteor2);
+            if (redZone != null) Destroy(redZone);
+            if (_meteorRedZone == redZone) _meteorRedZone = null;
+
+            TriggerCameraShake(0.55f, Mathf.Lerp(0.60f, 1.30f, ratio));
+            SpawnExplosionVFX(aimPos + Vector3.up * 0.7f, new Color(0.85f, 0.14f, 0.55f), radius2 * 1.32f);
+            DamageEnemiesInRadius(aimPos, radius2, dmg2, 4.5f, 18f, 0, 1.3f);
+            _statusBannerText = "SONG THIÊN THẠCH — HỦY DIỆT & CHOÁNG!";
+            _statusBannerTimer = 1.6f;
         }
 
         private IEnumerator BladeCrossSlashRoutine()
@@ -2494,10 +2619,9 @@ namespace Shaderwing
             _statusBannerTimer = 2.0f;
         }
 
-        private int DamageEnemiesInRadius(Vector3 center, float radius, float damage, float burnDuration = 0f, float burnDps = 0f, int swordMarkStacks = 0)
+        private int DamageEnemiesInRadius(Vector3 center, float radius, float damage, float burnDuration = 0f, float burnDps = 0f, int swordMarkStacks = 0, float stunDuration = 0f)
         {
             var enemies = ProceduralEnemy.ActiveEnemies;
-            float r2 = radius * radius;
             int hitCount = 0;
             for (int i = enemies.Count - 1; i >= 0; i--)
             {
@@ -2505,7 +2629,8 @@ namespace Shaderwing
                 if (e == null || e.IsDead) continue;
                 Vector3 diff = e.transform.position - center;
                 diff.y = 0f;
-                if (diff.sqrMagnitude <= r2)
+                float effR = radius + (e.IsBoss ? e.HitRadius : 0f);
+                if (diff.sqrMagnitude <= effR * effR)
                 {
                     e.TakeDamage(damage);
                     hitCount++;
@@ -2513,9 +2638,51 @@ namespace Shaderwing
                         e.ApplyBurn(burnDuration, burnDps);
                     if (swordMarkStacks > 0 && !e.IsDead)
                         e.ApplySwordMark(4.0f, 9f, swordMarkStacks);
+                    if (stunDuration > 0f && !e.IsDead)
+                        e.ApplyStun(stunDuration);
                 }
             }
             return hitCount;
+        }
+
+        private int _bossTeleportIndex;
+
+        public void TeleportToDragonBossArena()
+        {
+            var positions = EnemyCampSpawner.AllBossArenaPositions;
+            var names = EnemyCampSpawner.AllBossDisplayNames;
+            int idx = _bossTeleportIndex % positions.Length;
+            _bossTeleportIndex = (idx + 1) % positions.Length;
+
+            Vector3 arenaCenter = positions[idx];
+            float offsetZ = (idx == 0) ? -18f : -13f;
+            Vector3 dest = arenaCenter + new Vector3(0f, 4f, offsetZ);
+            if (Physics.Raycast(new Vector3(dest.x, dest.y + 24f, dest.z), Vector3.down, out RaycastHit hit, 60f))
+                dest.y = hit.point.y + 0.08f;
+
+            transform.position = dest;
+            _verticalVelocity = 0f;
+            _isGrounded = true;
+            _jumpCount = 0;
+            _skyWalkKickTimer = 0f;
+
+            Vector3 lookBoss = arenaCenter - dest;
+            lookBoss.y = 0f;
+            if (lookBoss.sqrMagnitude > 0.01f)
+            {
+                transform.rotation = Quaternion.LookRotation(lookBoss.normalized);
+                _camYaw = transform.eulerAngles.y;
+                _camPitch = 20f;
+            }
+
+            if (_stats != null)
+            {
+                _stats.Heal(_stats.maxHp);
+                _stats.GainEnergy(100f);
+            }
+
+            _statusBannerText = $"BOSS {idx + 1}/{positions.Length}: {names[idx]}!";
+            _statusBannerTimer = 2.4f;
         }
 
         private void SpawnThreeGuardianDragons(float duration, Vector3? aimDir = null)
@@ -2552,13 +2719,24 @@ namespace Shaderwing
             }
 
             TriggerCameraShake(0.18f, 0.24f);
-            _statusBannerText = "3 RỒNG HỘ VỆ GIÁNG LÂM! (+15% TỐC CHẠY - 15s)";
-            _statusBannerTimer = 1.6f;
+            _dragonBarrageCooldown = 0f;
+            _statusBannerText = "PHÁO ĐÀI 3 RỒNG! KÉO NÚT [L] CHỌN TÂM BẮN NỔ KINH HỒN!";
+            _statusBannerTimer = 2.4f;
         }
 
         private void UpdateOrbitDragons()
         {
-            if (_guardianDragons.Count == 0) return;
+            if (_dragonBarrageCooldown > 0f)
+                _dragonBarrageCooldown = Mathf.Max(0f, _dragonBarrageCooldown - Time.deltaTime);
+
+            if (_guardianDragons.Count == 0)
+            {
+                HideDragonBarrageReticle();
+                return;
+            }
+            if (_isDragonBarrageLaunching)
+                return;
+
             _dragonUltTimer -= Time.deltaTime;
             if (_dragonUltTimer <= 0f)
             {
@@ -2566,9 +2744,48 @@ namespace Shaderwing
                 return;
             }
 
-            // Quét danh sách quái tĩnh (0 cấp phát rác bộ nhớ mỗi frame!)
-            var allEnemies = ProceduralEnemy.ActiveEnemies;
+            // Cập nhật Vòng Chọn Tâm Bắn Súng khi kéo nút [L] (Mobile/Chuột) hoặc đang bật ngắm phím [L] trên PC
+            bool draggingUlt = currentClass == HeroClass.LongToc && (_ultTouchId != -1 || _isDraggingUltMouse);
+            if (draggingUlt && _dragonBarrageCooldown <= 0f)
+            {
+                UpdateDragonBarrageReticleFromStick(_ultAimInput);
+            }
+            else if (_isAimingDragonBarrage && currentClass == HeroClass.LongToc)
+            {
+                UpdateDragonBarrageReticleKeyboard();
+            }
+            else if (!draggingUlt && !_isAimingDragonBarrage && _dragonBarrageReticle != null)
+            {
+                HideDragonBarrageReticle();
+            }
 
+            bool aimingNow = _dragonBarrageReticle != null && _dragonBarrageReticle.activeSelf;
+
+            // Quét mục tiêu tầm xa 28m cho Pháo Đài 3 Rồng tự động bắn yểm trợ
+            var allEnemies = ProceduralEnemy.ActiveEnemies;
+            ProceduralEnemy autoTarget = null;
+            float bestDistSq = 28f * 28f;
+            for (int ei = 0; ei < allEnemies.Count; ei++)
+            {
+                var e = allEnemies[ei];
+                if (e == null || e.IsDead) continue;
+                float dSq = (e.transform.position - transform.position).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    autoTarget = e;
+                }
+            }
+
+            // Đội hình cánh cung Pháo Đài Rồng trên 2 vai & đỉnh đầu người chơi (không lao vào cắn cận chiến nữa!)
+            Vector3[] formationOffsets =
+            {
+                new Vector3(-3.0f, 3.2f, -1.2f),
+                new Vector3( 0.0f, 4.4f, -2.0f),
+                new Vector3( 3.0f, 3.2f, -1.2f)
+            };
+
+            var vfx = EnsureClassVfx();
             for (int i = 0; i < _guardianDragons.Count; i++)
             {
                 var gd = _guardianDragons[i];
@@ -2576,105 +2793,37 @@ namespace Shaderwing
 
                 if (gd.AttackCooldown > 0f) gd.AttackCooldown -= Time.deltaTime;
 
-                float ang = Time.time * 2.4f + i * (Mathf.PI * 2f / 3f);
-                Vector3 orbitPos = transform.position + new Vector3(
-                    Mathf.Cos(ang) * 4.5f,
-                    2.8f + Mathf.Sin(Time.time * 4f + i) * 0.55f,
-                    Mathf.Sin(ang) * 4.5f);
+                Vector3 localOff = formationOffsets[i % formationOffsets.Length];
+                localOff.y += Mathf.Sin(Time.time * 3.4f + i * 2.1f) * 0.38f;
+                Vector3 desiredPos = transform.TransformPoint(localOff);
 
-                // Nếu chưa đang lao cắn & hết hồi chiêu -> tìm quái đến gần để quay ra lao tới cắn!
-                if (!gd.IsBiting && gd.AttackCooldown <= 0f)
+                gd.Root.transform.position = Vector3.Lerp(gd.Root.transform.position, desiredPos, 11f * Time.deltaTime);
+
+                // Xoay đầu Rồng hướng thẳng về Tâm Ngắm (nếu đang ngắm bắn) hoặc Mục Tiêu tầm xa / Hướng nhìn
+                Vector3 lookTarget = aimingNow
+                    ? (_dragonBarrageAimPos + Vector3.up * 1.0f)
+                    : (autoTarget != null ? autoTarget.transform.position + Vector3.up * (autoTarget.IsBoss ? 2.6f : 1.2f) : (transform.position + transform.forward * 18f + Vector3.up * 2.5f));
+
+                Vector3 lookDir = lookTarget - gd.Root.transform.position;
+                if (lookDir.sqrMagnitude > 0.001f)
+                    gd.Root.transform.rotation = Quaternion.Slerp(gd.Root.transform.rotation, Quaternion.LookRotation(lookDir.normalized), 14f * Time.deltaTime);
+                AnimateEasternDragon(gd.Segments, aimingNow ? 14f : 8.5f, aimingNow ? 0.42f : 0.30f);
+
+                // Tự động khai hỏa Long Hỏa Cầu dẫn đường tầm xa 28m luân phiên giữa 3 con Rồng!
+                if (!aimingNow && autoTarget != null && gd.AttackCooldown <= 0f)
                 {
-                    ProceduralEnemy nearest = null;
-                    float bestDistSq = 13.5f * 13.5f;
-                    for (int ei = 0; ei < allEnemies.Count; ei++)
-                    {
-                        var e = allEnemies[ei];
-                        if (e == null || e.IsDead) continue;
-                        float dSq = (e.transform.position - transform.position).sqrMagnitude;
-                        if (dSq < bestDistSq)
-                        {
-                            bestDistSq = dSq;
-                            nearest = e;
-                        }
-                    }
-
-                    if (nearest != null)
-                    {
-                        gd.Target = nearest;
-                        gd.IsBiting = true;
-                        gd.DidDealDamage = false;
-                        gd.BiteTimer = 0f;
-                        gd.BiteStartPos = gd.Root.transform.position;
-                    }
-                }
-
-                if (gd.IsBiting)
-                {
-                    gd.BiteTimer += Time.deltaTime;
-                    Vector3 targetPos = (gd.Target != null && !gd.Target.IsDead)
-                        ? gd.Target.transform.position + Vector3.up * 1.3f
-                        : orbitPos;
-
-                    if (gd.BiteTimer < 0.28f)
-                    {
-                        // Giai đoạn 1: Quay đầu lao vút tới cắn mục tiêu!
-                        float r = gd.BiteTimer / 0.28f;
-                        float ease = r * r;
-                        Vector3 nextPos = Vector3.Lerp(gd.BiteStartPos, targetPos, ease);
-                        Vector3 lookDir = targetPos - gd.Root.transform.position;
-                        if (lookDir.sqrMagnitude > 0.001f)
-                            gd.Root.transform.rotation = Quaternion.Slerp(gd.Root.transform.rotation, Quaternion.LookRotation(lookDir.normalized), 22f * Time.deltaTime);
-                        gd.Root.transform.position = nextPos;
-                        AnimateEasternDragon(gd.Segments, 18f, 0.45f);
-                    }
-                    else
-                    {
-                        // Chạm mục tiêu -> Cắn gây sát thương + Thiêu Đốt + lóe tia lửa vàng-đỏ!
-                        if (!gd.DidDealDamage)
-                        {
-                            gd.DidDealDamage = true;
-                            if (gd.Target != null && !gd.Target.IsDead)
-                            {
-                                gd.Target.TakeDamage(44f);
-                                if (!gd.Target.IsDead)
-                                    gd.Target.ApplyBurn(3.0f, 10f);
-                                SpawnFlashVFX(targetPos, new Color(1.0f, 0.45f, 0.12f), 2.4f);
-                            }
-                        }
-
-                        // Giai đoạn 2: Lượn vòng quay về bay hộ vệ quanh Player
-                        float backR = Mathf.Clamp01((gd.BiteTimer - 0.28f) / 0.34f);
-                        Vector3 nextPos = Vector3.Lerp(targetPos, orbitPos, backR);
-                        Vector3 backDir = orbitPos - gd.Root.transform.position;
-                        if (backDir.sqrMagnitude > 0.001f)
-                            gd.Root.transform.rotation = Quaternion.Slerp(gd.Root.transform.rotation, Quaternion.LookRotation(backDir.normalized), 16f * Time.deltaTime);
-                        gd.Root.transform.position = nextPos;
-                        AnimateEasternDragon(gd.Segments, 12f, 0.38f);
-
-                        if (backR >= 1f)
-                        {
-                            gd.IsBiting = false;
-                            gd.Target = null;
-                            gd.AttackCooldown = 1.05f;
-                        }
-                    }
-                }
-                else
-                {
-                    // Bay lượn hộ vệ bình thường quanh Player
-                    gd.Root.transform.position = Vector3.Lerp(gd.Root.transform.position, orbitPos, 10f * Time.deltaTime);
-                    Vector3 tangentTarget = transform.position + new Vector3(Mathf.Cos(ang + 0.25f) * 4.5f, 2.8f, Mathf.Sin(ang + 0.25f) * 4.5f);
-                    Vector3 lookDir = tangentTarget - gd.Root.transform.position;
-                    if (lookDir.sqrMagnitude > 0.001f)
-                        gd.Root.transform.rotation = Quaternion.Slerp(gd.Root.transform.rotation, Quaternion.LookRotation(lookDir.normalized), 12f * Time.deltaTime);
-                    AnimateEasternDragon(gd.Segments, 9.0f, 0.35f);
+                    gd.AttackCooldown = 1.15f + i * 0.12f;
+                    Vector3 muzzle = gd.Root.transform.position + gd.Root.transform.forward * 1.1f;
+                    Vector3 fireDir = (autoTarget.transform.position + Vector3.up * (autoTarget.IsBoss ? 2.4f : 1.1f) - muzzle).normalized;
+                    vfx.LaunchDragonFireball(muzzle, fireDir, 30f, 30f, 3.0f, 34f, 3.0f, 11f, 0.85f, autoTarget, null, 0f, TriggerCameraShake);
                 }
             }
         }
 
         private void ClearOrbitDragons()
         {
+            _isDragonBarrageLaunching = false;
+            HideDragonBarrageReticle();
             for (int i = 0; i < _guardianDragons.Count; i++)
             {
                 var gd = _guardianDragons[i];
@@ -2685,6 +2834,363 @@ namespace Shaderwing
                     Destroy(gd.Root);
             }
             _guardianDragons.Clear();
+        }
+
+        private Vector3 ComputeDragonBarrageDefaultTarget(Vector3 aimDir)
+        {
+            Vector3 flat = new Vector3(aimDir.x, 0f, aimDir.z);
+            if (flat.sqrMagnitude < 0.001f) flat = transform.forward;
+            flat.Normalize();
+            Vector3 pt = transform.position + flat * 24f;
+            if (Physics.Raycast(pt + Vector3.up * 28f, Vector3.down, out RaycastHit hit, 70f))
+                pt = hit.point;
+            return pt;
+        }
+
+        private void EnsureDragonBarrageReticle()
+        {
+            if (_dragonBarrageReticle != null) return;
+
+            var root = new GameObject("__DragonBarrageReticle");
+            // Vòng ngoài màu Cam: Phạm vi ảnh hưởng sóng xung kích (bán kính 13m)
+            var outer = CreateEmissivePrimitive(PrimitiveType.Cylinder, "OuterShockRing", Vector3.zero,
+                new Vector3(26f, 0.06f, 26f), new Color(1.0f, 0.48f, 0.08f, 0.45f), new Color(1.8f, 0.65f, 0.08f));
+            outer.transform.SetParent(root.transform, false);
+
+            // Vòng trong màu Đỏ Rực: Tâm nổ trực diện sát thương siêu to (bán kính 5m)
+            var inner = CreateEmissivePrimitive(PrimitiveType.Cylinder, "InnerDirectCore", new Vector3(0f, 0.05f, 0f),
+                new Vector3(10f, 0.09f, 10f), new Color(1.0f, 0.10f, 0.06f, 0.78f), new Color(3.4f, 0.25f, 0.10f));
+            inner.transform.SetParent(root.transform, false);
+
+            // Dấu chữ thập tâm ngắm bắn súng (+ màu Vàng Rực)
+            var crossA = CreateEmissivePrimitive(PrimitiveType.Cube, "CrosshairA", new Vector3(0f, 0.14f, 0f),
+                new Vector3(0.45f, 0.12f, 12.0f), new Color(1.0f, 0.94f, 0.22f), new Color(3.8f, 3.0f, 0.35f));
+            crossA.transform.SetParent(root.transform, false);
+            var crossB = CreateEmissivePrimitive(PrimitiveType.Cube, "CrosshairB", new Vector3(0f, 0.14f, 0f),
+                new Vector3(12.0f, 0.12f, 0.45f), new Color(1.0f, 0.94f, 0.22f), new Color(3.8f, 3.0f, 0.35f));
+            crossB.transform.SetParent(root.transform, false);
+
+            // Cột tia laser định vị từ trên trời chiếu xuống tâm ngắm
+            var beam = CreateEmissivePrimitive(PrimitiveType.Cylinder, "TargetBeacon", new Vector3(0f, 9f, 0f),
+                new Vector3(0.35f, 18f, 0.35f), new Color(1.0f, 0.35f, 0.12f), new Color(3.6f, 0.9f, 0.15f));
+            beam.transform.SetParent(root.transform, false);
+
+            _dragonBarrageReticle = root;
+        }
+
+        private void HideDragonBarrageReticle()
+        {
+            _isAimingDragonBarrage = false;
+            if (_dragonBarrageReticle != null)
+            {
+                Destroy(_dragonBarrageReticle);
+                _dragonBarrageReticle = null;
+            }
+        }
+
+        private void BeginKeyboardDragonBarrageAim()
+        {
+            _isAimingDragonBarrage = true;
+            _dragonBarrageAimPos = ComputeDragonBarrageDefaultTarget(transform.forward);
+            EnsureDragonBarrageReticle();
+            _dragonBarrageReticle.transform.position = _dragonBarrageAimPos + Vector3.up * 0.12f;
+            _statusBannerText = "CHỌN TÂM PHÁO 3 RỒNG (WASD/Cam chọn tâm, bấm [L] để BẮN!)";
+            _statusBannerTimer = 2.0f;
+        }
+
+        private void UpdateDragonBarrageReticleFromStick(Vector2 stick)
+        {
+            EnsureDragonBarrageReticle();
+            Vector3 camFwd = Quaternion.Euler(0f, _camYaw, 0f) * Vector3.forward;
+            Vector3 camRight = Quaternion.Euler(0f, _camYaw, 0f) * Vector3.right;
+
+            Vector3 target;
+            if (stick.sqrMagnitude >= 0.02f)
+            {
+                float mag = Mathf.Clamp01(stick.magnitude);
+                Vector3 dir = (camFwd * stick.y + camRight * stick.x).normalized;
+                float dist = Mathf.Lerp(8f, 55f, mag);
+                target = transform.position + dir * dist;
+                FaceDirectionImmediate(dir);
+            }
+            else
+            {
+                target = transform.position + transform.forward * 22f;
+            }
+
+            if (Physics.Raycast(target + Vector3.up * 30f, Vector3.down, out RaycastHit hit, 75f))
+                target = hit.point;
+
+            _dragonBarrageAimPos = target;
+            _dragonBarrageReticle.transform.position = target + Vector3.up * 0.14f;
+            _dragonBarrageReticle.transform.Rotate(0f, 85f * Time.deltaTime, 0f, Space.Self);
+        }
+
+        private void UpdateDragonBarrageReticleKeyboard()
+        {
+            EnsureDragonBarrageReticle();
+            Vector3 camFwd = Quaternion.Euler(0f, _camYaw, 0f) * Vector3.forward;
+            Vector3 camRight = Quaternion.Euler(0f, _camYaw, 0f) * Vector3.right;
+
+            var kb = Keyboard.current;
+            float h = 0f, v = 0f;
+            if (kb != null)
+            {
+                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) h -= 1f;
+                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) h += 1f;
+                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) v += 1f;
+                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) v -= 1f;
+            }
+            Vector3 move = camFwd * v + camRight * h;
+            if (move.sqrMagnitude > 0.001f)
+                _dragonBarrageAimPos += move.normalized * 36f * Time.deltaTime;
+            else
+                _dragonBarrageAimPos = Vector3.Lerp(_dragonBarrageAimPos, transform.position + camFwd * 24f, 4f * Time.deltaTime);
+
+            Vector3 toAim = _dragonBarrageAimPos - transform.position;
+            toAim.y = 0f;
+            if (toAim.magnitude > 55f) _dragonBarrageAimPos = transform.position + toAim.normalized * 55f;
+            if (Physics.Raycast(_dragonBarrageAimPos + Vector3.up * 30f, Vector3.down, out RaycastHit hit, 75f))
+                _dragonBarrageAimPos = hit.point;
+
+            if (toAim.sqrMagnitude > 0.05f)
+                FaceDirectionImmediate(toAim.normalized);
+
+            _dragonBarrageReticle.transform.position = _dragonBarrageAimPos + Vector3.up * 0.14f;
+            _dragonBarrageReticle.transform.Rotate(0f, 85f * Time.deltaTime, 0f, Space.Self);
+        }
+
+        private void FireDragonBarrageAtCurrentReticle()
+        {
+            Vector3 firePos = _dragonBarrageAimPos;
+            HideDragonBarrageReticle();
+            StartCoroutine(CataclysmicDragonBarrageRoutine(firePos));
+        }
+
+        /// <summary>
+        /// TAM LONG KHÔNG KÍCH -> VỤ NỔ KINH HỒN:
+        /// 3 con Rồng bay vút lên bầu trời, nhả 3 Đại Long Hỏa Cầu hội tụ đúng tâm ngắm (tầm xa 55m) rồi biến mất luôn!
+        /// - Ăn TRỰC DIỆN (r <= 5m): 260 DAME (100% Chí Mạng) + Choáng 1.0s + Cháy mạnh!
+        /// - Ảnh hưởng từ vụ nổ (5m < r <= 13m): 85..145 DAME lan theo khoảng cách + Thiêu đốt!
+        /// </summary>
+        private IEnumerator CataclysmicDragonBarrageRoutine(Vector3 targetPos)
+        {
+            if (_isDragonBarrageLaunching) yield break;
+            _isDragonBarrageLaunching = true;
+            _dragonBarrageCooldown = 1.5f;
+
+            Vector3 toTarget = targetPos - transform.position;
+            toTarget.y = 0f;
+            if (toTarget.sqrMagnitude > 0.05f)
+                FaceDirectionImmediate(toTarget.normalized);
+
+            _statusBannerText = "TAM LONG THĂNG THIÊN — VỤ NỔ KINH HỒN!";
+            _statusBannerTimer = 2.2f;
+
+            // === PHA 1: Cả 3 con Rồng bay vút lên tầm cao vừa đủ trọn khung hình camera (+8m) xếp hình tam giác hướng đầu xuống tâm ngắm ===
+            int count = _guardianDragons.Count;
+            Vector3[] ascendStarts = new Vector3[count];
+            Vector3[] skySpots = new Vector3[count];
+            Vector3 skyCenter = Vector3.Lerp(transform.position, targetPos, 0.24f) + Vector3.up * 8.0f;
+            for (int i = 0; i < count; i++)
+            {
+                ascendStarts[i] = (_guardianDragons[i].Root != null)
+                    ? _guardianDragons[i].Root.transform.position
+                    : (transform.position + Vector3.up * 3.5f);
+                float ang = i * 120f * Mathf.Deg2Rad;
+                skySpots[i] = skyCenter + new Vector3(Mathf.Cos(ang) * 4.2f, (i == 1 ? 1.4f : 0f), Mathf.Sin(ang) * 4.2f);
+            }
+
+            float ascendDur = 0.42f;
+            float at = 0f;
+            while (at < ascendDur)
+            {
+                at += Time.deltaTime;
+                float r = Mathf.Clamp01(at / ascendDur);
+                float ease = 1f - (1f - r) * (1f - r);
+                for (int i = 0; i < count; i++)
+                {
+                    if (i >= _guardianDragons.Count || _guardianDragons[i].Root == null) continue;
+                    var gd = _guardianDragons[i];
+                    Vector3 cur = Vector3.Lerp(ascendStarts[i], skySpots[i], ease);
+                    gd.Root.transform.position = cur;
+
+                    // Giai đoạn đầu vút lên, nửa sau chĩa thẳng đầu về tâm ngắm để thấy rõ tư thế nhả chiêu!
+                    Vector3 lookPt = r < 0.45f ? (skySpots[i] + Vector3.up * 3.5f) : (targetPos + Vector3.up * 0.8f);
+                    Vector3 dir = lookPt - cur;
+                    if (dir.sqrMagnitude > 0.001f)
+                        gd.Root.transform.rotation = Quaternion.Slerp(gd.Root.transform.rotation, Quaternion.LookRotation(dir.normalized), 18f * Time.deltaTime);
+                    AnimateEasternDragon(gd.Segments, 16f, 0.46f);
+                }
+                yield return null;
+            }
+
+            // Dừng nhẹ 0.16s trên tầm cao cho người chơi thấy rõ cả 3 con Rồng tụ lửa trước miệng rồi nhả chiêu!
+            int orbCount = Mathf.Max(1, count);
+            GameObject[] orbs = new GameObject[orbCount];
+            Vector3[] starts = new Vector3[orbCount];
+            for (int i = 0; i < orbCount; i++)
+            {
+                Vector3 sPos = (i < _guardianDragons.Count && _guardianDragons[i].Root != null)
+                    ? _guardianDragons[i].Root.transform.position + _guardianDragons[i].Root.transform.forward * 1.4f
+                    : (skyCenter + Vector3.up * 1.2f);
+                starts[i] = sPos;
+                orbs[i] = CreateEmissivePrimitive(PrimitiveType.Sphere, $"CataclysmOrb_{i}", sPos,
+                    Vector3.one * 0.75f, new Color(1.0f, 0.44f, 0.08f), new Color(4.5f, 1.6f, 0.20f));
+            }
+
+            float chargeT = 0f;
+            while (chargeT < 0.18f)
+            {
+                chargeT += Time.deltaTime;
+                float cr = chargeT / 0.18f;
+                for (int i = 0; i < orbCount; i++)
+                {
+                    if (i < _guardianDragons.Count && _guardianDragons[i].Root != null)
+                    {
+                        var gd = _guardianDragons[i];
+                        Vector3 aimDir = (targetPos + Vector3.up * 0.8f - gd.Root.transform.position).normalized;
+                        gd.Root.transform.rotation = Quaternion.Slerp(gd.Root.transform.rotation, Quaternion.LookRotation(aimDir), 22f * Time.deltaTime);
+                        AnimateEasternDragon(gd.Segments, 20f, 0.50f);
+                        starts[i] = gd.Root.transform.position + gd.Root.transform.forward * 1.4f;
+                        if (orbs[i] != null)
+                        {
+                            orbs[i].transform.position = starts[i];
+                            orbs[i].transform.localScale = Vector3.one * Mathf.Lerp(0.75f, 1.75f, cr);
+                        }
+                    }
+                }
+                yield return null;
+            }
+
+            for (int i = 0; i < orbCount; i++)
+                SpawnFlashVFX(starts[i], new Color(1.0f, 0.72f, 0.18f), 3.6f);
+
+            float travelDur = Mathf.Clamp(Vector3.Distance(skyCenter, targetPos) / 56f, 0.28f, 0.62f);
+            float t = 0f;
+            while (t < travelDur)
+            {
+                t += Time.deltaTime;
+                float r = Mathf.Clamp01(t / travelDur);
+                float ease = r * r;
+                for (int i = 0; i < orbs.Length; i++)
+                {
+                    if (orbs[i] == null) continue;
+                    orbs[i].transform.position = Vector3.Lerp(starts[i], targetPos + Vector3.up * 0.8f, ease);
+                    orbs[i].transform.localScale = Vector3.one * Mathf.Lerp(1.55f, 2.55f, r);
+                }
+                for (int i = 0; i < _guardianDragons.Count; i++)
+                {
+                    if (_guardianDragons[i] != null && _guardianDragons[i].Segments != null)
+                        AnimateEasternDragon(_guardianDragons[i].Segments, 12f, 0.35f);
+                }
+                yield return null;
+            }
+            for (int i = 0; i < orbs.Length; i++) if (orbs[i] != null) Destroy(orbs[i]);
+
+            // === VỤ NỔ KINH HỒN ===
+            TriggerCameraShake(0.65f, 1.35f);
+            SpawnExplosionVFX(targetPos + Vector3.up * 0.8f, new Color(1.0f, 0.30f, 0.05f), 14.5f);
+
+            // Tính sát thương 2 vùng: TRỰC DIỆN (r <= 5m) vs ẢNH HƯỞNG TỪ VỤ NỔ (5m < r <= 13m)
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int ei = enemies.Count - 1; ei >= 0; ei--)
+            {
+                var e = enemies[ei];
+                if (e == null || e.IsDead) continue;
+                Vector3 diff = e.transform.position - targetPos;
+                diff.y = 0f;
+                float dist = diff.magnitude;
+                float bossPad = e.IsBoss ? e.HitRadius : 0f;
+
+                if (dist <= 5.0f + bossPad)
+                {
+                    // ĂN TRỰC DIỆN: Dame siêu to + 100% Chí Mạng + Choáng 1.0s + Thiêu đốt cực mạnh!
+                    e.TakeDamage(260f, false, true);
+                    if (!e.IsDead)
+                    {
+                        e.ApplyBurn(5.0f, 22f);
+                        e.ApplyStun(1.0f);
+                    }
+                }
+                else if (dist <= 13.0f + bossPad)
+                {
+                    // ẢNH HƯỞNG TỪ VỤ NỔ: Sát thương lan giảm dần theo khoảng cách (145 -> 85 dmg) + Thiêu đốt!
+                    float falloff = 1f - Mathf.Clamp01((dist - (5.0f + bossPad)) / 8.0f);
+                    float splashDmg = Mathf.Lerp(85f, 145f, falloff);
+                    e.TakeDamage(splashDmg);
+                    if (!e.IsDead)
+                        e.ApplyBurn(4.0f, 14f);
+                }
+            }
+
+            // Hiệu ứng Cột Lửa Nấm Hạt Nhân cao 18m + 3 Vòng Sóng Xung Kích quét ngang 13.5m
+            var blastRoot = new GameObject("__CataclysmicDragonBlast");
+            blastRoot.transform.position = targetPos;
+
+            var coreSphere = CreateEmissivePrimitive(PrimitiveType.Sphere, "BlastCore", Vector3.up * 1.6f,
+                Vector3.one * 3.5f, new Color(1.0f, 0.96f, 0.65f), new Color(5.0f, 3.6f, 0.9f));
+            coreSphere.transform.SetParent(blastRoot.transform, false);
+
+            var pillar = CreateEmissivePrimitive(PrimitiveType.Cylinder, "MushroomStem", Vector3.up * 7.5f,
+                new Vector3(4.2f, 9.0f, 4.2f), new Color(1.0f, 0.34f, 0.06f), new Color(4.4f, 1.2f, 0.14f));
+            pillar.transform.SetParent(blastRoot.transform, false);
+
+            var cap = CreateEmissivePrimitive(PrimitiveType.Sphere, "MushroomCap", Vector3.up * 15.5f,
+                new Vector3(11.5f, 5.2f, 11.5f), new Color(1.0f, 0.24f, 0.05f), new Color(4.0f, 0.9f, 0.12f));
+            cap.transform.SetParent(blastRoot.transform, false);
+
+            var shock1 = CreateEmissivePrimitive(PrimitiveType.Cylinder, "Shockwave1", Vector3.up * 0.45f,
+                new Vector3(4f, 0.45f, 4f), new Color(1.0f, 0.56f, 0.10f), new Color(4.2f, 1.8f, 0.2f));
+            shock1.transform.SetParent(blastRoot.transform, false);
+
+            var shock2 = CreateEmissivePrimitive(PrimitiveType.Cylinder, "Shockwave2", Vector3.up * 1.15f,
+                new Vector3(3f, 0.35f, 3f), new Color(1.0f, 0.22f, 0.06f), new Color(3.8f, 0.7f, 0.12f));
+            shock2.transform.SetParent(blastRoot.transform, false);
+
+            float bt = 0f;
+            float bDur = 0.95f;
+            while (bt < bDur && blastRoot != null)
+            {
+                bt += Time.deltaTime;
+                float r = bt / bDur;
+                float inv = 1f - r;
+
+                if (coreSphere != null)
+                    coreSphere.transform.localScale = Vector3.one * Mathf.Lerp(3.5f, 11.5f, Mathf.Sin(r * Mathf.PI * 0.5f)) * Mathf.Clamp01(inv * 1.6f);
+                if (pillar != null)
+                    pillar.transform.localScale = new Vector3(Mathf.Lerp(4.2f, 1.2f, r), Mathf.Lerp(9.0f, 11.5f, r), Mathf.Lerp(4.2f, 1.2f, r));
+                if (cap != null)
+                {
+                    cap.transform.localPosition = Vector3.up * Mathf.Lerp(11.5f, 18.5f, r);
+                    cap.transform.localScale = new Vector3(Mathf.Lerp(7.5f, 15.5f, r), Mathf.Lerp(4.2f, 6.2f, r), Mathf.Lerp(7.5f, 15.5f, r)) * Mathf.Clamp01(inv * 1.4f);
+                }
+                if (shock1 != null)
+                {
+                    float s1 = Mathf.Lerp(4f, 27f, 1f - inv * inv);
+                    shock1.transform.localScale = new Vector3(s1, Mathf.Lerp(0.65f, 0.05f, r), s1);
+                }
+                if (shock2 != null)
+                {
+                    float s2 = Mathf.Lerp(3f, 22f, r);
+                    shock2.transform.localScale = new Vector3(s2, Mathf.Lerp(0.45f, 0.04f, r), s2);
+                }
+                for (int i = 0; i < _guardianDragons.Count; i++)
+                {
+                    if (_guardianDragons[i] != null && _guardianDragons[i].Segments != null)
+                        AnimateEasternDragon(_guardianDragons[i].Segments, 10f, 0.30f);
+                }
+                yield return null;
+            }
+            if (blastRoot != null) Destroy(blastRoot);
+
+            // Vụ nổ kết thúc -> 3 con Rồng lóe sáng vàng-đỏ rồi biến mất!
+            for (int i = 0; i < _guardianDragons.Count; i++)
+            {
+                if (_guardianDragons[i] != null && _guardianDragons[i].Root != null)
+                    SpawnFlashVFX(_guardianDragons[i].Root.transform.position, new Color(1.0f, 0.65f, 0.16f), 4.0f);
+            }
+            ClearOrbitDragons();
         }
 
         #endregion
@@ -2845,10 +3351,27 @@ namespace Shaderwing
             }
             else if (heroClass == HeroClass.KiemThanh)
             {
-                // Ngự Kiếm Sư: không cầm kiếm trên tay, mang vòng kiếm khí ở 2 cổ tay & điều khiển 6 Phi Kiếm sau lưng
+                // Hệ Kiếm Thánh: Bình thường cầm Thiên Lam Kiếm trên tay phải; khi bật [L] Kiếm Vực sẽ bỏ kiếm khỏi tay và mở 6 Phi Kiếm sau lưng!
                 MakePart("WristAura_L", _leftArmPivot, new Vector3(0f, -0.50f, 0f), new Vector3(0.27f, 0.08f, 0.27f), glowMat);
                 MakePart("WristAura_R", _rightArmPivot, new Vector3(0f, -0.50f, 0f), new Vector3(0.27f, 0.08f, 0.27f), glowMat);
                 MakePart("Cape", _upperBodyPivot, new Vector3(0f, 0.20f, -0.24f), new Vector3(0.56f, 0.95f, 0.06f), accentMat);
+
+                _handSwordRoot = new GameObject("HandSword_KiemThanh");
+                _handSwordRoot.transform.SetParent(_rightArmPivot, false);
+                _handSwordRoot.transform.localPosition = new Vector3(0f, -0.58f, 0.08f);
+                _handSwordRoot.transform.localRotation = Quaternion.Euler(82f, 0f, 0f);
+
+                Material hiltMat = MakeMat(urpLit, new Color(0.14f, 0.16f, 0.22f), null, 0.5f, 0.45f);
+                Material guardMat = MakeMat(urpLit, new Color(0.85f, 0.92f, 1.0f), new Color(0.35f, 0.65f, 1.0f), 0.85f, 0.80f);
+                MakePart("SwordPommel", _handSwordRoot.transform, new Vector3(0f, -0.20f, 0f), new Vector3(0.11f, 0.10f, 0.11f), guardMat);
+                MakePart("SwordHilt", _handSwordRoot.transform, new Vector3(0f, -0.05f, 0f), new Vector3(0.08f, 0.28f, 0.08f), hiltMat);
+                MakePart("SwordGuard", _handSwordRoot.transform, new Vector3(0f, 0.10f, 0f), new Vector3(0.34f, 0.07f, 0.10f), guardMat);
+                MakePart("SwordBladeCore", _handSwordRoot.transform, new Vector3(0f, 0.82f, 0f), new Vector3(0.09f, 1.38f, 0.045f), glowMat);
+                MakePart("SwordBladeEdge", _handSwordRoot.transform, new Vector3(0f, 0.84f, 0f), new Vector3(0.14f, 1.32f, 0.025f), accentMat);
+                MakePart("SwordTip", _handSwordRoot.transform, new Vector3(0f, 1.56f, 0f), new Vector3(0.06f, 0.18f, 0.03f), glowMat);
+
+                bool showHandSword = _bladeMaster == null || !_bladeMaster.IsDomainActive;
+                _handSwordRoot.SetActive(showHandSword);
             }
             else if (heroClass == HeroClass.LongToc)
             {
@@ -3169,7 +3692,7 @@ namespace Shaderwing
         private void UpdateMobileControlsInput()
         {
             GetMobileLayout(
-                out _,
+                out float uiScale,
                 out Vector2 joyCenter, out float joyR,
                 out Vector2 atkCenter, out float atkR,
                 out Vector2 jumpCenter, out float jumpR,
@@ -3308,10 +3831,16 @@ namespace Shaderwing
                         _pointerUsedByUI = true;
                         if (justBegan && _ultTouchId == -1 && !_isBusyInSkill)
                         {
-                            if (_stats != null && _stats.currentEnergy < 50f)
+                            bool dragonBarrageMode = currentClass == HeroClass.LongToc && _guardianDragons.Count > 0;
+                            if (!dragonBarrageMode && _stats != null && _stats.currentEnergy < 50f)
                             {
                                 _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 50)";
                                 _statusBannerTimer = 1.1f;
+                            }
+                            else if (dragonBarrageMode && _dragonBarrageCooldown > 0f)
+                            {
+                                _statusBannerText = $"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)";
+                                _statusBannerTimer = 0.8f;
                             }
                             else
                             {
@@ -3334,6 +3863,13 @@ namespace Shaderwing
                     {
                         _pointerUsedByUI = true;
                         if (justBegan) CycleHeroClass();
+                        continue;
+                    }
+                    Rect bossTpRect = new Rect(switchRect.x, switchRect.yMax + 8f * uiScale, switchRect.width, switchRect.height);
+                    if (bossTpRect.Contains(guiPos))
+                    {
+                        _pointerUsedByUI = true;
+                        if (justBegan) TeleportToDragonBossArena();
                         continue;
                     }
 
@@ -3445,10 +3981,16 @@ namespace Shaderwing
                         _pointerUsedByUI = true;
                         if (!_isBusyInSkill)
                         {
-                            if (_stats != null && _stats.currentEnergy < 50f)
+                            bool dragonBarrageMode = currentClass == HeroClass.LongToc && _guardianDragons.Count > 0;
+                            if (!dragonBarrageMode && _stats != null && _stats.currentEnergy < 50f)
                             {
                                 _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 50)";
                                 _statusBannerTimer = 1.1f;
+                            }
+                            else if (dragonBarrageMode && _dragonBarrageCooldown > 0f)
+                            {
+                                _statusBannerText = $"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)";
+                                _statusBannerTimer = 0.8f;
                             }
                             else
                             {
@@ -3468,6 +4010,11 @@ namespace Shaderwing
                     {
                         _pointerUsedByUI = true;
                         CycleHeroClass();
+                    }
+                    else if (new Rect(switchRect.x, switchRect.yMax + 8f * uiScale, switchRect.width, switchRect.height).Contains(guiMouse))
+                    {
+                        _pointerUsedByUI = true;
+                        TeleportToDragonBossArena();
                     }
                 }
 
@@ -3597,7 +4144,8 @@ namespace Shaderwing
 
             string atkLabel;
             if (susanooActive)
-                atkLabel = (Time.time - _lastSusanooSlashTime > 1.8f || _susanooSlashStep == 0) ? "CHÉM\nTRÁI" : "CHÉM\nPHẢI";
+                atkLabel = (Time.time - _lastSusanooSlashTime > 1.8f || _susanooSlashStep == 0) ? "CHÉM\nTRÁI"
+                         : (_susanooSlashStep == 1 ? "CHÉM\nPHẢI" : "XÉ ĐẤT\nHẮC HỎA");
             else if (domainActive)
                 atkLabel = "PHI\nKIẾM";
             else if (dragonUltActive)
@@ -3606,11 +4154,15 @@ namespace Shaderwing
                 atkLabel = currentClass == HeroClass.TuLa ? "ĐẤM" : (currentClass == HeroClass.KiemThanh ? "CHÉM" : "CẦU\nLỬA");
 
             string skillLabel = currentClass == HeroClass.TuLa
-                ? (susanooActive ? (flameComboReady ? "LỬA\nDÀI!" : "THIÊN\nTHẠCH") : (asuraComboReady ? "BỘC\nPHÁ!" : "THIÊN\nTHẠCH"))
+                ? (susanooActive ? (flameComboReady ? "THẬP TỰ\nCHOÁNG!" : "CÂU NGỌC\nTHIÊN THẠCH") : "BỘC\nPHÁ")
                 : currentClass == HeroClass.KiemThanh
                 ? (judgementComboReady ? "THỨ\nNGUYÊN!" : "VẠN\nKIẾM")
                 : (dragonComboReady ? "LONG\nTỨC!" : "CƯỠI\nRỒNG");
-            string ultLabel = currentClass == HeroClass.TuLa ? "SUSANOO" : (currentClass == HeroClass.KiemThanh ? "KIẾM\nVỰC" : "3 RỒNG");
+            string ultLabel = currentClass == HeroClass.TuLa ? "SUSANOO"
+                            : currentClass == HeroClass.KiemThanh ? "KIẾM\nVỰC"
+                            : (dragonUltActive
+                                ? (_dragonBarrageCooldown > 0f ? $"PHÁO\n{_dragonBarrageCooldown:0.0}s" : "BẮN\nPHÁO!")
+                                : "3 RỒNG");
 
             bool anyComboReady = flameComboReady || asuraComboReady || judgementComboReady || dragonComboReady;
             Color skillFillCol = (flameComboReady || asuraComboReady || dragonComboReady) ? new Color(1.0f, 0.28f, 0.08f, 0.88f)
@@ -3659,6 +4211,13 @@ namespace Shaderwing
             _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(13 * uiScale));
             GUI.color = new Color(1f, 0.88f, 0.35f);
             GUI.Label(switchRect, "ĐỔI HỆ (R)", _guiSwitchStyle);
+
+            // 5. Nút Dịch Chuyển Nhanh tới Đấu Trường Boss Rồng ngay bên dưới nút Đổi Hệ
+            Rect bossTpRect = new Rect(switchRect.x, switchRect.yMax + 8f * uiScale, switchRect.width, switchRect.height);
+            GUI.color = new Color(0.55f, 0.10f, 0.08f, 0.88f);
+            GUI.Box(bossTpRect, "");
+            GUI.color = new Color(1f, 0.82f, 0.28f);
+            GUI.Label(bossTpRect, "TỚI BOSS (B)", _guiSwitchStyle);
             GUI.color = Color.white;
         }
 
@@ -3770,7 +4329,9 @@ namespace Shaderwing
             if (pos.z < -40f && pos.x > -50f && pos.x < 30f && pos.z > -125f) return "KHU HỒ & SÔNG (80×100m)";
             if (pos.z < -40f && pos.x >= 20f) return "BÃI QUÁI CẤP THẤP — Đất Đỏ & Skeleton (100×120m)";
             if (pos.z >= 55f && pos.x < 25f) return "KHU NÚI & HANG TUYẾT — Hang Rồng (100×100m)";
-            if (pos.z >= 45f && pos.x >= 25f) return "KHU QUÁI MẠNH / BOSS — Quỷ 1 Sừng & Vòm Đá (100×100m)";
+            if (Vector2.Distance(new Vector2(pos.x, pos.z), new Vector2(92f, 116f)) <= 32f)
+                return "ĐẤU TRƯỜNG TINH THỂ TÍM — WORLD BOSS: XÍCH DIỄM LONG VƯƠNG";
+            if (pos.z >= 45f && pos.x >= 25f) return "KHU QUÁI MẠNH / BOSS — Vòm Đá & Cao Nguyên Đông Bắc (100×100m)";
             return "ĐẠI LỤC SHADERWING (512×512m)";
         }
 
@@ -3792,11 +4353,11 @@ namespace Shaderwing
             GUI.Label(new Rect(Screen.width * 0.5f - 240f, 16f, 480f, 28f), className, _guiBoxStyle);
 
             string skillHint = susanooActive
-                ? "[SUSANOO] [Space x5] Không Bộ | [J] Trái/Phải | [Chém+K] Lửa Dài | [Giữ K] Thiên Thạch"
+                ? "[SUSANOO — 100% CHÍ MẠNG] [J x3] Trái/Phải/Hắc Hỏa | [J+K] Thập Tự Choáng | [K] Câu Ngọc | [Giữ K] Song Thiên Thạch Choáng"
                 : domainActive
                 ? "[KIẾM VỰC] [Space x5] Không Bộ | [J] Tam Liên + 2 Phi Kiếm | [Chém+K] Thứ Nguyên Trảm | [Giữ K] Vạn Kiếm"
                 : currentClass == HeroClass.TuLa
-                ? "[R] Hệ | [Space x5] Không Bộ | [J] Tam Liên Quyền | [J+K] Bộc Phá | [Giữ K] Thiên Thạch | [L] Susanoo"
+                ? "[R] Hệ | [B] Tới Boss | [Space x5] Không Bộ | [J] Tam Liên Quyền | [K] Bộc Phá | [L] Susanoo (Mở Thiên Thạch)"
                 : currentClass == HeroClass.KiemThanh
                 ? "[R] Hệ | [Space x5] Không Bộ | [J] Tam Liên Phi Kiếm | [J+K] Thứ Nguyên Trảm | [Giữ K] Vạn Kiếm | [L] Kiếm Vực"
                 : "[R] Hệ | [Space x5] Không Bộ | [J] Tam Liên Long Hỏa | [J+K] Long Tức | [K] Cưỡi Rồng | [L] 3 Rồng";

@@ -172,12 +172,7 @@ namespace Shaderwing
 
         public void DeactivateSwordDomain()
         {
-            IsDomainActive = false;
-            _domainTimer = 0f;
-            SetSilverAuraActive(false);
-
-            if (!IsEquippedVisible && _domainRoot != null)
-                _domainRoot.SetActive(false);
+            SetEquippedVisible(false);
         }
 
         private Vector3 GetTargetBackSlotLocalPos(SpiritSwordAgent sw)
@@ -854,7 +849,8 @@ namespace Shaderwing
                         if (e == null || e.IsDead || hitByLine.Contains(e)) continue;
                         Vector3 diff = e.transform.position - bezier;
                         diff.y = 0f;
-                        if (diff.sqrMagnitude <= 1.8f * 1.8f)
+                        float effR = 1.8f + (e.IsBoss ? e.HitRadius : 0f);
+                        if (diff.sqrMagnitude <= effR * effR)
                         {
                             hitByLine.Add(e);
                             e.TakeDamage(dmg);
@@ -1682,14 +1678,14 @@ namespace Shaderwing
         private static void DamageAndSwordMarkInRadius(Vector3 center, float radius, float dmg, int markStacks)
         {
             var enemies = ProceduralEnemy.ActiveEnemies;
-            float r2 = radius * radius;
             for (int i = enemies.Count - 1; i >= 0; i--)
             {
                 var e = enemies[i];
                 if (e == null || e.IsDead) continue;
                 Vector3 diff = e.transform.position - center;
                 diff.y = 0f;
-                if (diff.sqrMagnitude <= r2)
+                float effR = radius + (e.IsBoss ? e.HitRadius : 0f);
+                if (diff.sqrMagnitude <= effR * effR)
                 {
                     e.TakeDamage(dmg);
                     if (markStacks > 0 && !e.IsDead)

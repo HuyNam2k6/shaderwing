@@ -17,6 +17,7 @@ namespace Shaderwing
     public class SusanooController : MonoBehaviour
     {
         public bool IsActive { get; private set; }
+        public static bool IsAnySusanooActive { get; private set; }
 
         private GameObject _susanooRoot;
         private Transform _upperBodyPivot;
@@ -87,6 +88,7 @@ namespace Shaderwing
             _particleShader = null;
             _activeFlameWaves = 0;
             _activeSlashLights = 0;
+            IsAnySusanooActive = false;
         }
 
         public void Activate(float duration = 15f)
@@ -99,7 +101,17 @@ namespace Shaderwing
 
             _susanooRoot.SetActive(true);
             IsActive = true;
+            IsAnySusanooActive = true;
             _activeTimer = duration;
+        }
+
+        private void OnDisable()
+        {
+            if (IsActive)
+            {
+                IsActive = false;
+                IsAnySusanooActive = false;
+            }
         }
 
         private void Update()
@@ -112,6 +124,7 @@ namespace Shaderwing
                 StopArmAndBodyCoroutines();
                 ResetRigPose();
                 IsActive = false;
+                IsAnySusanooActive = false;
                 if (_susanooRoot != null) _susanooRoot.SetActive(false);
                 return;
             }
@@ -724,6 +737,11 @@ namespace Shaderwing
 
             var headOuterMr = CreateVfxMeshObj("HeadOuter", headGo.transform, new Vector3(0f, 0.25f, 0.2f), Quaternion.identity, new Vector3(2.3f, 2.4f, 3.2f), _flameBladeMesh, _sharedSlashAlphaMat);
             var headCoreMr = CreateVfxMeshObj("HeadCore", headGo.transform, new Vector3(0f, 0.30f, 0.35f), Quaternion.identity, new Vector3(1.38f, 1.55f, 2.55f), _flameBladeMesh, _sharedSlashAddMat);
+            // Lưỡi Kiếm Chữ X Khổng Lồ (Thập Tự Diệt Thế Trảm) bay xuyên 24m!
+            var crossBladeA = CreateVfxMeshObj("CrossBladeA", headGo.transform, new Vector3(0f, 2.2f, 0.45f), Quaternion.Euler(0f, 0f, 45f), new Vector3(0.65f, 7.6f, 1.35f), _unitCubeMesh, _sharedSlashAddMat);
+            var crossBladeB = CreateVfxMeshObj("CrossBladeB", headGo.transform, new Vector3(0f, 2.2f, 0.45f), Quaternion.Euler(0f, 0f, -45f), new Vector3(0.65f, 7.6f, 1.35f), _unitCubeMesh, _sharedSlashAddMat);
+            SetColorBlock(crossBladeA, new MaterialPropertyBlock(), new Color(1.0f, 0.35f, 0.12f, 0.96f));
+            SetColorBlock(crossBladeB, new MaterialPropertyBlock(), new Color(1.0f, 0.82f, 0.22f, 0.96f));
             var wingLMr = CreateVfxMeshObj("WingL", headGo.transform, new Vector3(-0.95f, 0.85f, -0.35f), Quaternion.Euler(14f, -38f, 32f), new Vector3(2.2f, 1.4f, 2.2f), _crescentSlashMesh, _sharedSlashAddMat);
             var wingRMr = CreateVfxMeshObj("WingR", headGo.transform, new Vector3(0.95f, 0.85f, -0.35f), Quaternion.Euler(14f, 38f, -32f), new Vector3(2.2f, 1.4f, 2.2f), _crescentSlashMesh, _sharedSlashAddMat);
 
@@ -819,11 +837,16 @@ namespace Shaderwing
                     {
                         var e = enemies[ei];
                         if (e == null || hitPrimary.Contains(e)) continue;
-                        if (DistanceSqPointToSegmentXZ(e.transform.position, segA, segB) <= 3.2f * 3.2f)
+                        float effR = 3.2f + (e.IsBoss ? e.HitRadius : 0f);
+                        if (DistanceSqPointToSegmentXZ(e.transform.position, segA, segB) <= effR * effR)
                         {
                             hitPrimary.Add(e);
-                            e.TakeDamage(110f);
-                            e.ApplyBurn(4.5f, 18f);
+                            e.TakeDamage(110f, false, true);
+                            if (!e.IsDead)
+                            {
+                                e.ApplyBurn(4.5f, 18f);
+                                e.ApplyStun(1.25f);
+                            }
                         }
                     }
                     onAreaDamage?.Invoke(headPos, 3.2f, 110f);
@@ -840,7 +863,8 @@ namespace Shaderwing
                     {
                         var e = enemies[ei];
                         if (e == null || hitBurn.Contains(e)) continue;
-                        if (DistanceSqPointToSegmentXZ(e.transform.position, waveStart, waveEnd) <= 2.6f * 2.6f)
+                        float effR = 2.6f + (e.IsBoss ? e.HitRadius : 0f);
+                        if (DistanceSqPointToSegmentXZ(e.transform.position, waveStart, waveEnd) <= effR * effR)
                         {
                             hitBurn.Add(e);
                             e.TakeDamage(28f);
@@ -1423,5 +1447,252 @@ namespace Shaderwing
         {
             CreateBoxWithObj(name, parent, localPos, scale, mat);
         }
+
+        #region Susanoo 2.0: Bổ Dọc Xé Đất (Hắc Hỏa) & Bát Xích Quỳnh Câu Ngọc (Yasaka Magatama)
+
+        /// <summary>
+        /// Đòn 3 của Tam Liên Chiến Thần Trảm [J]: Bổ dọc đại kiếm xé toạc mặt đất dài 18m + 5 cột Hắc Hỏa phun trào!
+        /// </summary>
+        public void PlayTectonicCleave(Vector3 aimDir, Action<float, float> onCameraShake = null, Action<float> onHitHeal = null)
+        {
+            if (!IsActive) return;
+            EnsureSharedVfxAssets();
+            Vector3 flatDir = new Vector3(aimDir.x, 0f, aimDir.z);
+            if (flatDir.sqrMagnitude < 0.001f) flatDir = new Vector3(transform.forward.x, 0f, transform.forward.z);
+            flatDir = flatDir.sqrMagnitude > 0.001f ? flatDir.normalized : Vector3.forward;
+            StartCoroutine(TectonicCleaveRoutine(flatDir, onCameraShake, onHitHeal));
+        }
+
+        private IEnumerator TectonicCleaveRoutine(Vector3 flatDir, Action<float, float> onCameraShake, Action<float> onHitHeal)
+        {
+            // Bổ cả 2 tay xuống mạnh mẽ
+            if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.Euler(-115f, 12f, 15f);
+            if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(-115f, -12f, -15f);
+            yield return new WaitForSeconds(0.11f);
+            if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.Euler(35f, -8f, -10f);
+            if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(35f, 8f, 10f);
+
+            onCameraShake?.Invoke(0.24f, 0.28f);
+
+            var root = new GameObject("__SusanooTectonicCleave");
+            _transientVfxRoots.Add(root);
+            var mpb = new MaterialPropertyBlock();
+
+            Vector3 startPos = transform.position + flatDir * 2.5f;
+            var hitSet = new HashSet<ProceduralEnemy>();
+            int pillarCount = 5;
+            float spacing = 3.2f;
+
+            for (int p = 0; p < pillarCount; p++)
+            {
+                Vector3 pos = startPos + flatDir * (p * spacing);
+                if (Physics.Raycast(pos + Vector3.up * 8f, Vector3.down, out RaycastHit h, 24f))
+                    pos.y = h.point.y;
+
+                // Vết nứt nham thạch + Cột Hắc Hỏa phun trào
+                var crackMr = CreateVfxMeshObj($"Crack_{p}", root.transform, pos + Vector3.up * 0.12f,
+                    Quaternion.LookRotation(flatDir), new Vector3(2.1f, 0.15f, spacing * 1.15f), _unitCubeMesh, _sharedSlashAddMat);
+                SetColorBlock(crackMr, mpb, new Color(1.0f, 0.24f, 0.06f, 0.92f));
+
+                var outerMr = CreateVfxMeshObj($"DarkFlameOuter_{p}", root.transform, pos,
+                    Quaternion.Euler(0f, p * 42f, 0f), new Vector3(2.4f, 6.2f + p * 0.45f, 2.4f), _flamePillarMesh, _sharedSlashAlphaMat);
+                SetColorBlock(outerMr, mpb, new Color(0.26f, 0.04f, 0.34f, 0.92f));
+
+                var coreMr = CreateVfxMeshObj($"DarkFlameCore_{p}", root.transform, pos + Vector3.up * 0.1f,
+                    Quaternion.Euler(0f, -p * 36f, 0f), new Vector3(1.35f, 5.4f + p * 0.40f, 1.35f), _flamePillarMesh, _sharedSlashAddMat);
+                SetColorBlock(coreMr, mpb, new Color(1.0f, 0.38f, 0.10f, 0.96f));
+
+                // Gây sát thương chí mạng dọc vết nứt
+                var enemies = ProceduralEnemy.ActiveEnemies;
+                for (int ei = enemies.Count - 1; ei >= 0; ei--)
+                {
+                    var e = enemies[ei];
+                    if (e == null || e.IsDead || hitSet.Contains(e)) continue;
+                    Vector3 d = e.transform.position - pos;
+                    d.y = 0f;
+                    float effR = 3.6f + (e.IsBoss ? e.HitRadius : 0f);
+                    if (d.sqrMagnitude <= effR * effR)
+                    {
+                        hitSet.Add(e);
+                        e.TakeDamage(62f, false, true);
+                        if (!e.IsDead) e.ApplyBurn(4.0f, 16f);
+                        onHitHeal?.Invoke(4f);
+                    }
+                }
+
+                yield return new WaitForSeconds(0.055f);
+            }
+
+            yield return new WaitForSeconds(0.55f);
+            _transientVfxRoots.Remove(root);
+            if (root != null) Destroy(root);
+        }
+
+        /// <summary>
+        /// Chiêu [K] nhấn nhanh trong trạng thái Susanoo: Bát Xích Quỳnh Câu Ngọc (Yasaka Magatama) —
+        /// triệu hồi vòng 3 viên Câu Ngọc lửa xoay trước ngực rồi phóng liên hoàn bám mục tiêu nổ diện rộng!
+        /// </summary>
+        public void PlayYasakaMagatama(Vector3 aimDir, Action<float, float> onCameraShake = null, Action<float> onHitHeal = null)
+        {
+            if (!IsActive) return;
+            EnsureSharedVfxAssets();
+            Vector3 flatDir = new Vector3(aimDir.x, 0f, aimDir.z);
+            if (flatDir.sqrMagnitude < 0.001f) flatDir = new Vector3(transform.forward.x, 0f, transform.forward.z);
+            flatDir = flatDir.sqrMagnitude > 0.001f ? flatDir.normalized : Vector3.forward;
+            StartCoroutine(YasakaMagatamaRoutine(flatDir, onCameraShake, onHitHeal));
+        }
+
+        private IEnumerator YasakaMagatamaRoutine(Vector3 flatDir, Action<float, float> onCameraShake, Action<float> onHitHeal)
+        {
+            // Hiện vòng 3 viên Câu Ngọc xoay rực rỡ trước ngực Susanoo
+            var ringRoot = new GameObject("__SusanooMagatamaRing");
+            _transientVfxRoots.Add(ringRoot);
+            var mpb = new MaterialPropertyBlock();
+
+            Transform[] beads = new Transform[3];
+            for (int i = 0; i < 3; i++)
+            {
+                float ang = i * 120f * Mathf.Deg2Rad;
+                var b = new GameObject($"Magatama_{i}");
+                b.transform.SetParent(ringRoot.transform, false);
+                b.transform.localPosition = new Vector3(Mathf.Cos(ang) * 1.45f, Mathf.Sin(ang) * 1.45f, 0f);
+
+                var outer = CreateVfxMeshObj("BeadOuter", b.transform, Vector3.zero, Quaternion.Euler(45f, 45f, 0f), new Vector3(0.95f, 0.95f, 0.95f), _unitCubeMesh, _sharedSlashAlphaMat);
+                SetColorBlock(outer, mpb, new Color(1.0f, 0.24f, 0.08f, 0.95f));
+                var core = CreateVfxMeshObj("BeadCore", b.transform, Vector3.zero, Quaternion.identity, new Vector3(0.58f, 0.58f, 0.58f), _unitCubeMesh, _sharedSlashAddMat);
+                SetColorBlock(core, mpb, new Color(1.0f, 0.92f, 0.30f, 1.0f));
+                beads[i] = b.transform;
+            }
+
+            float chargeT = 0f;
+            while (chargeT < 0.22f && ringRoot != null)
+            {
+                chargeT += Time.deltaTime;
+                ringRoot.transform.position = transform.position + flatDir * 2.2f + Vector3.up * 3.6f;
+                ringRoot.transform.rotation = Quaternion.LookRotation(flatDir);
+                ringRoot.transform.Rotate(0f, 0f, chargeT * 780f, Space.Self);
+                yield return null;
+            }
+
+            // Phóng lần lượt 3 viên Câu Ngọc lao tới mục tiêu gần nhất theo hướng ngắm
+            for (int i = 0; i < 3; i++)
+            {
+                Vector3 spawnPos = (beads[i] != null) ? beads[i].position : (transform.position + flatDir * 2.2f + Vector3.up * 3.4f);
+                if (beads[i] != null) beads[i].gameObject.SetActive(false);
+
+                Vector3 shotDir = Quaternion.Euler(0f, (i - 1) * 7f, 0f) * flatDir;
+                StartCoroutine(MagatamaProjectileRoutine(spawnPos, shotDir, onCameraShake, onHitHeal));
+                onCameraShake?.Invoke(0.08f, 0.10f);
+                yield return new WaitForSeconds(0.09f);
+            }
+
+            _transientVfxRoots.Remove(ringRoot);
+            if (ringRoot != null) Destroy(ringRoot);
+        }
+
+        private IEnumerator MagatamaProjectileRoutine(Vector3 startPos, Vector3 initialDir, Action<float, float> onCameraShake, Action<float> onHitHeal)
+        {
+            var projRoot = new GameObject("__MagatamaProjectile");
+            _transientVfxRoots.Add(projRoot);
+            projRoot.transform.position = startPos;
+            var mpb = new MaterialPropertyBlock();
+
+            var outer = CreateVfxMeshObj("Outer", projRoot.transform, Vector3.zero, Quaternion.Euler(45f, 45f, 0f), new Vector3(1.15f, 1.15f, 1.45f), _unitCubeMesh, _sharedSlashAlphaMat);
+            SetColorBlock(outer, mpb, new Color(1.0f, 0.22f, 0.06f, 0.96f));
+            var core = CreateVfxMeshObj("Core", projRoot.transform, Vector3.zero, Quaternion.identity, new Vector3(0.68f, 0.68f, 1.15f), _unitCubeMesh, _sharedSlashAddMat);
+            SetColorBlock(core, mpb, new Color(1.0f, 0.92f, 0.34f, 1.0f));
+
+            // Tự khóa mục tiêu Boss/quái gần nhất trong hướng bắn
+            ProceduralEnemy target = null;
+            float bestDist = 28f;
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                var e = enemies[i];
+                if (e == null || e.IsDead) continue;
+                Vector3 toE = e.transform.position - startPos;
+                float d = toE.magnitude;
+                if (d < bestDist && Vector3.Dot(initialDir, new Vector3(toE.x, 0f, toE.z).normalized) > 0.35f)
+                {
+                    bestDist = d;
+                    target = e;
+                }
+            }
+
+            Vector3 dir = initialDir;
+            float elapsed = 0f;
+            Vector3 explodePos = startPos;
+            while (elapsed < 0.85f && projRoot != null)
+            {
+                float dt = Time.deltaTime;
+                elapsed += dt;
+                if (target != null && !target.IsDead)
+                {
+                    Vector3 aimPt = target.transform.position + Vector3.up * (target.IsBoss ? 2.6f : 1.2f);
+                    Vector3 desired = (aimPt - projRoot.transform.position).normalized;
+                    dir = Vector3.Slerp(dir, desired, 9f * dt).normalized;
+                }
+
+                projRoot.transform.position += dir * 32f * dt;
+                projRoot.transform.Rotate(0f, 0f, 520f * dt, Space.Self);
+                explodePos = projRoot.transform.position;
+
+                // Kiểm tra chạm mục tiêu hoặc mặt đất
+                bool hitNow = false;
+                for (int i = enemies.Count - 1; i >= 0; i--)
+                {
+                    var e = enemies[i];
+                    if (e == null || e.IsDead) continue;
+                    Vector3 c = e.transform.position + Vector3.up * (e.IsBoss ? 2.4f : 1.1f);
+                    float r = 1.6f + (e.IsBoss ? e.HitRadius : 0f);
+                    if ((c - explodePos).sqrMagnitude <= r * r)
+                    {
+                        hitNow = true;
+                        break;
+                    }
+                }
+                if (hitNow || Physics.Raycast(explodePos, dir, 1.2f))
+                    break;
+
+                yield return null;
+            }
+
+            // Nổ bùng sóng lửa diện rộng (100% Chí Mạng)
+            onCameraShake?.Invoke(0.14f, 0.16f);
+            for (int i = enemies.Count - 1; i >= 0; i--)
+            {
+                var e = enemies[i];
+                if (e == null || e.IsDead) continue;
+                Vector3 d = e.transform.position - explodePos;
+                d.y = 0f;
+                float effR = 4.5f + (e.IsBoss ? e.HitRadius : 0f);
+                if (d.sqrMagnitude <= effR * effR)
+                {
+                    e.TakeDamage(52f, false, true);
+                    if (!e.IsDead) e.ApplyBurn(3.5f, 14f);
+                    onHitHeal?.Invoke(2f);
+                }
+            }
+
+            var burst = CreateVfxMeshObj("MagatamaBurst", projRoot.transform, Vector3.zero, Quaternion.identity, Vector3.one * 2.2f, _unitCubeMesh, _sharedSlashAddMat);
+            SetColorBlock(burst, mpb, new Color(1.0f, 0.42f, 0.10f, 0.92f));
+            outer.gameObject.SetActive(false);
+            core.gameObject.SetActive(false);
+
+            float bt = 0f;
+            while (bt < 0.22f && burst != null)
+            {
+                bt += Time.deltaTime;
+                float br = bt / 0.22f;
+                burst.transform.localScale = Vector3.one * Mathf.Lerp(2.2f, 7.2f, br);
+                SetColorBlock(burst, mpb, new Color(1.0f, 0.36f, 0.08f, 0.90f * (1f - br)));
+                yield return null;
+            }
+
+            _transientVfxRoots.Remove(projRoot);
+            if (projRoot != null) Destroy(projRoot);
+        }
+
+        #endregion
     }
 }

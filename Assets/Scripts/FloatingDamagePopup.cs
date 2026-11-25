@@ -1,67 +1,61 @@
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace Shaderwing
 {
     /// <summary>
-    /// Hiển thị số sát thương nổi 3D (Billboard) kích thước lớn sắc nét bằng Object Pool (tối đa 40 popup):
-    /// - Sát thương thường / Đốt: màu Vàng rực + viền đen 4 hướng.
-    /// - Chí Mạng (Bạo kích kiểu Liên Quân): số Đỏ rực + biểu tượng ngôi sao nổ 8 cánh đỏ-cam & tia sét vàng sát bên trái + chớp nổ tia sáng.
+    /// Hiển thị số sát thương nổi SIÊU TO, SẮC NÉT trên màn hình (Screen-Space Projected Overlay)
+    /// chiếu thẳng lên trên đầu quái vật / Boss (luôn nổi trên mọi VFX, không bao giờ bị thân Boss che khuất):
+    /// - Sát thương thường / Đốt: màu Vàng rực + viền đen đậm 8 hướng.
+    /// - Chí Mạng (Bạo kích kiểu Liên Quân Mobile): số Đỏ rực siêu lớn + biểu tượng ngôi sao nổ 8 cánh đỏ-cam viền đen & tia sét vàng bên trong ngay sát trái.
+    /// - Kèm bộ đếm Combo & Tổng sát thương (Combo Counter) giúp test combo cực đã mắt.
     /// </summary>
     public class FloatingDamagePopup : MonoBehaviour
     {
-        private const int MaxActivePopups = 40;
-        private const float NormalCharSize = 0.115f;
-        private const float CritCharSize = 0.145f;
+        private const int MaxActivePopups = 48;
+        private const float ComboResetTimeout = 4.5f;
 
         private static FloatingDamagePopup _instance;
-        private static Font _sharedFont;
-        private static Mesh _critBurstMesh;
-        private static Mesh _critBoltMesh;
-        private static Material _sharedAlphaMat;
-        private static Material _sharedAddMat;
-
-        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
-        private static readonly int ColorId = Shader.PropertyToID("_Color");
+        private static Texture2D _critIconTex;
+        private static Texture2D _critFlashTex;
+        private static Texture2D _whiteTex;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticPopupManager()
         {
             _instance = null;
-            _sharedFont = null;
-            _critBurstMesh = null;
-            _critBoltMesh = null;
-            _sharedAlphaMat = null;
-            _sharedAddMat = null;
+            _critIconTex = null;
+            _critFlashTex = null;
+            _whiteTex = null;
         }
 
         private class PopupEntry
         {
-            public GameObject Root;
-            public TextMesh MainText;
-            public TextMesh[] OutlineTexts;
-            public GameObject CritIconRoot;
-            public MeshRenderer CritIconOutlineMr;
-            public MeshRenderer CritIconOuterMr;
-            public MeshRenderer CritIconBoltMr;
-            public Transform CritFlashTr;
-            public MeshRenderer CritFlashMr;
-            public Vector3 BasePos;
-            public Vector3 Velocity;
+            public Vector3 WorldPos;
+            public Vector2 ScreenOffset;
+            public Vector2 ScreenVelocity;
+            public string Text;
             public float Elapsed;
             public float Duration;
-            public float BaseScale;
             public bool IsCrit;
             public bool IsDotTick;
             public Color MainColor;
-            public Color ShadowColor;
+            public Color OutlineColor;
         }
 
         private readonly List<PopupEntry> _active = new List<PopupEntry>(MaxActivePopups);
         private readonly Stack<PopupEntry> _pool = new Stack<PopupEntry>(MaxActivePopups);
+
         private Camera _cachedCam;
-        private MaterialPropertyBlock _mpb;
+        private GUIStyle _dmgStyle;
+        private GUIStyle _comboCountStyle;
+        private GUIStyle _comboSubStyle;
+
+        // Bộ đếm Combo & Tổng sát thương để test combo
+        private int _comboHits;
+        private float _comboTotalDamage;
+        private float _comboLastHitTime = -10f;
+        private float _comboPopTimer;
 
         public static void Show(Vector3 worldPos, float damage, bool isCrit, bool isDotTick = false)
         {
@@ -78,36 +72,30 @@ namespace Shaderwing
 
         private void OnDestroy()
         {
-            for (int i = 0; i < _active.Count; i++)
-            {
-                if (_active[i] != null && _active[i].Root != null)
-                    Destroy(_active[i].Root);
-            }
             _active.Clear();
-
-            while (_pool.Count > 0)
-            {
-                var entry = _pool.Pop();
-                if (entry != null && entry.Root != null)
-                    Destroy(entry.Root);
-            }
-
+            _pool.Clear();
             if (_instance == this)
                 _instance = null;
         }
 
         private void SpawnPopupInternal(Vector3 worldPos, float damage, bool isCrit, bool isDotTick)
         {
-            EnsureSharedPopupAssets();
-            if (_cachedCam == null)
-                _cachedCam = Camera.main;
-            if (_mpb == null)
-                _mpb = new MaterialPropertyBlock();
+            EnsureSharedTextures();
+
+            // Cập nhật bộ đếm Combo
+            if (Time.time - _comboLastHitTime > ComboResetTimeout)
+            {
+                _comboHits = 0;
+                _comboTotalDamage = 0f;
+            }
+            _comboHits++;
+            _comboTotalDamage += damage;
+            _comboLastHitTime = Time.time;
+            _comboPopTimer = 0.16f;
 
             PopupEntry entry;
             if (_active.Count >= MaxActivePopups)
             {
-                // Thu hồi popup cũ nhất đang hoạt động để tái sử dụng ngay (giữ ngân sách cố định <= 40)
                 entry = _active[0];
                 _active.RemoveAt(0);
             }
@@ -117,439 +105,404 @@ namespace Shaderwing
             }
             else
             {
-                entry = CreatePopupEntry();
+                entry = new PopupEntry();
             }
-
-            if (entry == null || entry.Root == null) return;
-
-            Vector3 camRight = _cachedCam != null ? _cachedCam.transform.right : Vector3.right;
-            Vector3 camFwd = _cachedCam != null ? _cachedCam.transform.forward : Vector3.forward;
-
-            Vector3 spawnPos = worldPos
-                + camRight * Random.Range(-1.15f, 1.15f)
-                + Vector3.up * (0.55f + Random.Range(-0.10f, 0.35f))
-                - camFwd * 0.95f;
 
             int dmgInt = Mathf.Max(1, Mathf.RoundToInt(damage));
-            string numStr = dmgInt.ToString();
-
-            float charSize = isCrit ? CritCharSize : NormalCharSize;
-            entry.MainText.characterSize = charSize;
-            entry.MainText.text = numStr;
-            if (entry.OutlineTexts != null)
-            {
-                for (int i = 0; i < entry.OutlineTexts.Length; i++)
-                {
-                    if (entry.OutlineTexts[i] == null) continue;
-                    entry.OutlineTexts[i].characterSize = charSize;
-                    entry.OutlineTexts[i].text = numStr;
-                }
-            }
-
+            entry.WorldPos = worldPos;
+            entry.Text = dmgInt.ToString();
+            entry.Elapsed = 0f;
             entry.IsCrit = isCrit;
             entry.IsDotTick = isDotTick;
-            entry.Elapsed = 0f;
-            entry.BasePos = spawnPos;
+
+            // Tản nhẹ ngang/dọc theo pixel để các số combo liên thanh không đè lên nhau
+            float spreadX = isCrit ? Random.Range(-72f, 72f) : Random.Range(-56f, 56f);
+            float spreadY = isCrit ? Random.Range(-38f, 12f) : Random.Range(-22f, 22f);
+            entry.ScreenOffset = new Vector2(spreadX, spreadY);
 
             if (isCrit)
             {
-                entry.MainColor = new Color(1.0f, 0.16f, 0.12f, 1.0f);
-                entry.ShadowColor = new Color(0.18f, 0.01f, 0.01f, 0.98f);
-                entry.Duration = 1.15f;
-                entry.BaseScale = 1.35f;
-                entry.Velocity = new Vector3(Random.Range(-0.55f, 0.55f), 3.8f, 0f);
-
-                if (entry.CritIconRoot != null)
-                {
-                    entry.CritIconRoot.SetActive(true);
-                    entry.CritIconRoot.transform.localPosition = new Vector3(-(numStr.Length * 0.28f + 0.44f), 0.02f, -0.01f);
-                    entry.CritIconRoot.transform.localScale = Vector3.one;
-                    entry.CritIconRoot.transform.localRotation = Quaternion.identity;
-                    SetColorBlock(entry.CritIconOutlineMr, _mpb, new Color(0.12f, 0.01f, 0.01f, 0.98f));
-                    SetColorBlock(entry.CritIconOuterMr, _mpb, new Color(1.0f, 0.22f, 0.06f, 0.98f));
-                    SetColorBlock(entry.CritIconBoltMr, _mpb, new Color(1.0f, 0.96f, 0.38f, 1.0f));
-                }
-
-                if (entry.CritFlashTr != null)
-                {
-                    entry.CritFlashTr.gameObject.SetActive(true);
-                    entry.CritFlashTr.localScale = Vector3.one * 0.60f;
-                    SetColorBlock(entry.CritFlashMr, _mpb, new Color(1.0f, 0.46f, 0.12f, 0.90f));
-                }
+                entry.MainColor = new Color(1.0f, 0.16f, 0.10f, 1.0f);
+                entry.OutlineColor = new Color(0.14f, 0.01f, 0.01f, 0.98f);
+                entry.Duration = 1.25f;
+                entry.ScreenVelocity = new Vector2(Random.Range(-38f, 38f), -135f);
             }
             else
             {
                 entry.MainColor = isDotTick
-                    ? new Color(1.0f, 0.78f, 0.22f, 1.0f)
-                    : new Color(1.0f, 0.92f, 0.14f, 1.0f);
-                entry.ShadowColor = new Color(0.05f, 0.03f, 0.01f, 0.96f);
-                entry.Duration = isDotTick ? 0.72f : 0.95f;
-                entry.BaseScale = isDotTick ? 0.82f : 1.00f;
-                entry.Velocity = new Vector3(Random.Range(-0.45f, 0.45f), isDotTick ? 2.3f : 3.0f, 0f);
-
-                if (entry.CritIconRoot != null)
-                    entry.CritIconRoot.SetActive(false);
-                if (entry.CritFlashTr != null)
-                    entry.CritFlashTr.gameObject.SetActive(false);
+                    ? new Color(1.0f, 0.78f, 0.20f, 1.0f)
+                    : new Color(1.0f, 0.93f, 0.12f, 1.0f);
+                entry.OutlineColor = new Color(0.06f, 0.03f, 0.01f, 0.96f);
+                entry.Duration = isDotTick ? 0.80f : 1.05f;
+                entry.ScreenVelocity = new Vector2(Random.Range(-28f, 28f), isDotTick ? -78f : -105f);
             }
 
-            entry.MainText.color = entry.MainColor;
-            if (entry.OutlineTexts != null)
-            {
-                for (int i = 0; i < entry.OutlineTexts.Length; i++)
-                {
-                    if (entry.OutlineTexts[i] != null)
-                        entry.OutlineTexts[i].color = entry.ShadowColor;
-                }
-            }
-
-            float distScale = _cachedCam != null
-                ? Mathf.Clamp(Vector3.Distance(_cachedCam.transform.position, spawnPos) / 13.5f, 0.92f, 1.85f)
-                : 1.0f;
-            entry.Root.transform.position = spawnPos;
-            entry.Root.transform.localScale = Vector3.one * (entry.BaseScale * (isCrit ? 0.50f : 0.60f) * distScale);
-            if (_cachedCam != null)
-                entry.Root.transform.rotation = _cachedCam.transform.rotation;
-
-            entry.Root.SetActive(true);
             _active.Add(entry);
         }
 
-        private void LateUpdate()
+        private void Update()
         {
+            if (_comboPopTimer > 0f)
+                _comboPopTimer = Mathf.Max(0f, _comboPopTimer - Time.deltaTime);
+
             if (_active.Count == 0) return;
+
+            float dt = Time.deltaTime;
+            for (int i = _active.Count - 1; i >= 0; i--)
+            {
+                var e = _active[i];
+                e.Elapsed += dt;
+                if (e.Elapsed >= e.Duration)
+                {
+                    _active.RemoveAt(i);
+                    _pool.Push(e);
+                    continue;
+                }
+
+                // Bay vút lên rồi chậm dần nhẹ nhàng
+                e.ScreenVelocity.y += (e.IsCrit ? 175f : 145f) * dt;
+                e.ScreenOffset += e.ScreenVelocity * dt;
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (!Application.isPlaying) return;
+            EnsureGuiStyles();
+            EnsureSharedTextures();
 
             if (_cachedCam == null)
                 _cachedCam = Camera.main;
-            if (_mpb == null)
-                _mpb = new MaterialPropertyBlock();
 
-            float dt = Time.deltaTime;
-            Quaternion camRot = _cachedCam != null ? _cachedCam.transform.rotation : Quaternion.identity;
-            Vector3 camPos = _cachedCam != null ? _cachedCam.transform.position : Vector3.zero;
-            bool hasCam = _cachedCam != null;
+            float uiScale = Mathf.Clamp(Screen.height / 720f, 0.82f, 1.55f);
 
-            for (int i = _active.Count - 1; i >= 0; i--)
+            // 1. Vẽ toàn bộ số sát thương nổi ngay trên đầu quái vật (và kẹp nhẹ vào vùng nhìn thấy giữa màn hình)
+            if (_active.Count > 0 && _cachedCam != null)
             {
-                var entry = _active[i];
-                if (entry == null || entry.Root == null)
+                float minX = Screen.width * 0.12f;
+                float maxX = Screen.width * 0.88f;
+                float minY = Screen.height * 0.16f;
+                float maxY = Screen.height * 0.72f;
+
+                for (int i = 0; i < _active.Count; i++)
                 {
-                    _active.RemoveAt(i);
-                    continue;
-                }
+                    var e = _active[i];
+                    Vector3 vp = _cachedCam.WorldToScreenPoint(e.WorldPos);
 
-                entry.Elapsed += dt;
-                if (entry.Elapsed >= entry.Duration)
-                {
-                    entry.Root.SetActive(false);
-                    _active.RemoveAt(i);
-                    _pool.Push(entry);
-                    continue;
-                }
-
-                float gravity = entry.IsCrit ? -2.4f : -2.2f;
-                entry.Velocity.y += gravity * dt;
-                entry.BasePos += entry.Velocity * dt;
-
-                Vector3 displayPos = entry.BasePos;
-                if (entry.IsCrit && entry.Elapsed < 0.10f)
-                {
-                    float shakeAmt = 0.06f * (1f - entry.Elapsed / 0.10f);
-                    displayPos += new Vector3(
-                        Random.Range(-shakeAmt, shakeAmt),
-                        Random.Range(-shakeAmt, shakeAmt),
-                        0f);
-                }
-
-                entry.Root.transform.position = displayPos;
-                if (hasCam)
-                    entry.Root.transform.rotation = camRot;
-
-                float scale;
-                if (entry.IsCrit)
-                {
-                    if (entry.Elapsed < 0.075f)
-                        scale = Mathf.Lerp(0.50f, 1.85f, entry.Elapsed / 0.075f);
-                    else if (entry.Elapsed < 0.15f)
-                        scale = Mathf.Lerp(1.85f, 1.35f, (entry.Elapsed - 0.075f) / 0.075f);
-                    else
-                        scale = entry.BaseScale;
-                }
-                else
-                {
-                    if (entry.Elapsed < 0.065f)
-                        scale = entry.BaseScale * Mathf.Lerp(0.60f, 1.24f, entry.Elapsed / 0.065f);
-                    else if (entry.Elapsed < 0.13f)
-                        scale = entry.BaseScale * Mathf.Lerp(1.24f, 1.00f, (entry.Elapsed - 0.065f) / 0.065f);
-                    else
-                        scale = entry.BaseScale;
-                }
-
-                float distScale = hasCam
-                    ? Mathf.Clamp(Vector3.Distance(camPos, displayPos) / 13.5f, 0.92f, 1.85f)
-                    : 1.0f;
-                entry.Root.transform.localScale = Vector3.one * (scale * distScale);
-
-                float fadeStart = entry.IsCrit ? 0.68f : 0.65f;
-                float r = entry.Elapsed / entry.Duration;
-                float alpha = r < fadeStart ? 1f : Mathf.Clamp01(1f - (r - fadeStart) / (1f - fadeStart));
-
-                Color mc = entry.MainColor;
-                mc.a *= alpha;
-                entry.MainText.color = mc;
-
-                Color sc = entry.ShadowColor;
-                sc.a *= alpha;
-                if (entry.OutlineTexts != null)
-                {
-                    for (int o = 0; o < entry.OutlineTexts.Length; o++)
+                    Vector2 baseScreen;
+                    if (vp.z > 0.1f)
                     {
-                        if (entry.OutlineTexts[o] != null)
-                            entry.OutlineTexts[o].color = sc;
+                        baseScreen = new Vector2(vp.x, Screen.height - vp.y);
+                        // Nếu quái/Boss quá to hoặc sát camera khiến đỉnh đầu vượt khung, kẹp gọn vào vùng giữa-trên màn hình để luôn nhìn rõ!
+                        baseScreen.x = Mathf.Clamp(baseScreen.x, minX, maxX);
+                        baseScreen.y = Mathf.Clamp(baseScreen.y, minY, maxY);
                     }
-                }
-
-                if (entry.IsCrit)
-                {
-                    if (entry.CritIconRoot != null)
+                    else
                     {
-                        float iconPulse = entry.Elapsed < 0.14f
-                            ? (1.0f + 0.22f * Mathf.Sin((entry.Elapsed / 0.14f) * Mathf.PI))
-                            : 1.0f;
-                        entry.CritIconRoot.transform.localScale = Vector3.one * iconPulse;
-                        entry.CritIconRoot.transform.localRotation = entry.Elapsed < 0.14f
-                            ? Quaternion.Euler(0f, 0f, Mathf.Sin(entry.Elapsed * 90f) * 8f)
-                            : Quaternion.identity;
-
-                        SetColorBlock(entry.CritIconOutlineMr, _mpb, new Color(0.12f, 0.01f, 0.01f, 0.98f * alpha));
-                        SetColorBlock(entry.CritIconOuterMr, _mpb, new Color(1.0f, 0.22f, 0.06f, 0.98f * alpha));
-                        SetColorBlock(entry.CritIconBoltMr, _mpb, new Color(1.0f, 0.96f, 0.38f, alpha));
+                        // Quái ở ngay sát sau camera (khi đang lướt xuyên Boss) -> hiện nổi ngay giữa màn hình
+                        baseScreen = new Vector2(Screen.width * 0.5f, Screen.height * 0.36f);
                     }
 
-                    if (entry.CritFlashTr != null && entry.CritFlashTr.gameObject.activeSelf)
+                    Vector2 pos = baseScreen + e.ScreenOffset * uiScale;
+
+                    // Rung mạnh lúc mới nổ Chí Mạng
+                    if (e.IsCrit && e.Elapsed < 0.11f)
                     {
-                        if (entry.Elapsed <= 0.18f)
+                        float shake = 5.5f * uiScale * (1f - e.Elapsed / 0.11f);
+                        pos.x += Random.Range(-shake, shake);
+                        pos.y += Random.Range(-shake, shake);
+                    }
+
+                    // Hiệu ứng nảy Pop-in cực đã tay
+                    float popScale;
+                    if (e.IsCrit)
+                    {
+                        if (e.Elapsed < 0.075f)
+                            popScale = Mathf.Lerp(0.55f, 1.48f, e.Elapsed / 0.075f);
+                        else if (e.Elapsed < 0.16f)
+                            popScale = Mathf.Lerp(1.48f, 1.08f, (e.Elapsed - 0.075f) / 0.085f);
+                        else
+                            popScale = 1.08f;
+                    }
+                    else
+                    {
+                        float targetScale = e.IsDotTick ? 0.82f : 1.0f;
+                        if (e.Elapsed < 0.065f)
+                            popScale = targetScale * Mathf.Lerp(0.65f, 1.22f, e.Elapsed / 0.065f);
+                        else if (e.Elapsed < 0.14f)
+                            popScale = targetScale * Mathf.Lerp(1.22f, 1.0f, (e.Elapsed - 0.065f) / 0.075f);
+                        else
+                            popScale = targetScale;
+                    }
+
+                    float fadeStart = e.IsCrit ? 0.68f : 0.65f;
+                    float ratio = e.Elapsed / e.Duration;
+                    float alpha = ratio < fadeStart ? 1f : Mathf.Clamp01(1f - (ratio - fadeStart) / (1f - fadeStart));
+
+                    float baseFontPx = e.IsCrit ? 56f : (e.IsDotTick ? 36f : 44f);
+                    int fontSize = Mathf.Clamp(Mathf.RoundToInt(baseFontPx * uiScale * popScale), 20, 120);
+                    _dmgStyle.fontSize = fontSize;
+
+                    float textWidth = Mathf.Max(fontSize * 0.68f * e.Text.Length, fontSize * 1.4f);
+                    float boxW = textWidth + fontSize * 1.4f;
+                    float boxH = fontSize * 1.45f;
+                    Rect textRect = new Rect(pos.x - boxW * 0.5f, pos.y - boxH * 0.5f, boxW, boxH);
+
+                    // Chớp nổ phía sau khi vừa bạo kích
+                    if (e.IsCrit && e.Elapsed < 0.18f && _critFlashTex != null)
+                    {
+                        float fr = e.Elapsed / 0.18f;
+                        float flashSize = fontSize * Mathf.Lerp(1.3f, 3.1f, 1f - (1f - fr) * (1f - fr));
+                        GUI.color = new Color(1.0f, 0.52f, 0.14f, 0.82f * (1f - fr * fr));
+                        GUI.DrawTexture(new Rect(pos.x - flashSize * 0.5f, pos.y - flashSize * 0.5f, flashSize, flashSize), _critFlashTex);
+                    }
+
+                    // Biểu tượng Ngôi Sao Bạo Kích + Tia Sét kiểu Liên Quân Mobile ngay sát bên trái số
+                    if (e.IsCrit && _critIconTex != null)
+                    {
+                        float iconSize = fontSize * 1.08f;
+                        float iconX = pos.x - textWidth * 0.5f - iconSize * 0.82f;
+                        float iconY = pos.y - iconSize * 0.52f;
+                        GUI.color = new Color(1f, 1f, 1f, alpha);
+                        GUI.DrawTexture(new Rect(iconX, iconY, iconSize, iconSize), _critIconTex);
+                    }
+
+                    // Viền đen đậm 8 hướng cho con số nổi bật tuyệt đối
+                    float o = Mathf.Max(2.2f, fontSize * 0.068f);
+                    Color oc = e.OutlineColor;
+                    oc.a *= alpha;
+                    GUI.color = oc;
+                    GUI.Label(new Rect(textRect.x - o, textRect.y - o, textRect.width, textRect.height), e.Text, _dmgStyle);
+                    GUI.Label(new Rect(textRect.x + o, textRect.y - o, textRect.width, textRect.height), e.Text, _dmgStyle);
+                    GUI.Label(new Rect(textRect.x - o, textRect.y + o, textRect.width, textRect.height), e.Text, _dmgStyle);
+                    GUI.Label(new Rect(textRect.x + o, textRect.y + o, textRect.width, textRect.height), e.Text, _dmgStyle);
+                    GUI.Label(new Rect(textRect.x - o, textRect.y, textRect.width, textRect.height), e.Text, _dmgStyle);
+                    GUI.Label(new Rect(textRect.x + o, textRect.y, textRect.width, textRect.height), e.Text, _dmgStyle);
+                    GUI.Label(new Rect(textRect.x, textRect.y - o, textRect.width, textRect.height), e.Text, _dmgStyle);
+                    GUI.Label(new Rect(textRect.x, textRect.y + o, textRect.width, textRect.height), e.Text, _dmgStyle);
+
+                    // Chữ chính
+                    Color mc = e.MainColor;
+                    mc.a *= alpha;
+                    GUI.color = mc;
+                    GUI.Label(textRect, e.Text, _dmgStyle);
+                }
+                GUI.color = Color.white;
+            }
+
+            // 2. Bảng Đếm Combo & Tổng Sát Thương (bên phải phía trên cụm nút, cực tiện test combo)
+            float sinceLast = Time.time - _comboLastHitTime;
+            if (_comboHits >= 2 && sinceLast <= ComboResetTimeout)
+            {
+                float cAlpha = sinceLast > ComboResetTimeout - 0.8f
+                    ? Mathf.Clamp01((ComboResetTimeout - sinceLast) / 0.8f)
+                    : 1f;
+                float pulse = _comboPopTimer > 0f ? (1f + 0.16f * (_comboPopTimer / 0.16f)) : 1f;
+
+                float panelW = 220f * uiScale;
+                float panelH = 74f * uiScale;
+                float panelX = Screen.width - panelW - 18f * uiScale;
+                float panelY = Screen.height * 0.25f;
+
+                GUI.color = new Color(0.06f, 0.04f, 0.08f, 0.62f * cAlpha);
+                if (_whiteTex != null)
+                    GUI.DrawTexture(new Rect(panelX, panelY, panelW, panelH), _whiteTex);
+
+                // Viền sáng vàng-cam bên trái
+                GUI.color = new Color(1.0f, 0.62f, 0.12f, 0.95f * cAlpha);
+                if (_whiteTex != null)
+                    GUI.DrawTexture(new Rect(panelX, panelY, 5f * uiScale, panelH), _whiteTex);
+
+                _comboCountStyle.fontSize = Mathf.RoundToInt(28f * uiScale * pulse);
+                _comboSubStyle.fontSize = Mathf.RoundToInt(16f * uiScale);
+
+                string comboStr = $"{_comboHits} HIT COMBO!";
+                string totalStr = $"TỔNG DAME: {Mathf.RoundToInt(_comboTotalDamage):N0}";
+
+                Rect rTop = new Rect(panelX + 12f * uiScale, panelY + 4f * uiScale, panelW - 18f * uiScale, 38f * uiScale);
+                Rect rBot = new Rect(panelX + 12f * uiScale, panelY + 40f * uiScale, panelW - 18f * uiScale, 28f * uiScale);
+
+                // Bóng đen
+                GUI.color = new Color(0f, 0f, 0f, 0.92f * cAlpha);
+                GUI.Label(new Rect(rTop.x + 2f, rTop.y + 2f, rTop.width, rTop.height), comboStr, _comboCountStyle);
+                GUI.Label(new Rect(rBot.x + 1.5f, rBot.y + 1.5f, rBot.width, rBot.height), totalStr, _comboSubStyle);
+
+                // Chữ sáng
+                GUI.color = _comboHits >= 15
+                    ? new Color(1.0f, 0.28f, 0.16f, cAlpha)
+                    : new Color(1.0f, 0.88f, 0.22f, cAlpha);
+                GUI.Label(rTop, comboStr, _comboCountStyle);
+
+                GUI.color = new Color(1.0f, 0.96f, 0.85f, cAlpha);
+                GUI.Label(rBot, totalStr, _comboSubStyle);
+                GUI.color = Color.white;
+            }
+        }
+
+        private void EnsureGuiStyles()
+        {
+            if (_dmgStyle == null)
+            {
+                _dmgStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter,
+                    clipping = TextClipping.Overflow
+                };
+            }
+            if (_comboCountStyle == null)
+            {
+                _comboCountStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontStyle = FontStyle.BoldAndItalic,
+                    alignment = TextAnchor.MiddleRight,
+                    clipping = TextClipping.Overflow
+                };
+            }
+            if (_comboSubStyle == null)
+            {
+                _comboSubStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleRight,
+                    clipping = TextClipping.Overflow
+                };
+            }
+        }
+
+        private static void EnsureSharedTextures()
+        {
+            if (_whiteTex == null)
+            {
+                _whiteTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                _whiteTex.SetPixel(0, 0, Color.white);
+                _whiteTex.Apply();
+            }
+
+            if (_critIconTex == null)
+                _critIconTex = BuildCritIconTexture2D(128);
+
+            if (_critFlashTex == null)
+                _critFlashTex = BuildCritFlashTexture2D(96);
+        }
+
+        /// <summary>
+        /// Vẽ Texture2D biểu tượng Bạo Kích kiểu Liên Quân Mobile:
+        /// Ngôi sao nổ 8 cánh đỏ-cam viền đen sắc nét + lõi tia sét vàng rực phát sáng bên trong.
+        /// </summary>
+        private static Texture2D BuildCritIconTexture2D(int size)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            Color32[] pixels = new Color32[size * size];
+            float half = size * 0.5f;
+
+            // Tọa độ đa giác tia sét vàng ở giữa (chuẩn hóa -1..1)
+            Vector2[] boltPoly =
+            {
+                new Vector2( 0.16f,  0.54f),
+                new Vector2(-0.30f, -0.02f),
+                new Vector2(-0.02f, -0.02f),
+                new Vector2(-0.18f, -0.54f),
+                new Vector2( 0.30f,  0.02f),
+                new Vector2( 0.02f,  0.02f)
+            };
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float nx = (x + 0.5f - half) / half;
+                    float ny = (y + 0.5f - half) / half;
+                    float dist = Mathf.Sqrt(nx * nx + ny * ny);
+                    float ang = Mathf.Atan2(ny, nx);
+
+                    // Hàm bán kính ngôi sao 8 cánh xen kẽ gai dài/ngắn
+                    float wave = Mathf.Cos(ang * 8f + 0.35f);
+                    float alt = Mathf.Cos(ang * 4f + 0.18f);
+                    float starR = 0.54f + 0.30f * wave + 0.08f * alt;
+                    float outlineR = starR + 0.085f;
+
+                    Color c = new Color(0f, 0f, 0f, 0f);
+                    if (dist <= outlineR)
+                    {
+                        if (dist <= starR)
                         {
-                            float fr = Mathf.Clamp01(entry.Elapsed / 0.18f);
-                            float fs = Mathf.Lerp(0.60f, 1.85f, 1f - (1f - fr) * (1f - fr));
-                            entry.CritFlashTr.localScale = Vector3.one * fs;
-                            SetColorBlock(entry.CritFlashMr, _mpb, new Color(1.0f, 0.46f, 0.12f, 0.90f * (1f - fr * fr)));
+                            // Gradient đỏ rực -> cam vàng rực từ viền vào lõi
+                            float innerT = Mathf.Clamp01(1f - dist / Mathf.Max(0.01f, starR));
+                            c = Color.Lerp(new Color(0.95f, 0.12f, 0.04f, 1f), new Color(1.0f, 0.54f, 0.06f, 1f), innerT);
                         }
                         else
                         {
-                            entry.CritFlashTr.gameObject.SetActive(false);
+                            float aa = Mathf.Clamp01((outlineR - dist) / 0.035f);
+                            c = new Color(0.10f, 0.01f, 0.01f, aa);
                         }
                     }
+
+                    // Vẽ tia sét vàng chói ở chính giữa
+                    if (PointInPolygon(new Vector2(nx, ny), boltPoly))
+                    {
+                        float centerGlow = Mathf.Clamp01(1f - dist * 1.4f);
+                        c = Color.Lerp(new Color(1.0f, 0.92f, 0.18f, 1f), new Color(1.0f, 1.0f, 0.85f, 1f), centerGlow);
+                    }
+
+                    pixels[y * size + x] = c;
                 }
             }
+
+            tex.SetPixels32(pixels);
+            tex.Apply();
+            return tex;
         }
 
-        private PopupEntry CreatePopupEntry()
+        private static Texture2D BuildCritFlashTexture2D(int size)
         {
-            var root = new GameObject("DamagePopupItem");
-            root.transform.SetParent(transform, false);
-            root.SetActive(false);
-
-            var mainTm = CreatePopupTextMesh("MainText", root.transform, Vector3.zero, 64, NormalCharSize);
-
-            Vector3[] outlineOffsets =
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
             {
-                new Vector3(-0.055f,  0.055f, 0.030f),
-                new Vector3( 0.055f,  0.055f, 0.030f),
-                new Vector3(-0.055f, -0.055f, 0.030f),
-                new Vector3( 0.055f, -0.055f, 0.030f)
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
             };
-            var outlines = new TextMesh[outlineOffsets.Length];
-            for (int i = 0; i < outlineOffsets.Length; i++)
-                outlines[i] = CreatePopupTextMesh($"Outline_{i}", root.transform, outlineOffsets[i], 64, NormalCharSize);
 
-            // Cụm biểu tượng Chí Mạng kiểu Liên Quân: ngôi sao nổ 8 cánh đỏ-cam viền đen + lõi tia sét vàng
-            var critIconRoot = new GameObject("CritBurstIcon");
-            critIconRoot.transform.SetParent(root.transform, false);
-            critIconRoot.transform.localPosition = new Vector3(-1.0f, 0.02f, -0.01f);
-            critIconRoot.SetActive(false);
+            Color32[] pixels = new Color32[size * size];
+            float half = size * 0.5f;
 
-            var outlineMr = CreateMeshObj("IconOutline", critIconRoot.transform, new Vector3(0f, 0f, 0.025f), 0.44f, _critBurstMesh, _sharedAlphaMat);
-            var outerMr = CreateMeshObj("IconOuter", critIconRoot.transform, Vector3.zero, 0.37f, _critBurstMesh, _sharedAlphaMat);
-            var boltMr = CreateMeshObj("IconBolt", critIconRoot.transform, new Vector3(0f, 0f, -0.015f), 0.34f, _critBoltMesh, _sharedAddMat);
-
-            // Chớp nổ tia sáng phía sau cụm số khi vừa nhảy Chí Mạng
-            var flashMr = CreateMeshObj("CritBackFlash", root.transform, new Vector3(0f, 0f, 0.048f), 0.60f, _critBurstMesh, _sharedAddMat);
-            flashMr.gameObject.SetActive(false);
-
-            return new PopupEntry
+            for (int y = 0; y < size; y++)
             {
-                Root = root,
-                MainText = mainTm,
-                OutlineTexts = outlines,
-                CritIconRoot = critIconRoot,
-                CritIconOutlineMr = outlineMr,
-                CritIconOuterMr = outerMr,
-                CritIconBoltMr = boltMr,
-                CritFlashTr = flashMr.transform,
-                CritFlashMr = flashMr
-            };
-        }
-
-        private static TextMesh CreatePopupTextMesh(string name, Transform parent, Vector3 localPos, int fontSize, float charSize)
-        {
-            var go = new GameObject(name);
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = localPos;
-
-            var tm = go.AddComponent<TextMesh>();
-            if (_sharedFont != null)
-                tm.font = _sharedFont;
-            tm.fontSize = fontSize;
-            tm.characterSize = charSize;
-            tm.fontStyle = FontStyle.Bold;
-            tm.anchor = TextAnchor.MiddleCenter;
-            tm.alignment = TextAlignment.Center;
-
-            var mr = go.GetComponent<MeshRenderer>();
-            if (mr != null)
-            {
-                mr.shadowCastingMode = ShadowCastingMode.Off;
-                mr.receiveShadows = false;
-            }
-            return tm;
-        }
-
-        private static MeshRenderer CreateMeshObj(string name, Transform parent, Vector3 localPos, float scale, Mesh mesh, Material mat)
-        {
-            var go = new GameObject(name);
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = localPos;
-            go.transform.localScale = Vector3.one * scale;
-            go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            var mr = go.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = mat;
-            mr.shadowCastingMode = ShadowCastingMode.Off;
-            mr.receiveShadows = false;
-            return mr;
-        }
-
-        private static void SetColorBlock(Renderer r, MaterialPropertyBlock mpb, Color col)
-        {
-            if (r == null) return;
-            mpb.SetColor(BaseColorId, col);
-            mpb.SetColor(ColorId, col);
-            r.SetPropertyBlock(mpb);
-        }
-
-        private static void EnsureSharedPopupAssets()
-        {
-            if (_sharedFont == null)
-                _sharedFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-
-            if (_critBurstMesh == null)
-                _critBurstMesh = BuildCritBurstStarMesh();
-
-            if (_critBoltMesh == null)
-                _critBoltMesh = BuildCritBoltMesh();
-
-            Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
-            if (_sharedAlphaMat == null)
-                _sharedAlphaMat = CreateSharedUnlitMat(unlit, false);
-            if (_sharedAddMat == null)
-                _sharedAddMat = CreateSharedUnlitMat(unlit, true);
-        }
-
-        private static Mesh BuildCritBurstStarMesh()
-        {
-            const int points = 8;
-            const int perimCount = points * 2;
-            var verts = new Vector3[perimCount + 1];
-            var tris = new int[perimCount * 3];
-
-            verts[0] = Vector3.zero;
-            for (int i = 0; i < perimCount; i++)
-            {
-                float ang = (i / (float)perimCount) * Mathf.PI * 2f + 0.14f;
-                float r;
-                if (i % 2 == 0)
+                for (int x = 0; x < size; x++)
                 {
-                    // Xen kẽ cánh chính dài & cánh phụ cho hiệu ứng gai nổ bạo kích sống động
-                    r = (i % 4 == 0) ? 1.06f : 0.88f;
-                }
-                else
-                {
-                    r = 0.42f;
-                }
-                verts[1 + i] = new Vector3(Mathf.Cos(ang) * r, Mathf.Sin(ang) * r, 0f);
-            }
-
-            int ti = 0;
-            for (int i = 0; i < perimCount; i++)
-            {
-                int next = (i + 1) % perimCount;
-                tris[ti++] = 0;
-                tris[ti++] = 1 + i;
-                tris[ti++] = 1 + next;
-            }
-
-            return CreateValidatedMesh("CritBurstStarMesh", verts, tris);
-        }
-
-        private static Mesh BuildCritBoltMesh()
-        {
-            var verts = new Vector3[]
-            {
-                new Vector3( 0.28f,  0.92f, 0f), // 0: Đỉnh trên
-                new Vector3(-0.44f, -0.06f, 0f), // 1: Góc gãy trái
-                new Vector3(-0.02f, -0.06f, 0f), // 2: Eo dưới-trái
-                new Vector3(-0.28f, -0.92f, 0f), // 3: Đỉnh dưới
-                new Vector3( 0.44f,  0.06f, 0f), // 4: Góc gãy phải
-                new Vector3( 0.02f,  0.06f, 0f)  // 5: Eo trên-phải
-            };
-
-            var tris = new int[]
-            {
-                0, 1, 5,
-                1, 2, 5,
-                5, 2, 4,
-                2, 3, 4
-            };
-
-            return CreateValidatedMesh("CritBoltMesh", verts, tris);
-        }
-
-        private static Mesh CreateValidatedMesh(string meshName, Vector3[] verts, int[] tris)
-        {
-            for (int i = 0; i < verts.Length; i++)
-            {
-                Vector3 v = verts[i];
-                if (float.IsNaN(v.x) || float.IsInfinity(v.x) ||
-                    float.IsNaN(v.y) || float.IsInfinity(v.y) ||
-                    float.IsNaN(v.z) || float.IsInfinity(v.z))
-                {
-                    verts[i] = Vector3.zero;
+                    float nx = (x + 0.5f - half) / half;
+                    float ny = (y + 0.5f - half) / half;
+                    float dist = Mathf.Sqrt(nx * nx + ny * ny);
+                    float ang = Mathf.Atan2(ny, nx);
+                    float rays = 0.65f + 0.35f * Mathf.Abs(Mathf.Cos(ang * 6f));
+                    float a = Mathf.Clamp01(1f - dist / rays);
+                    a = a * a;
+                    pixels[y * size + x] = new Color(1f, 0.86f, 0.45f, a);
                 }
             }
 
-            var mesh = new Mesh { name = meshName };
-            mesh.vertices = verts;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            mesh.RecalculateBounds();
-            return mesh;
+            tex.SetPixels32(pixels);
+            tex.Apply();
+            return tex;
         }
 
-        private static Material CreateSharedUnlitMat(Shader shader, bool additive)
+        private static bool PointInPolygon(Vector2 p, Vector2[] poly)
         {
-            var mat = new Material(shader);
-            mat.SetFloat("_Surface", 1f);
-            mat.SetFloat("_Blend", additive ? 2f : 0f);
-            mat.SetInt("_Cull", (int)CullMode.Off);
-            mat.SetOverrideTag("RenderType", "Transparent");
-            mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
-            mat.SetInt("_DstBlend", (int)(additive ? BlendMode.One : BlendMode.OneMinusSrcAlpha));
-            mat.SetInt("_ZWrite", 0);
-            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            mat.renderQueue = (int)RenderQueue.Transparent + (additive ? 1 : 0);
-            mat.SetColor(BaseColorId, Color.white);
-            mat.color = Color.white;
-            return mat;
+            bool inside = false;
+            int n = poly.Length;
+            for (int i = 0, j = n - 1; i < n; j = i++)
+            {
+                Vector2 pi = poly[i];
+                Vector2 pj = poly[j];
+                bool intersect = ((pi.y > p.y) != (pj.y > p.y)) &&
+                    (p.x < (pj.x - pi.x) * (p.y - pi.y) / ((pj.y - pi.y) + 0.00001f) + pi.x);
+                if (intersect) inside = !inside;
+            }
+            return inside;
         }
     }
 }
