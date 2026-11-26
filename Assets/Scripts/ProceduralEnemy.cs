@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Shaderwing.Procedural;
 
 namespace Shaderwing
 {
@@ -1589,14 +1590,14 @@ namespace Shaderwing
         /// </summary>
         private void BuildAncientDragonBoss(Shader shader)
         {
-            Material crimsonScale = MakeMat(shader, new Color(0.72f, 0.10f, 0.12f), new Color(0.18f, 0.02f, 0.02f), 0.35f, 0.45f);
-            Material obsidianArmor = MakeMat(shader, new Color(0.14f, 0.10f, 0.16f), null, 0.72f, 0.58f);
-            Material bellyMagma = MakeMat(shader, new Color(1.0f, 0.42f, 0.08f), new Color(1.8f, 0.52f, 0.06f), 0.15f, 0.35f);
-            Material royalGold = MakeMat(shader, new Color(0.98f, 0.78f, 0.22f), new Color(0.42f, 0.28f, 0.04f), 0.88f, 0.78f);
-            Material wingMembrane = MakeMat(shader, new Color(0.86f, 0.18f, 0.10f), new Color(0.45f, 0.08f, 0.02f), 0.15f, 0.32f);
-            Material eyeBlaze = MakeMat(shader, new Color(1.0f, 0.94f, 0.24f), new Color(4.5f, 3.2f, 0.35f), 0f, 0.6f);
-            Material fangWhite = MakeMat(shader, new Color(0.98f, 0.96f, 0.90f), null, 0.1f, 0.5f);
-            Material auraFire = MakeMat(shader, new Color(1.0f, 0.36f, 0.06f), new Color(2.6f, 0.75f, 0.12f), 0f, 0.5f);
+            Material crimsonScale = MakeMat(shader, new Color(0.62f, 0.09f, 0.10f), new Color(0.10f, 0.01f, 0.01f), 0.38f, 0.44f, PbrSurfaceKind.DragonScale);
+            Material obsidianArmor = MakeMat(shader, new Color(0.13f, 0.10f, 0.16f), null, 0.74f, 0.56f, PbrSurfaceKind.ForgedMetal);
+            Material bellyMagma = MakeMat(shader, new Color(0.95f, 0.36f, 0.06f), new Color(1.5f, 0.42f, 0.05f), 0.12f, 0.30f, PbrSurfaceKind.RoughStone);
+            Material royalGold = MakeMat(shader, new Color(0.90f, 0.70f, 0.20f), new Color(0.24f, 0.15f, 0.02f), 0.86f, 0.65f, PbrSurfaceKind.ForgedMetal);
+            Material wingMembrane = MakeMat(shader, new Color(0.66f, 0.14f, 0.09f), new Color(0.16f, 0.02f, 0.01f), 0.06f, 0.16f, PbrSurfaceKind.WovenCloth);
+            Material eyeBlaze = MakeMat(shader, new Color(1.0f, 0.94f, 0.24f), new Color(4.0f, 2.8f, 0.30f), 0f, 0.5f);
+            Material fangWhite = MakeMat(shader, new Color(0.88f, 0.85f, 0.78f), null, 0.05f, 0.24f, PbrSurfaceKind.RoughStone);
+            Material auraFire = MakeMat(shader, new Color(1.0f, 0.36f, 0.06f), new Color(2.4f, 0.70f, 0.10f), 0f, 0.4f);
 
             // 1. Vòng hào quang ma pháp xoay dưới chân Boss
             _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.12f, 0f));
@@ -2057,14 +2058,14 @@ namespace Shaderwing
 
         private void BuildInfernoFloraBoss(Shader shader)
         {
-            Material stemDark = MakeMat(shader, new Color(0.12f, 0.44f, 0.16f), null, 0.1f, 0.25f);
-            Material vineArmor = MakeMat(shader, new Color(0.24f, 0.56f, 0.18f), null, 0.15f, 0.3f);
-            Material centerSun = MakeMat(shader, new Color(1.0f, 0.86f, 0.18f), new Color(1.4f, 0.95f, 0.12f), 0.1f, 0.4f);
-            Material petalCrimson = MakeMat(shader, new Color(1.0f, 0.20f, 0.36f), new Color(1.2f, 0.16f, 0.22f), 0.1f, 0.4f);
-            Material petalFlame = MakeMat(shader, new Color(1.0f, 0.54f, 0.12f), new Color(1.8f, 0.65f, 0.08f), 0.1f, 0.4f);
-            Material gunMetal = MakeMat(shader, new Color(0.28f, 0.30f, 0.36f), null, 0.85f, 0.70f);
-            Material magmaFuel = MakeMat(shader, new Color(1.0f, 0.34f, 0.08f), new Color(3.2f, 0.95f, 0.12f), 0.2f, 0.5f);
-            Material darkEye = MakeMat(shader, new Color(0.10f, 0.04f, 0.06f), null, 0f, 0.3f);
+            Material stemDark = MakeMat(shader, new Color(0.14f, 0.38f, 0.16f), null, 0f, 0.12f, PbrSurfaceKind.OrganicBark);
+            Material vineArmor = MakeMat(shader, new Color(0.22f, 0.48f, 0.18f), null, 0f, 0.14f, PbrSurfaceKind.OrganicBark);
+            Material centerSun = MakeMat(shader, new Color(0.95f, 0.78f, 0.16f), new Color(0.85f, 0.55f, 0.08f), 0.05f, 0.20f, PbrSurfaceKind.OrganicBark);
+            Material petalCrimson = MakeMat(shader, new Color(0.84f, 0.18f, 0.30f), new Color(0.35f, 0.05f, 0.08f), 0f, 0.16f, PbrSurfaceKind.WovenCloth);
+            Material petalFlame = MakeMat(shader, new Color(0.92f, 0.44f, 0.12f), new Color(0.65f, 0.22f, 0.04f), 0f, 0.18f, PbrSurfaceKind.WovenCloth);
+            Material gunMetal = MakeMat(shader, new Color(0.24f, 0.26f, 0.32f), null, 0.85f, 0.58f, PbrSurfaceKind.ForgedMetal);
+            Material magmaFuel = MakeMat(shader, new Color(1.0f, 0.34f, 0.08f), new Color(2.8f, 0.85f, 0.10f), 0.15f, 0.4f);
+            Material darkEye = MakeMat(shader, new Color(0.10f, 0.04f, 0.06f), null, 0f, 0.25f);
 
             _bodyRoot.localScale = Vector3.one * 2.15f;
 
@@ -2592,11 +2593,12 @@ namespace Shaderwing
 
         private static readonly Dictionary<string, Material> _sharedMatCache = new Dictionary<string, Material>();
 
-        private Material MakeMat(Shader shader, Color baseColor, Color? emission = null, float metallic = 0f, float smoothness = 0.2f)
+        private Material MakeMat(Shader shader, Color baseColor, Color? emission = null, float metallic = 0f, float smoothness = 0.2f, PbrSurfaceKind surfaceKind = PbrSurfaceKind.Auto)
         {
             Color em = emission ?? Color.black;
             string key = string.Concat(
                 shader != null ? shader.name : "null", "|",
+                (int)surfaceKind, "|",
                 Mathf.RoundToInt(baseColor.r * 255f), ",", Mathf.RoundToInt(baseColor.g * 255f), ",",
                 Mathf.RoundToInt(baseColor.b * 255f), ",", Mathf.RoundToInt(baseColor.a * 255f), "|",
                 emission.HasValue ? "1" : "0", "|",
@@ -2611,11 +2613,13 @@ namespace Shaderwing
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseColor);
             if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
             if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
+            bool strongEmission = emission.HasValue && (em.r + em.g + em.b) > 1.35f;
             if (emission.HasValue)
             {
                 mat.EnableKeyword("_EMISSION");
                 mat.SetColor("_EmissionColor", emission.Value);
             }
+            ProceduralPbrTextures.ApplySmartPbr(mat, surfaceKind, metallic, smoothness, strongEmission);
             _sharedMatCache[key] = mat;
             return mat;
         }

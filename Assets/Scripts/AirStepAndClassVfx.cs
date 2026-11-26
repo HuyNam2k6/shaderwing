@@ -41,6 +41,10 @@ namespace Shaderwing
         private static Mesh _unitCubeMesh;
         private static Material _sharedAlphaMat;
         private static Material _sharedAddMat;
+        private static Material _dragonHeadCrimsonLitMat;
+        private static Material _dragonHeadGoldLitMat;
+        private static Material _dragonHeadJawLitMat;
+        private static Material _dragonHeadBrightLitMat;
 
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorId = Shader.PropertyToID("_Color");
@@ -70,6 +74,10 @@ namespace Shaderwing
             _unitCubeMesh = null;
             _sharedAlphaMat = null;
             _sharedAddMat = null;
+            _dragonHeadCrimsonLitMat = null;
+            _dragonHeadGoldLitMat = null;
+            _dragonHeadJawLitMat = null;
+            _dragonHeadBrightLitMat = null;
             _activeVfxLights = 0;
             _activeGeppoBursts = 0;
             _activeDragonBeams = 0;
@@ -697,24 +705,31 @@ namespace Shaderwing
             RegisterTransientRoot(root);
 
             var mpb = new MaterialPropertyBlock();
-            Transform flashTr = CreateVfxObj("BurstFlash", root.transform, Vector3.zero, Quaternion.identity,
-                Vector3.one * (0.4f * scale), _unitSphereMesh, _sharedAddMat, out MeshRenderer flashMr);
-            Transform ringTr = CreateVfxObj("BurstRing", root.transform, Vector3.zero, Quaternion.identity,
-                new Vector3(0.5f, 0.9f, 0.5f), _sonicRingMesh, _sharedAlphaMat, out MeshRenderer ringMr);
+            // Vụ nổ cầu lửa đa sắc 4 lớp sắc nét: Nền tối tương phản + Lõi Trắng Lam + 2 Vòng rỗng Xanh Ngọc & Đỏ Chu Sa cắt chéo + 8 Tia đa sắc!
+            Transform darkBaseTr = CreateVfxObj("BurstDarkCore", root.transform, Vector3.zero, Quaternion.identity,
+                Vector3.one * (0.45f * scale), _unitSphereMesh, _sharedAlphaMat, out MeshRenderer darkBaseMr);
+            Transform flashTr = CreateVfxObj("BurstPlasmaCore", root.transform, Vector3.zero, Quaternion.identity,
+                Vector3.one * (0.35f * scale), _unitSphereMesh, _sharedAddMat, out MeshRenderer flashMr);
+            Transform ringCyanTr = CreateVfxObj("BurstRingCyan", root.transform, Vector3.zero, Quaternion.identity,
+                new Vector3(0.5f, 0.9f, 0.5f), _sonicRingMesh, _sharedAddMat, out MeshRenderer ringCyanMr);
+            Transform ringCrimsonTr = CreateVfxObj("BurstRingCrimson", root.transform, Vector3.zero, Quaternion.Euler(48f, 25f, -32f),
+                new Vector3(0.45f, 0.8f, 0.45f), _sonicRingMesh, _sharedAlphaMat, out MeshRenderer ringCrimsonMr);
+            Transform ringGoldTr = CreateVfxObj("BurstRingGold", root.transform, Vector3.zero, Quaternion.Euler(-42f, -30f, 38f),
+                new Vector3(0.40f, 0.7f, 0.40f), _sonicRingMesh, _sharedAddMat, out MeshRenderer ringGoldMr);
 
-            const int sparkCount = 6;
+            const int sparkCount = 8;
             var sparks = new Transform[sparkCount];
             var sparkMrs = new MeshRenderer[sparkCount];
             var sparkVels = new Vector3[sparkCount];
             for (int i = 0; i < sparkCount; i++)
             {
                 Vector3 dir = new Vector3(UnityEngine.Random.Range(-1f, 1f), UnityEngine.Random.Range(0.25f, 1.15f), UnityEngine.Random.Range(-1f, 1f)).normalized;
-                sparkVels[i] = dir * UnityEngine.Random.Range(5.5f, 9.5f);
+                sparkVels[i] = dir * UnityEngine.Random.Range(6.5f, 11.5f);
                 sparks[i] = CreateVfxObj($"FireSpark_{i}", root.transform, Vector3.zero, Quaternion.LookRotation(dir),
-                    new Vector3(0.16f, 0.16f, 0.34f), _unitCubeMesh, _sharedAddMat, out sparkMrs[i]);
+                    new Vector3(0.14f, 0.14f, 0.46f), _unitCubeMesh, _sharedAddMat, out sparkMrs[i]);
             }
 
-            const float dur = 0.28f;
+            const float dur = 0.34f;
             float t = 0f;
             while (t < dur)
             {
@@ -724,23 +739,45 @@ namespace Shaderwing
                 float ease = 1f - (1f - r) * (1f - r);
                 float fade = 1f - r * r;
 
+                if (darkBaseTr != null)
+                {
+                    darkBaseTr.localScale = Vector3.one * Mathf.Lerp(0.50f * scale, Mathf.Max(1.7f, radius * 0.72f), ease);
+                    SetColorBlock(darkBaseMr, mpb, new Color(0.10f, 0.04f, 0.04f, 0.68f * fade));
+                }
                 if (flashTr != null)
                 {
-                    flashTr.localScale = Vector3.one * Mathf.Lerp(0.45f * scale, Mathf.Max(1.6f, radius * 0.72f), ease);
-                    SetColorBlock(flashMr, mpb, new Color(1.0f, 0.78f, 0.24f, 0.85f * fade));
+                    flashTr.localScale = Vector3.one * Mathf.Lerp(0.40f * scale, Mathf.Max(1.45f, radius * 0.56f), ease);
+                    SetColorBlock(flashMr, mpb, new Color(1.0f, 0.94f, 0.68f, 0.94f * fade));
                 }
-                if (ringTr != null)
+                if (ringCyanTr != null)
                 {
-                    float rs = Mathf.Lerp(0.45f, Mathf.Max(1.8f, radius * 1.05f), ease);
-                    ringTr.localScale = new Vector3(rs, Mathf.Lerp(0.9f, 0.25f, r), rs);
-                    SetColorBlock(ringMr, mpb, new Color(1.0f, 0.35f, 0.06f, 0.78f * fade));
+                    float rs = Mathf.Lerp(0.55f, Mathf.Max(2.4f, radius * 1.24f), ease);
+                    ringCyanTr.localScale = new Vector3(rs, Mathf.Lerp(0.85f, 0.18f, r), rs);
+                    SetColorBlock(ringCyanMr, mpb, new Color(1.0f, 0.12f, 0.06f, 0.92f * fade));
+                }
+                if (ringCrimsonTr != null)
+                {
+                    float rs = Mathf.Lerp(0.45f, Mathf.Max(2.0f, radius * 1.02f), ease);
+                    ringCrimsonTr.localScale = new Vector3(rs, Mathf.Lerp(0.80f, 0.18f, r), rs);
+                    ringCrimsonTr.Rotate(0f, 240f * dt, 0f, Space.Self);
+                    SetColorBlock(ringCrimsonMr, mpb, new Color(0.16f, 0.07f, 0.06f, 0.86f * fade));
+                }
+                if (ringGoldTr != null)
+                {
+                    float rs = Mathf.Lerp(0.40f, Mathf.Max(1.8f, radius * 0.88f), ease);
+                    ringGoldTr.localScale = new Vector3(rs, Mathf.Lerp(0.70f, 0.16f, r), rs);
+                    ringGoldTr.Rotate(0f, -280f * dt, 0f, Space.Self);
+                    SetColorBlock(ringGoldMr, mpb, new Color(1.0f, 0.78f, 0.16f, 0.90f * fade));
                 }
                 for (int i = 0; i < sparkCount; i++)
                 {
                     if (sparks[i] == null) continue;
                     sparks[i].localPosition += sparkVels[i] * dt;
-                    sparks[i].localScale = Vector3.one * Mathf.Lerp(0.22f, 0.03f, r);
-                    SetColorBlock(sparkMrs[i], mpb, new Color(1.0f, 0.55f, 0.12f, 0.90f * fade));
+                    sparks[i].localScale = new Vector3(0.14f, 0.14f, 0.46f) * Mathf.Lerp(1.1f, 0.15f, r);
+                    Color sc = (i % 3 == 0) ? new Color(1.0f, 0.92f, 0.56f, 0.95f * fade)
+                             : (i % 3 == 1) ? new Color(1.0f, 0.54f, 0.08f, 0.95f * fade)
+                                            : new Color(1.0f, 0.12f, 0.06f, 0.95f * fade);
+                    SetColorBlock(sparkMrs[i], mpb, sc);
                 }
                 yield return null;
             }
@@ -777,46 +814,54 @@ namespace Shaderwing
             RegisterTransientRoot(root);
 
             var mpb = new MaterialPropertyBlock();
-            const float beamLen = 22f;
+            const float beamLen = 24f;
+            const float muzzleY = 1.05f;
+            const float muzzleZ = 2.65f;
 
-            // 1. Đầu Rồng Phương Đông khổng lồ há miệng gầm rú tại gốc chiêu
+            // 1. Đầu Rồng Phương Đông 3D PBR ĐÚNG KHỐI (ZWrite On + Normal Map Vảy Rồng & Vàng Đồng) — RÕ NÉT CỰC ĐẠI!
             var dragonHeadRoot = new GameObject("DragonRoarHeadRoot").transform;
             dragonHeadRoot.SetParent(root.transform, false);
-            dragonHeadRoot.localPosition = new Vector3(0f, 0.32f, -0.15f);
-            dragonHeadRoot.localScale = Vector3.one * 0.35f;
+            dragonHeadRoot.localPosition = new Vector3(0f, 1.35f, 0.25f);
+            dragonHeadRoot.localScale = Vector3.one * 0.45f;
 
             var upperHeadPivot = new GameObject("UpperHeadPivot").transform;
             upperHeadPivot.SetParent(dragonHeadRoot, false);
             CreateVfxObj("DragonUpperCrimson", upperHeadPivot, Vector3.zero, Quaternion.identity, Vector3.one,
-                _dragonUpperCrimsonMesh, _sharedAlphaMat, out MeshRenderer upperCrimsonMr);
+                _dragonUpperCrimsonMesh, _dragonHeadCrimsonLitMat, out MeshRenderer upperCrimsonMr);
             CreateVfxObj("DragonUpperGold", upperHeadPivot, Vector3.zero, Quaternion.identity, Vector3.one,
-                _dragonUpperGoldMesh, _sharedAddMat, out MeshRenderer upperGoldMr);
+                _dragonUpperGoldMesh, _dragonHeadGoldLitMat, out MeshRenderer upperGoldMr);
             CreateVfxObj("DragonUpperBright", upperHeadPivot, Vector3.zero, Quaternion.identity, Vector3.one,
-                _dragonUpperBrightMesh, _sharedAddMat, out MeshRenderer upperBrightMr);
+                _dragonUpperBrightMesh, _dragonHeadBrightLitMat, out MeshRenderer upperBrightMr);
 
             var lowerJawPivot = new GameObject("LowerJawPivot").transform;
             lowerJawPivot.SetParent(dragonHeadRoot, false);
             lowerJawPivot.localPosition = new Vector3(0f, -0.14f, 0.16f);
             CreateVfxObj("DragonLowerJaw", lowerJawPivot, Vector3.zero, Quaternion.identity, Vector3.one,
-                _dragonLowerJawMesh, _sharedAlphaMat, out MeshRenderer lowerJawMr);
+                _dragonLowerJawMesh, _dragonHeadJawLitMat, out MeshRenderer lowerJawMr);
             CreateVfxObj("DragonLowerFangs", lowerJawPivot, Vector3.zero, Quaternion.identity, Vector3.one,
-                _dragonLowerFangsMesh, _sharedAddMat, out MeshRenderer lowerFangsMr);
+                _dragonLowerFangsMesh, _dragonHeadBrightLitMat, out MeshRenderer lowerFangsMr);
 
-            Transform throatCore = CreateVfxObj("ThroatFireCore", dragonHeadRoot, new Vector3(0f, -0.10f, 0.65f),
-                Quaternion.identity, Vector3.one * 0.45f, _unitSphereMesh, _sharedAddMat, out MeshRenderer throatCoreMr);
+            Transform throatCore = CreateVfxObj("ThroatFireCore", dragonHeadRoot, new Vector3(0f, -0.14f, 0.85f),
+                Quaternion.identity, Vector3.one * 0.40f, _unitSphereMesh, _sharedAddMat, out MeshRenderer throatCoreMr);
 
-            // 2 vòng sóng âm gầm bung mạnh ra trước miệng rồng
+            // Vòng hào quang Long Ấn sau gáy làm nổi bật hình khối Đầu Rồng từ góc nhìn sau lưng
             Quaternion perpRingRot = Quaternion.Euler(90f, 0f, 0f);
-            Transform roarRingA = CreateVfxObj("RoarSonicRing_A", root.transform, new Vector3(0f, 0.22f, 1.15f),
-                perpRingRot, new Vector3(0.6f, 0.8f, 0.6f), _sonicRingMesh, _sharedAddMat, out MeshRenderer roarRingAMr);
-            Transform roarRingB = CreateVfxObj("RoarSonicRing_B", root.transform, new Vector3(0f, 0.22f, 1.35f),
-                perpRingRot, new Vector3(0.5f, 0.7f, 0.5f), _sonicRingMesh, _sharedAddMat, out MeshRenderer roarRingBMr);
+            Transform headHalo = CreateVfxObj("DragonHeadHalo", root.transform, new Vector3(0f, 1.45f, -0.45f),
+                perpRingRot, new Vector3(2.8f, 0.5f, 2.8f), _sonicRingMesh, _sharedAddMat, out MeshRenderer headHaloMr);
 
-            // 2. Luồng Long Tức 22m phụt thẳng từ trong cổ họng rồng
-            Transform coreTube = CreateVfxObj("BreathCore", root.transform, new Vector3(0f, 0.10f, 0.55f), Quaternion.identity,
-                new Vector3(1.1f, 1.1f, beamLen), _beamConeMesh, _sharedAddMat, out MeshRenderer coreMr);
-            Transform outerTube = CreateVfxObj("BreathOuterFlame", root.transform, new Vector3(0f, 0.10f, 0.55f), Quaternion.identity,
-                new Vector3(2.8f, 2.8f, beamLen + 0.4f), _beamConeMesh, _sharedAlphaMat, out MeshRenderer outerMr);
+            // 2 vòng sóng âm gầm bung mạnh ra ngay trước đầu mõm rồng
+            Transform roarRingA = CreateVfxObj("RoarSonicRing_A", root.transform, new Vector3(0f, muzzleY, muzzleZ + 0.3f),
+                perpRingRot, new Vector3(0.7f, 0.8f, 0.7f), _sonicRingMesh, _sharedAddMat, out MeshRenderer roarRingAMr);
+            Transform roarRingB = CreateVfxObj("RoarSonicRing_B", root.transform, new Vector3(0f, muzzleY, muzzleZ + 0.6f),
+                perpRingRot, new Vector3(0.6f, 0.7f, 0.6f), _sonicRingMesh, _sharedAddMat, out MeshRenderer roarRingBMr);
+
+            // 2. Luồng Long Tức 24m ĐA SẮC 3 TẦNG (Lõi Trắng Xanh Plasma -> Vàng Hoàng Kim -> Vỏ Đỏ Chu Sa) phụt từ ĐÚNG ĐẦU MÕM RỒNG!
+            Transform coreTube = CreateVfxObj("BreathCorePlasma", root.transform, new Vector3(0f, muzzleY, muzzleZ), Quaternion.identity,
+                new Vector3(0.85f, 0.85f, beamLen), _beamConeMesh, _sharedAddMat, out MeshRenderer coreMr);
+            Transform midTube = CreateVfxObj("BreathMidGold", root.transform, new Vector3(0f, muzzleY, muzzleZ), Quaternion.identity,
+                new Vector3(1.55f, 1.55f, beamLen + 0.2f), _beamConeMesh, _sharedAlphaMat, out MeshRenderer midMr);
+            Transform outerTube = CreateVfxObj("BreathOuterCrimson", root.transform, new Vector3(0f, muzzleY, muzzleZ), Quaternion.identity,
+                new Vector3(2.45f, 2.45f, beamLen + 0.45f), _beamConeMesh, _sharedAlphaMat, out MeshRenderer outerMr);
 
             const int ringCount = 5;
             var rings = new Transform[ringCount];
@@ -825,7 +870,7 @@ namespace Shaderwing
             for (int i = 0; i < ringCount; i++)
             {
                 ringOffsets[i] = i / (float)ringCount;
-                rings[i] = CreateVfxObj($"PressureRing_{i}", root.transform, new Vector3(0f, 0.10f, 0.55f + ringOffsets[i] * beamLen), perpRingRot,
+                rings[i] = CreateVfxObj($"PressureRing_{i}", root.transform, new Vector3(0f, muzzleY, muzzleZ + ringOffsets[i] * beamLen), perpRingRot,
                     new Vector3(1.2f, 0.9f, 1.2f), _sonicRingMesh, _sharedAddMat, out ringMrs[i]);
             }
 
@@ -838,7 +883,7 @@ namespace Shaderwing
             {
                 float ang = i * (360f / sparkCount) * Mathf.Deg2Rad;
                 float rOff = UnityEngine.Random.Range(0.35f, 1.35f);
-                sparkPos[i] = new Vector3(Mathf.Cos(ang) * rOff, 0.10f + Mathf.Sin(ang) * rOff, 0.65f + UnityEngine.Random.Range(0f, beamLen * 0.45f));
+                sparkPos[i] = new Vector3(Mathf.Cos(ang) * rOff, muzzleY + Mathf.Sin(ang) * rOff, muzzleZ + UnityEngine.Random.Range(0f, beamLen * 0.45f));
                 sparkSpeeds[i] = UnityEngine.Random.Range(28f, 44f);
                 sparks[i] = CreateVfxObj($"BreathSpark_{i}", root.transform, sparkPos[i], Quaternion.identity,
                     new Vector3(0.14f, 0.14f, 0.95f), _unitCubeMesh, _sharedAddMat, out sparkMrs[i]);
@@ -849,20 +894,20 @@ namespace Shaderwing
             {
                 var lGo = new GameObject("DragonBreathLight");
                 lGo.transform.SetParent(root.transform, false);
-                lGo.transform.localPosition = new Vector3(0f, 0.5f, 4.5f);
+                lGo.transform.localPosition = new Vector3(0f, 1.6f, 4.2f);
                 beamLight = lGo.AddComponent<Light>();
                 beamLight.type = LightType.Point;
-                beamLight.color = new Color(1.0f, 0.56f, 0.14f);
-                beamLight.range = 18f;
-                beamLight.intensity = 15f;
+                beamLight.color = new Color(1.0f, 0.60f, 0.18f);
+                beamLight.range = 20f;
+                beamLight.intensity = 20f;
                 beamLight.shadows = LightShadows.None;
                 _activeVfxLights++;
                 _instanceLights++;
             }
 
-            shakeCallback?.Invoke(0.35f, 0.40f);
+            shakeCallback?.Invoke(0.38f, 0.44f);
 
-            const float dur = 0.58f;
+            const float dur = 0.88f;
             float t = 0f;
             int tickStage = 0;
 
@@ -873,54 +918,56 @@ namespace Shaderwing
                 float r = Mathf.Clamp01(t / dur);
 
                 if (caster != null)
-                    root.transform.position = caster.position + flatDir * 1.3f + Vector3.up * 1.35f;
+                    root.transform.position = caster.position + flatDir * 1.1f + Vector3.up * 1.35f;
 
-                if (tickStage == 0 && t >= 0.08f)
+                if (tickStage == 0 && t >= 0.14f)
                 {
                     tickStage = 1;
-                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen, 2.2f, 38f);
+                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 40f);
                 }
-                else if (tickStage == 1 && t >= 0.24f)
+                else if (tickStage == 1 && t >= 0.36f)
                 {
                     tickStage = 2;
-                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen, 2.2f, 38f);
+                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 42f);
                 }
-                else if (tickStage == 2 && t >= 0.40f)
+                else if (tickStage == 2 && t >= 0.58f)
                 {
                     tickStage = 3;
-                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen, 2.2f, 44f);
+                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 48f);
                 }
 
-                // Diễn hoạt 3 pha cho Đầu Rồng Gầm
+                // Diễn hoạt 3 pha cho Đầu Rồng Khổng Lồ (scale 2.65x, rõ từng sừng, mắt, răng nanh, vảy rồng 3D!)
                 float headScale;
                 float upperPitch;
                 float jawPitch;
                 float headRoll = 0f;
                 float headFade;
 
-                if (t < 0.11f)
+                if (t < 0.15f)
                 {
-                    float pr = Mathf.Clamp01(t / 0.11f);
-                    float ease = 1f - (1f - pr) * (1f - pr);
-                    headScale = Mathf.Lerp(0.35f, 1.95f, ease);
-                    upperPitch = Mathf.Lerp(4f, -14f, ease);
-                    jawPitch = Mathf.Lerp(0f, 46f, ease);
-                    headFade = Mathf.Lerp(0.55f, 1.0f, ease);
+                    float pr = Mathf.Clamp01(t / 0.15f);
+                    float c1 = 1.70158f;
+                    float c3 = c1 + 1f;
+                    float popEase = 1f + c3 * Mathf.Pow(pr - 1f, 3f) + c1 * Mathf.Pow(pr - 1f, 2f);
+                    headScale = Mathf.LerpUnclamped(0.45f, 2.65f, popEase);
+                    upperPitch = Mathf.Lerp(6f, -15f, pr);
+                    jawPitch = Mathf.Lerp(0f, 52f, pr);
+                    headFade = Mathf.Clamp01(pr * 1.4f);
                 }
-                else if (t < 0.44f)
+                else if (t < 0.70f)
                 {
-                    headScale = 1.95f + 0.06f * Mathf.Sin(t * 50f);
-                    upperPitch = -14f + Mathf.Sin(t * 58f) * 3.0f;
-                    jawPitch = 46f + Mathf.Sin(t * 62f) * 4.0f;
-                    headRoll = Mathf.Cos(t * 48f) * 3.0f;
+                    headScale = 2.65f + 0.08f * Mathf.Sin(t * 42f);
+                    upperPitch = -15f + Mathf.Sin(t * 48f) * 3.2f;
+                    jawPitch = 52f + Mathf.Sin(t * 54f) * 4.5f;
+                    headRoll = Mathf.Cos(t * 36f) * 3.5f;
                     headFade = 1.0f;
                 }
                 else
                 {
-                    float fr = Mathf.Clamp01((t - 0.44f) / 0.14f);
-                    headScale = Mathf.Lerp(1.95f, 1.65f, fr);
-                    upperPitch = Mathf.Lerp(-14f, -20f, fr);
-                    jawPitch = Mathf.Lerp(46f, 14f, fr);
+                    float fr = Mathf.Clamp01((t - 0.70f) / 0.18f);
+                    headScale = Mathf.Lerp(2.65f, 0.15f, fr * fr);
+                    upperPitch = Mathf.Lerp(-15f, 4f, fr);
+                    jawPitch = Mathf.Lerp(52f, 6f, fr);
                     headFade = 1f - fr * fr;
                 }
 
@@ -929,25 +976,27 @@ namespace Shaderwing
                 upperHeadPivot.localRotation = Quaternion.Euler(upperPitch, 0f, 0f);
                 lowerJawPivot.localRotation = Quaternion.Euler(jawPitch, 0f, 0f);
 
-                SetColorBlock(upperCrimsonMr, mpb, new Color(0.95f, 0.18f, 0.08f, 0.86f * headFade));
-                SetColorBlock(upperGoldMr, mpb, new Color(1.0f, 0.68f, 0.14f, 0.90f * headFade));
-                SetColorBlock(upperBrightMr, mpb, new Color(1.0f, 0.96f, 0.55f, 0.98f * headFade));
-                SetColorBlock(lowerJawMr, mpb, new Color(0.94f, 0.30f, 0.10f, 0.86f * headFade));
-                SetColorBlock(lowerFangsMr, mpb, new Color(1.0f, 0.96f, 0.65f, 0.96f * headFade));
+                if (headHalo != null)
+                {
+                    float hs = Mathf.Lerp(1.8f, 4.4f, Mathf.Clamp01(t / 0.18f)) * (0.94f + 0.06f * Mathf.Sin(t * 28f)) * headFade;
+                    headHalo.localScale = new Vector3(hs, 0.45f, hs);
+                    headHalo.Rotate(0f, 220f * dt, 0f, Space.Self);
+                    SetColorBlock(headHaloMr, mpb, new Color(1.0f, 0.16f, 0.06f, 0.84f * headFade));
+                }
 
-                float throatScale = Mathf.Lerp(0.45f, 1.15f, Mathf.Clamp01(t / 0.14f)) * (0.92f + 0.16f * Mathf.Sin(t * 45f));
+                float throatScale = Mathf.Lerp(0.35f, 0.92f, Mathf.Clamp01(t / 0.16f)) * (0.90f + 0.18f * Mathf.Sin(t * 45f));
                 throatCore.localScale = Vector3.one * throatScale;
-                SetColorBlock(throatCoreMr, mpb, new Color(1.0f, 0.92f, 0.48f, 0.96f * headFade));
+                SetColorBlock(throatCoreMr, mpb, new Color(1.0f, 0.96f, 0.72f, 0.96f * headFade));
 
                 if (roarRingA != null)
                 {
-                    if (t <= 0.36f)
+                    if (t <= 0.46f)
                     {
-                        float ra = Mathf.Clamp01(t / 0.36f);
-                        float s = Mathf.Lerp(0.6f, 4.6f, 1f - (1f - ra) * (1f - ra));
-                        roarRingA.localPosition = new Vector3(0f, 0.22f, Mathf.Lerp(1.15f, 3.8f, ra));
+                        float ra = Mathf.Clamp01(t / 0.46f);
+                        float s = Mathf.Lerp(0.8f, 5.6f, 1f - (1f - ra) * (1f - ra));
+                        roarRingA.localPosition = new Vector3(0f, muzzleY, Mathf.Lerp(muzzleZ + 0.3f, muzzleZ + 4.8f, ra));
                         roarRingA.localScale = new Vector3(s, 0.9f, s);
-                        SetColorBlock(roarRingAMr, mpb, new Color(1.0f, 0.78f, 0.24f, 0.88f * (1f - ra * ra)));
+                        SetColorBlock(roarRingAMr, mpb, new Color(0.92f, 0.86f, 0.80f, 0.85f * (1f - ra * ra)));
                     }
                     else
                     {
@@ -957,19 +1006,15 @@ namespace Shaderwing
 
                 if (roarRingB != null)
                 {
-                    float tb = t - 0.07f;
-                    if (tb >= 0f && tb <= 0.34f)
+                    float tb = t - 0.10f;
+                    if (tb >= 0f && tb <= 0.42f)
                     {
                         roarRingB.gameObject.SetActive(true);
-                        float rb = Mathf.Clamp01(tb / 0.34f);
-                        float s = Mathf.Lerp(0.5f, 4.2f, 1f - (1f - rb) * (1f - rb));
-                        roarRingB.localPosition = new Vector3(0f, 0.22f, Mathf.Lerp(1.35f, 4.8f, rb));
+                        float rb = Mathf.Clamp01(tb / 0.42f);
+                        float s = Mathf.Lerp(0.7f, 5.0f, 1f - (1f - rb) * (1f - rb));
+                        roarRingB.localPosition = new Vector3(0f, muzzleY, Mathf.Lerp(muzzleZ + 0.6f, muzzleZ + 5.8f, rb));
                         roarRingB.localScale = new Vector3(s, 0.8f, s);
-                        SetColorBlock(roarRingBMr, mpb, new Color(1.0f, 0.48f, 0.12f, 0.82f * (1f - rb * rb)));
-                    }
-                    else if (tb > 0.34f)
-                    {
-                        roarRingB.gameObject.SetActive(false);
+                        SetColorBlock(roarRingBMr, mpb, new Color(1.0f, 0.14f, 0.06f, 0.92f * (1f - rb * rb)));
                     }
                     else
                     {
@@ -977,47 +1022,68 @@ namespace Shaderwing
                     }
                 }
 
-                float openRamp = Mathf.Clamp01(t / 0.09f);
-                float reachRatio = Mathf.Clamp01(r / 0.18f);
-                float tailFade = (t < 0.44f) ? 1f : Mathf.Clamp01(1f - (t - 0.44f) / 0.14f);
+                // Luồng lửa chỉ bắt đầu phóng mạnh sau 0.06s khi đầu rồng đã hiện rõ & há to miệng!
+                float openRamp = Mathf.Clamp01((t - 0.06f) / 0.12f);
+                float reachRatio = Mathf.Clamp01((t - 0.06f) / 0.18f);
+                float tailFade = (t < 0.70f) ? 1f : Mathf.Clamp01(1f - (t - 0.70f) / 0.18f);
                 float pulse = 1f + Mathf.Sin(t * 42f) * 0.10f;
                 float curLen = Mathf.Lerp(2f, beamLen, reachRatio);
 
+                // Tách 3 tầng màu Hỏa Ngục độc bản (KHÔNG trùng triệu hồi): Trắng Vàng Nóng Chảy (lõi) -> Cam Lửa (giữa) -> Đỏ Huyết Sâu (vỏ ngoài)
                 if (coreTube != null)
                 {
-                    float coreW = 1.15f * openRamp * pulse * tailFade;
+                    float coreW = 0.86f * openRamp * pulse * tailFade;
                     coreTube.localScale = new Vector3(coreW, coreW, curLen);
-                    SetColorBlock(coreMr, mpb, new Color(1.0f, 0.94f, 0.62f, 0.94f * openRamp * tailFade));
+                    SetColorBlock(coreMr, mpb, new Color(1.0f, 0.96f, 0.74f, 0.96f * openRamp * tailFade));
+                }
+                if (midTube != null)
+                {
+                    float midW = 1.56f * openRamp * pulse * Mathf.Lerp(0.70f, 1.0f, tailFade);
+                    midTube.localScale = new Vector3(midW, midW, curLen + 0.2f);
+                    SetColorBlock(midMr, mpb, new Color(1.0f, 0.56f, 0.08f, 0.78f * openRamp * tailFade));
                 }
                 if (outerTube != null)
                 {
-                    float outerW = 2.85f * openRamp * pulse * Mathf.Lerp(0.65f, 1.0f, tailFade);
-                    outerTube.localScale = new Vector3(outerW, outerW, curLen + 0.4f);
-                    SetColorBlock(outerMr, mpb, new Color(1.0f, 0.34f, 0.05f, 0.72f * openRamp * tailFade));
+                    float outerW = 2.48f * openRamp * pulse * Mathf.Lerp(0.65f, 1.0f, tailFade);
+                    outerTube.localScale = new Vector3(outerW, outerW, curLen + 0.45f);
+                    SetColorBlock(outerMr, mpb, new Color(0.88f, 0.08f, 0.04f, 0.62f * openRamp * tailFade));
                 }
 
                 for (int i = 0; i < ringCount; i++)
                 {
                     if (rings[i] == null) continue;
-                    float prog = (ringOffsets[i] + t * 2.6f) % 1f;
-                    float zPos = 0.55f + prog * curLen;
-                    float ringSize = Mathf.Lerp(1.0f, 2.4f, prog) * tailFade;
-                    rings[i].localPosition = new Vector3(0f, 0.10f, zPos);
+                    float prog = (ringOffsets[i] + t * 2.4f) % 1f;
+                    float zPos = muzzleZ + prog * curLen;
+                    float ringSize = Mathf.Lerp(1.15f, 2.75f, prog) * openRamp * tailFade;
+                    rings[i].localPosition = new Vector3(0f, muzzleY, zPos);
                     rings[i].localScale = new Vector3(ringSize, 0.95f, ringSize);
-                    SetColorBlock(ringMrs[i], mpb, new Color(1.0f, 0.72f, 0.18f, 0.82f * (1f - prog * 0.4f) * tailFade));
+                    Color rc = (i % 3 == 0) ? new Color(1.0f, 0.12f, 0.05f, 0.92f * (1f - prog * 0.35f) * openRamp * tailFade)
+                             : (i % 3 == 1) ? new Color(0.92f, 0.86f, 0.80f, 0.82f * (1f - prog * 0.35f) * openRamp * tailFade)
+                                            : new Color(1.0f, 0.62f, 0.10f, 0.90f * (1f - prog * 0.35f) * openRamp * tailFade);
+                    SetColorBlock(ringMrs[i], mpb, rc);
                 }
 
                 for (int i = 0; i < sparkCount; i++)
                 {
                     if (sparks[i] == null) continue;
                     sparkPos[i].z += sparkSpeeds[i] * dt;
-                    if (sparkPos[i].z > curLen + 0.55f) sparkPos[i].z = 0.75f;
+                    if (sparkPos[i].z > curLen + muzzleZ) sparkPos[i].z = muzzleZ + 0.3f;
+                    // Xoay nhẹ quanh trục luồng tia cho cảm giác xoắn ốc năng lượng
+                    float swirlAng = dt * (i % 2 == 0 ? 4.2f : -4.2f);
+                    float dx = sparkPos[i].x;
+                    float dy = sparkPos[i].y - muzzleY;
+                    sparkPos[i].x = dx * Mathf.Cos(swirlAng) - dy * Mathf.Sin(swirlAng);
+                    sparkPos[i].y = muzzleY + dx * Mathf.Sin(swirlAng) + dy * Mathf.Cos(swirlAng);
                     sparks[i].localPosition = sparkPos[i];
-                    SetColorBlock(sparkMrs[i], mpb, new Color(1.0f, 0.80f, 0.24f, 0.90f * tailFade));
+
+                    Color sc = (i % 3 == 0) ? new Color(1.0f, 0.94f, 0.66f, 0.94f * openRamp * tailFade)
+                             : (i % 3 == 1) ? new Color(1.0f, 0.56f, 0.08f, 0.94f * openRamp * tailFade)
+                                            : new Color(1.0f, 0.12f, 0.05f, 0.94f * openRamp * tailFade);
+                    SetColorBlock(sparkMrs[i], mpb, sc);
                 }
 
                 if (beamLight != null)
-                    beamLight.intensity = 15f * openRamp * tailFade;
+                    beamLight.intensity = 20f * headFade;
 
                 yield return null;
             }
@@ -1555,6 +1621,34 @@ namespace Shaderwing
                 _sharedAlphaMat = CreateSharedUnlitMat(unlit, false);
             if (_sharedAddMat == null)
                 _sharedAddMat = CreateSharedUnlitMat(unlit, true);
+
+            // Vật liệu 3D PBR ĐÚNG KHỐI (ZWrite On + Normal Map Vảy Rồng & Vàng Đồng) cho Đầu Rồng Gầm chiêu [J+K]
+            if (_dragonHeadCrimsonLitMat == null || _dragonHeadGoldLitMat == null ||
+                _dragonHeadJawLitMat == null || _dragonHeadBrightLitMat == null)
+            {
+                Shader urpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+                _dragonHeadCrimsonLitMat = CreateDragonHeadLitMat(urpLit, new Color(0.72f, 0.10f, 0.08f), new Color(0.18f, 0.03f, 0.01f), 0.42f, 0.48f, PbrSurfaceKind.DragonScale);
+                _dragonHeadGoldLitMat = CreateDragonHeadLitMat(urpLit, new Color(0.95f, 0.72f, 0.20f), new Color(0.32f, 0.20f, 0.04f), 0.80f, 0.60f, PbrSurfaceKind.ForgedMetal);
+                _dragonHeadJawLitMat = CreateDragonHeadLitMat(urpLit, new Color(0.54f, 0.08f, 0.06f), new Color(0.12f, 0.02f, 0.01f), 0.38f, 0.44f, PbrSurfaceKind.DragonScale);
+                _dragonHeadBrightLitMat = CreateDragonHeadLitMat(urpLit, new Color(1.0f, 0.96f, 0.65f), new Color(2.8f, 2.1f, 0.45f), 0f, 0.45f, PbrSurfaceKind.Auto);
+            }
+        }
+
+        private static Material CreateDragonHeadLitMat(Shader shader, Color baseCol, Color emissionCol, float metallic, float smoothness, PbrSurfaceKind surfaceKind)
+        {
+            var mat = new Material(shader);
+            mat.color = baseCol;
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseCol);
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
+            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
+            bool strongEmission = (emissionCol.r + emissionCol.g + emissionCol.b) > 1.35f;
+            if (emissionCol.r + emissionCol.g + emissionCol.b > 0.01f)
+            {
+                mat.EnableKeyword("_EMISSION");
+                mat.SetColor("_EmissionColor", emissionCol);
+            }
+            ProceduralPbrTextures.ApplySmartPbr(mat, surfaceKind, metallic, smoothness, strongEmission);
+            return mat;
         }
 
         private static void AddPartToCombine(List<CombineInstance> list, Mesh cubeMesh, Vector3 localPos, Vector3 scale, Quaternion rot)

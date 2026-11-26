@@ -8,15 +8,39 @@ namespace Shaderwing
     public class PlayerStats : MonoBehaviour
     {
         [Header("Stats")]
+        public bool isUntargetable = false;
+        public float baseMaxHp = 100f;
         public float maxHp = 100f;
         public float currentHp = 100f;
+        public float baseMaxEnergy = 100f;
         public float maxEnergy = 100f;
         public float currentEnergy = 100f;
+        public float baseEnergyRegenPerSec = 6f;
         public float energyRegenPerSec = 6f;
+
+        [Header("Skill Points & Upgrades")]
+        public int skillPoints = 5;
+        public int skill1Level = 0;
+        public int skill2Level = 0;
+        public int skill3Level = 0;
+        public int hpUpgradeLevel = 0;
+        public int energyUpgradeLevel = 0;
+
+        public float Skill1DamageMultiplier => 1f + skill1Level * 0.15f;
+        public float Skill2DamageMultiplier => 1f + skill2Level * 0.15f;
+        public float Skill3DamageMultiplier => 1f + skill3Level * 0.15f;
+        public float SkillDamageMultiplier => 1f + (skill1Level + skill2Level + skill3Level) * 0.05f;
 
         [Header("Currency")]
         public int goldCoins = 0;
         public int diamonds = 0;
+
+        private const string PrefSkillPoints = "Shaderwing_SkillPoints_v2";
+        private const string PrefSkill1Lv = "Shaderwing_Skill1Lv_v2";
+        private const string PrefSkill2Lv = "Shaderwing_Skill2Lv_v2";
+        private const string PrefSkill3Lv = "Shaderwing_Skill3Lv_v2";
+        private const string PrefHpLv = "Shaderwing_HpLv_v2";
+        private const string PrefEnergyLv = "Shaderwing_EnergyLv_v2";
 
         private Texture2D whiteTex;
         private GUIStyle _currencyStyle;
@@ -46,11 +70,113 @@ namespace Shaderwing
 
         private void Awake()
         {
-            currentHp = maxHp;
-            currentEnergy = maxEnergy;
+            baseMaxHp = Mathf.Max(1f, maxHp);
+            baseMaxEnergy = Mathf.Max(1f, maxEnergy);
+            baseEnergyRegenPerSec = Mathf.Max(0.5f, energyRegenPerSec);
+            LoadUpgrades();
+            RecalculateDerivedStats(true);
+
             whiteTex = new Texture2D(1, 1);
             whiteTex.SetPixel(0, 0, Color.white);
             whiteTex.Apply();
+        }
+
+        public void LoadUpgrades()
+        {
+            if (PlayerPrefs.HasKey(PrefSkillPoints))
+            {
+                skillPoints = Mathf.Max(0, PlayerPrefs.GetInt(PrefSkillPoints, 5));
+                skill1Level = Mathf.Max(0, PlayerPrefs.GetInt(PrefSkill1Lv, 0));
+                skill2Level = Mathf.Max(0, PlayerPrefs.GetInt(PrefSkill2Lv, 0));
+                skill3Level = Mathf.Max(0, PlayerPrefs.GetInt(PrefSkill3Lv, 0));
+                hpUpgradeLevel = Mathf.Max(0, PlayerPrefs.GetInt(PrefHpLv, 0));
+                energyUpgradeLevel = Mathf.Max(0, PlayerPrefs.GetInt(PrefEnergyLv, 0));
+            }
+        }
+
+        public void SaveUpgrades()
+        {
+            PlayerPrefs.SetInt(PrefSkillPoints, skillPoints);
+            PlayerPrefs.SetInt(PrefSkill1Lv, skill1Level);
+            PlayerPrefs.SetInt(PrefSkill2Lv, skill2Level);
+            PlayerPrefs.SetInt(PrefSkill3Lv, skill3Level);
+            PlayerPrefs.SetInt(PrefHpLv, hpUpgradeLevel);
+            PlayerPrefs.SetInt(PrefEnergyLv, energyUpgradeLevel);
+            PlayerPrefs.Save();
+        }
+
+        public void RecalculateDerivedStats(bool refillFull = false)
+        {
+            maxHp = baseMaxHp + hpUpgradeLevel * 25f;
+            maxEnergy = baseMaxEnergy + energyUpgradeLevel * 20f;
+            energyRegenPerSec = baseEnergyRegenPerSec + energyUpgradeLevel * 1.2f;
+            if (refillFull)
+            {
+                currentHp = maxHp;
+                currentEnergy = maxEnergy;
+            }
+            else
+            {
+                currentHp = Mathf.Min(currentHp, maxHp);
+                currentEnergy = Mathf.Min(currentEnergy, maxEnergy);
+            }
+        }
+
+        public bool TryUpgradeSkillSlot(int slotIndex)
+        {
+            if (skillPoints <= 0) return false;
+            if (slotIndex == 1) skill1Level++;
+            else if (slotIndex == 2) skill2Level++;
+            else if (slotIndex == 3) skill3Level++;
+            else return false;
+            skillPoints--;
+            SaveUpgrades();
+            return true;
+        }
+
+        public bool TryUpgradeHp()
+        {
+            if (skillPoints <= 0) return false;
+            skillPoints--;
+            hpUpgradeLevel++;
+            RecalculateDerivedStats(false);
+            Heal(25f);
+            SaveUpgrades();
+            return true;
+        }
+
+        public bool TryUpgradeEnergy()
+        {
+            if (skillPoints <= 0) return false;
+            skillPoints--;
+            energyUpgradeLevel++;
+            RecalculateDerivedStats(false);
+            GainEnergy(20f);
+            SaveUpgrades();
+            return true;
+        }
+
+        public void AddSkillPoints(int amount)
+        {
+            if (amount <= 0) return;
+            skillPoints += amount;
+            SaveUpgrades();
+        }
+
+        public int TotalSpentSkillPoints => skill1Level + skill2Level + skill3Level + hpUpgradeLevel + energyUpgradeLevel;
+
+        public void ResetUpgrades()
+        {
+            int refunded = TotalSpentSkillPoints;
+            if (refunded <= 0) return;
+            skillPoints += refunded;
+            skill1Level = 0;
+            skill2Level = 0;
+            skill3Level = 0;
+            hpUpgradeLevel = 0;
+            energyUpgradeLevel = 0;
+            RecalculateDerivedStats(false);
+            SaveUpgrades();
         }
 
         private void Update()
@@ -75,6 +201,7 @@ namespace Shaderwing
 
         public void TakeDamage(float dmg)
         {
+            if (isUntargetable) return;
             currentHp = Mathf.Max(0f, currentHp - dmg);
         }
 

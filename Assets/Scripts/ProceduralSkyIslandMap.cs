@@ -1,6 +1,8 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 
 namespace Shaderwing.Procedural
 {
@@ -25,6 +27,11 @@ namespace Shaderwing.Procedural
         [Header("Tùy chọn")]
         public bool generateColliderForRaycast = true;
         public bool applySunsetAtmosphere = true;
+
+        [Header("Chu Kỳ Trời Sáng - Tối (Ngày / Hoàng Hôn / Đêm Trăng Sao)")]
+        public bool enableDayNightCycle = true;
+        [Range(0f, 1f)] public float timeOfDay = 0.56f; // 0.00=Bình Minh, 0.25=Trưa Nắng, 0.56=Hoàng Hôn, 0.84=Đêm Trăng Sao
+        public float fullDayDurationSeconds = 150f;     // 1 ngày đêm đầy đủ ~2.5 phút (bấm [T] đổi nhanh!)
 
         [Header("Custom Realism Shader")]
         public Shader customVoxelShader;
@@ -106,7 +113,28 @@ namespace Shaderwing.Procedural
 
         private Transform _containerTransform;
         private Transform _debrisContainer;
+        private VolumeProfile _runtimePostProfile;
+        private ColorAdjustments _postColorAdj;
+        private SplitToning _postSplitToning;
         private Dictionary<BlockType, Material> _sharedMats;
+        private Light _mainDirLight;
+        private readonly List<Light> _warmSceneLights = new List<Light>();
+        private readonly List<float> _warmSceneBaseIntensities = new List<float>();
+
+        // Hệ thống Thiên Thể & Bầu Trời Động (Mặt Trời, Mặt Trăng, 180 Ngôi Sao, SkyDome Vertex Color)
+        private Mesh _skyDomeMesh;
+        private Color[] _skyDomeColors;
+        private const int SkyDomeSegs = 24;
+        private const int SkyDomeRings = 12;
+        private Transform _celestialPivot;
+        private Transform _sunVisualTr;
+        private Transform _moonVisualTr;
+        private Material _sunCoreMat;
+        private Material _sunHaloMat;
+        private Material _moonCoreMat;
+        private Material _starFieldMat;
+        private Transform _starFieldTr;
+        private float _lastAppliedTimeOfDay = -1f;
         private GameObject[,] _chunkObjects;
         private List<Mesh>[,] _chunkMeshes;
         private int _chunkStepX, _chunkStepZ;
@@ -158,7 +186,15 @@ namespace Shaderwing.Procedural
                     ProcessExpiredCraterRestores();
                 if (_pendingChunkRebuilds.Count > 0)
                     FlushPendingChunkRebuilds();
+
+                if (enableDayNightCycle && fullDayDurationSeconds > 5f)
+                {
+                    timeOfDay = (timeOfDay + Time.deltaTime / fullDayDurationSeconds) % 1f;
+                }
             }
+
+            if (applySunsetAtmosphere && (enableDayNightCycle || Mathf.Abs(timeOfDay - _lastAppliedTimeOfDay) > 0.0005f))
+                ApplyDayNightState(timeOfDay);
 
             if (_floatingLanterns.Count == 0) return;
             float t = Application.isPlaying ? Time.time : Time.realtimeSinceStartup;
@@ -225,9 +261,24 @@ namespace Shaderwing.Procedural
             _debrisPool.Clear();
             _activeDebrisCount = 0;
             _floatingLanterns.Clear();
+            _warmSceneLights.Clear();
+            _warmSceneBaseIntensities.Clear();
             _containerTransform = null;
             _debrisContainer = null;
             _sharedMats = null;
+            _postColorAdj = null;
+            _postSplitToning = null;
+            _skyDomeMesh = null;
+            _skyDomeColors = null;
+            _celestialPivot = null;
+            _sunVisualTr = null;
+            _moonVisualTr = null;
+            _sunCoreMat = null;
+            _sunHaloMat = null;
+            _moonCoreMat = null;
+            _starFieldMat = null;
+            _starFieldTr = null;
+            _lastAppliedTimeOfDay = -1f;
 
             if (_chunkMeshes != null)
             {
@@ -279,6 +330,13 @@ namespace Shaderwing.Procedural
                 else DestroyImmediate(mat);
             }
             _createdMaterials.Clear();
+
+            if (_runtimePostProfile != null)
+            {
+                if (Application.isPlaying) Destroy(_runtimePostProfile);
+                else DestroyImmediate(_runtimePostProfile);
+                _runtimePostProfile = null;
+            }
         }
 
         private void InitUnitCube()
@@ -1044,14 +1102,21 @@ namespace Shaderwing.Procedural
                     int topH = Mathf.Min(Mathf.RoundToInt(maxH), MaxY);
                     if (topH <= 6) continue;
 
+                    // Đảm bảo nóc đá phía trên Hang Boss Rồng đủ cao và dày khi nâng vòm hang lên cao hơn
+                    bool overDragonCave = cx >= -56 && cx <= -42 && cz >= 45 && cz <= 70;
+                    if (overDragonCave)
+                        topH = Mathf.Min(Mathf.Max(topH, 30), MaxY);
+
                     int baseY = Mathf.Max(GetSurfaceY(cx, cz), 2);
                     MarkBlocked(cx, cz, 0);
 
                     for (int y = baseY; y <= topH; y++)
                     {
-                        // Khoét cổng Hang Boss Rồng khổng lồ (rộng 18m = 9 ô, cao 12m) ở chân núi tuyết
-                        bool inCave = cx >= -54 && cx <= -44 && cz >= 46 && cz <= 68 &&
-                                      y >= 7 && y <= 18 - Mathf.Abs(cx + 49);
+                        // Khoét cổng Hang Boss Rồng khổng lồ (rộng 20m, vòm cong cao 18m: y=7..25) ở chân núi tuyết
+                        int caveDx = Mathf.Abs(cx + 49);
+                        int caveArchTop = 25 - Mathf.RoundToInt(caveDx * caveDx * 0.28f);
+                        bool inCave = caveDx <= 5 && cz >= 46 && cz <= 68 &&
+                                      y >= 7 && y <= caveArchTop;
                         if (inCave)
                         {
                             SetCell(cx, y, cz, BlockType.Air);
@@ -1074,8 +1139,8 @@ namespace Shaderwing.Procedural
             // Ánh lửa rực sáng & đèn đuốc trong Hang Boss Rồng
             for (int cx = -52; cx <= -46; cx += 2)
                 SetCell(cx, 7, 62, BlockType.CaveFireGlow);
-            SetCell(-55, 8, 46, BlockType.LanternGlow);
-            SetCell(-43, 8, 46, BlockType.LanternGlow);
+            SetCell(-55, 11, 46, BlockType.LanternGlow);
+            SetCell(-43, 11, 46, BlockType.LanternGlow);
 
             // Thác nước lớn đổ từ dưới Hang Boss Rồng xuống đầu sông Tây
             for (int y = -1; y <= 12; y++)
@@ -1181,19 +1246,22 @@ namespace Shaderwing.Procedural
             }
             SetCell(tx, ty + 20, tz, BlockType.LanternGlow);
 
-            // 3. Hang Đá Lửa phía Đông Nam (cx = 67, cz = -38 => 134m, -76m)
+            // 3. Hang Đá Lửa phía Đông Nam (cx = 67, cz = -38 => 134m, -76m) — vòm hang cao 13m hùng vĩ
             int rx = 67, rz = -38;
             int ry = Mathf.Max(GetSurfaceY(rx, rz), 4);
             MarkBlocked(rx, rz, 12);
-            for (int cx = rx - 10; cx <= rx + 10; cx++)
+            for (int cx = rx - 11; cx <= rx + 11; cx++)
             {
-                for (int cz = rz - 7; cz <= rz + 8; cz++)
+                for (int cz = rz - 8; cz <= rz + 9; cz++)
                 {
                     float d = Vector2.Distance(new Vector2(cx - rx, cz - rz), Vector2.zero);
-                    int h = Mathf.RoundToInt(14f - d * 0.9f);
+                    int h = Mathf.RoundToInt(21f - d * 0.95f);
+                    if (h <= 0) continue;
+                    int caveDx = Mathf.Abs(cx - rx);
+                    int caveArchTop = ry + 13 - Mathf.RoundToInt(caveDx * caveDx * 0.45f);
                     for (int y = ry - 2; y <= ry + h; y++)
                     {
-                        bool inCave = Mathf.Abs(cx - rx) <= 3 && cz <= rz + 3 && y >= ry && y <= ry + 7 - Mathf.Abs(cx - rx);
+                        bool inCave = caveDx <= 4 && cz <= rz + 4 && y >= ry && y <= caveArchTop;
                         if (inCave)
                         {
                             SetCell(cx, y, cz, BlockType.Air);
@@ -1206,8 +1274,8 @@ namespace Shaderwing.Procedural
             SetCell(rx, ry + 1, rz + 2, BlockType.CaveFireGlow);
             SetCell(rx - 2, ry + 1, rz, BlockType.CaveFireGlow);
             SetCell(rx + 2, ry + 1, rz, BlockType.CaveFireGlow);
-            SetCell(rx - 4, ry + 1, rz - 6, BlockType.LanternGlow);
-            SetCell(rx + 4, ry + 1, rz - 6, BlockType.LanternGlow);
+            SetCell(rx - 5, ry + 3, rz - 6, BlockType.LanternGlow);
+            SetCell(rx + 5, ry + 3, rz - 6, BlockType.LanternGlow);
         }
 
         private void BuildBridgesAndGazebos()
@@ -1579,7 +1647,7 @@ namespace Shaderwing.Procedural
             CreateWarmPointLight(container.transform, "SakuraCanopyLight_Center", new Vector3(0f, 11.8f, 0f), new Color(1f, 0.74f, 0.30f), 30f, 45f);
             CreateWarmPointLight(container.transform, "SakuraCanopyLight_West", new Vector3(-9f, 11.5f, 3f), new Color(1f, 0.70f, 0.34f), 22f, 22f);
             CreateWarmPointLight(container.transform, "SakuraCanopyLight_East", new Vector3(9f, 11.5f, -3f), new Color(1f, 0.72f, 0.32f), 22f, 22f);
-            CreateWarmPointLight(container.transform, "DragonCaveLight", new Vector3(-98f, 12f, 118f), new Color(1f, 0.55f, 0.18f), 45f, 80f);
+            CreateWarmPointLight(container.transform, "DragonCaveLight", new Vector3(-98f, 17f, 118f), new Color(1f, 0.55f, 0.18f), 55f, 90f);
             CreateWarmPointLight(container.transform, "SouthEastCaveLight", new Vector3(134f, 9f, -72f), new Color(1f, 0.58f, 0.20f), 32f, 50f);
             CreateWarmPointLight(container.transform, "GazeboLight", new Vector3(72f, 6f, -92f), new Color(1f, 0.72f, 0.30f), 24f, 26f);
 
@@ -2311,8 +2379,7 @@ namespace Shaderwing.Procedural
                 AddExtraWorldBox(BlockType.Cloud, c + new Vector3(-10f, 4f, 0f), Quaternion.identity, new Vector3(42f, 4.5f, 14f));
             }
 
-            // Mặt trời vuông Voxel hoàng hôn rực sáng ở góc trên phải
-            AddExtraWorldBox(BlockType.SunGlow, new Vector3(180f, 115f, 360f), Quaternion.identity, new Vector3(44f, 44f, 5f));
+            // (Mặt Trời & Mặt Trăng chuyển động quỹ đạo thực được dựng trong CreateSunsetSkyDome)
         }
 
         private void CreateFloatingSkyLanterns(Transform parent, Dictionary<BlockType, Material> sharedMats)
@@ -2434,6 +2501,8 @@ namespace Shaderwing.Procedural
             l.range = range;
             l.intensity = intensity;
             l.shadows = LightShadows.None;
+            _warmSceneLights.Add(l);
+            _warmSceneBaseIntensities.Add(intensity);
         }
 
         private void CreateSunsetSkyDome(Transform parent)
@@ -2441,17 +2510,13 @@ namespace Shaderwing.Procedural
             var skyGo = new GameObject("SunsetSkyDome");
             skyGo.transform.SetParent(parent, false);
 
-            int segs = 24, rings = 12;
+            int segs = SkyDomeSegs, rings = SkyDomeRings;
             float radius = 820f;
-            var verts = new List<Vector3>();
-            var colors = new List<Color>();
-            var tris = new List<int>();
+            var verts = new List<Vector3>((rings + 1) * (segs + 1));
+            var colors = new Color[(rings + 1) * (segs + 1)];
+            var tris = new List<int>(rings * segs * 6);
 
-            Color zenith = new Color(0.54f, 0.38f, 0.84f);
-            Color midSky = new Color(0.98f, 0.50f, 0.62f);
-            Color horizon = new Color(1.0f, 0.74f, 0.36f);
-            Color below = new Color(0.28f, 0.68f, 0.94f); // Xanh đại dương / biển mây phía dưới giống Ảnh 1!
-
+            int idx = 0;
             for (int r = 0; r <= rings; r++)
             {
                 float v = (float)r / rings;
@@ -2459,15 +2524,11 @@ namespace Shaderwing.Procedural
                 float y = Mathf.Cos(phi) * radius;
                 float rad = Mathf.Sin(phi) * radius;
 
-                Color c = v < 0.35f ? Color.Lerp(zenith, midSky, v / 0.35f)
-                        : v < 0.53f ? Color.Lerp(midSky, horizon, (v - 0.35f) / 0.18f)
-                        : Color.Lerp(horizon, below, (v - 0.53f) / 0.47f);
-
                 for (int s = 0; s <= segs; s++)
                 {
                     float theta = (float)s / segs * Mathf.PI * 2f;
                     verts.Add(new Vector3(Mathf.Cos(theta) * rad, y, Mathf.Sin(theta) * rad));
-                    colors.Add(c);
+                    colors[idx++] = Color.white;
                 }
             }
 
@@ -2484,22 +2545,165 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            var mesh = new Mesh { name = "SunsetSkyDomeMesh" };
-            mesh.SetVertices(verts);
-            mesh.SetColors(colors);
-            mesh.SetTriangles(tris, 0);
-            _createdMeshes.Add(mesh);
+            _skyDomeColors = colors;
+            _skyDomeMesh = new Mesh { name = "DynamicDayNightSkyDomeMesh" };
+            _skyDomeMesh.MarkDynamic();
+            _skyDomeMesh.SetVertices(verts);
+            _skyDomeMesh.SetColors(_skyDomeColors);
+            _skyDomeMesh.SetTriangles(tris, 0);
+            _createdMeshes.Add(_skyDomeMesh);
 
-            skyGo.AddComponent<MeshFilter>().sharedMesh = mesh;
+            skyGo.AddComponent<MeshFilter>().sharedMesh = _skyDomeMesh;
             var mr = skyGo.AddComponent<MeshRenderer>();
             Shader skyShader = Shader.Find("Universal Render Pipeline/Particles/Unlit")
                                ?? Shader.Find("Sprites/Default")
                                ?? Shader.Find("Universal Render Pipeline/Unlit");
-            var skyMat = new Material(skyShader) { name = "Mat_SunsetSkyDome" };
+            var skyMat = new Material(skyShader) { name = "Mat_DynamicSkyDome" };
             _createdMaterials.Add(skyMat);
             mr.sharedMaterial = skyMat;
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             mr.receiveShadows = false;
+
+            // Hệ Thiên Thể (Mặt Trời + Mặt Trăng Bạc + Vòm 180 Ngôi Sao Lấp Lánh)
+            CreateCelestialBodiesAndStars(parent);
+        }
+
+        private void CreateCelestialBodiesAndStars(Transform parent)
+        {
+            Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+
+            var pivotGo = new GameObject("CelestialOrbitPivot");
+            pivotGo.transform.SetParent(parent, false);
+            _celestialPivot = pivotGo.transform;
+
+            // 1. MẶT TRỜI (Lõi phát sáng chói + Quầng sáng rộng) bay theo quỹ đạo vòng cung trên vòm trời
+            var sunRoot = new GameObject("DynamicSun");
+            sunRoot.transform.SetParent(_celestialPivot, false);
+            _sunVisualTr = sunRoot.transform;
+
+            var sunCore = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            sunCore.name = "SunCore";
+            if (Application.isPlaying) Destroy(sunCore.GetComponent<Collider>());
+            else DestroyImmediate(sunCore.GetComponent<Collider>());
+            sunCore.transform.SetParent(sunRoot.transform, false);
+            sunCore.transform.localScale = Vector3.one * 44f;
+            _sunCoreMat = new Material(unlit) { name = "Mat_DynamicSunCore" };
+            _createdMaterials.Add(_sunCoreMat);
+            var sunCoreMr = sunCore.GetComponent<MeshRenderer>();
+            sunCoreMr.sharedMaterial = _sunCoreMat;
+            sunCoreMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            sunCoreMr.receiveShadows = false;
+
+            var sunHalo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            sunHalo.name = "SunHalo";
+            if (Application.isPlaying) Destroy(sunHalo.GetComponent<Collider>());
+            else DestroyImmediate(sunHalo.GetComponent<Collider>());
+            sunHalo.transform.SetParent(sunRoot.transform, false);
+            sunHalo.transform.localScale = Vector3.one * 86f;
+            _sunHaloMat = CreateTransparentSkyMat(unlit, new Color(1.0f, 0.78f, 0.35f, 0.28f), true);
+            _createdMaterials.Add(_sunHaloMat);
+            var sunHaloMr = sunHalo.GetComponent<MeshRenderer>();
+            sunHaloMr.sharedMaterial = _sunHaloMat;
+            sunHaloMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            sunHaloMr.receiveShadows = false;
+
+            // 2. MẶT TRĂNG BẠC (Đối diện 180° với Mặt Trời — tỏa ánh xanh bạc huyền ảo vào ban đêm!)
+            var moonRoot = new GameObject("DynamicMoon");
+            moonRoot.transform.SetParent(_celestialPivot, false);
+            _moonVisualTr = moonRoot.transform;
+
+            var moonCore = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            moonCore.name = "MoonCore";
+            if (Application.isPlaying) Destroy(moonCore.GetComponent<Collider>());
+            else DestroyImmediate(moonCore.GetComponent<Collider>());
+            moonCore.transform.SetParent(moonRoot.transform, false);
+            moonCore.transform.localScale = Vector3.one * 34f;
+            _moonCoreMat = new Material(unlit) { name = "Mat_DynamicMoonCore" };
+            _moonCoreMat.SetColor("_BaseColor", new Color(1.85f, 2.05f, 2.45f, 1f));
+            _moonCoreMat.color = new Color(1.85f, 2.05f, 2.45f, 1f);
+            _createdMaterials.Add(_moonCoreMat);
+            var moonCoreMr = moonCore.GetComponent<MeshRenderer>();
+            moonCoreMr.sharedMaterial = _moonCoreMat;
+            moonCoreMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            moonCoreMr.receiveShadows = false;
+
+            var moonHalo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            moonHalo.name = "MoonHalo";
+            if (Application.isPlaying) Destroy(moonHalo.GetComponent<Collider>());
+            else DestroyImmediate(moonHalo.GetComponent<Collider>());
+            moonHalo.transform.SetParent(moonRoot.transform, false);
+            moonHalo.transform.localScale = Vector3.one * 74f;
+            var moonHaloMat = CreateTransparentSkyMat(unlit, new Color(0.45f, 0.68f, 1.0f, 0.24f), true);
+            _createdMaterials.Add(moonHaloMat);
+            var moonHaloMr = moonHalo.GetComponent<MeshRenderer>();
+            moonHaloMr.sharedMaterial = moonHaloMat;
+            moonHaloMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            moonHaloMr.receiveShadows = false;
+
+            // 3. VÒM 180 NGÔI SAO LẤP LÁNH (1 Mesh gộp duy nhất = 1 Draw Call siêu nhẹ!)
+            var starsGo = new GameObject("NightStarField");
+            starsGo.transform.SetParent(parent, false);
+            _starFieldTr = starsGo.transform;
+
+            const int starCount = 180;
+            var sVerts = new List<Vector3>(starCount * 4);
+            var sTris = new List<int>(starCount * 6);
+            System.Random rng = new System.Random(20261125);
+            for (int i = 0; i < starCount; i++)
+            {
+                float az = (float)(rng.NextDouble() * Mathf.PI * 2.0);
+                float elev = Mathf.Lerp(0.14f, Mathf.PI * 0.48f, (float)rng.NextDouble());
+                float dist = 735f;
+                Vector3 dir = new Vector3(
+                    Mathf.Cos(elev) * Mathf.Cos(az),
+                    Mathf.Sin(elev),
+                    Mathf.Cos(elev) * Mathf.Sin(az));
+                Vector3 center = dir * dist;
+
+                Vector3 right = Vector3.Cross(Vector3.up, dir).normalized;
+                if (right.sqrMagnitude < 0.001f) right = Vector3.right;
+                Vector3 up = Vector3.Cross(dir, right).normalized;
+
+                float sz = (i % 7 == 0) ? 4.4f : (i % 3 == 0 ? 2.8f : 1.8f);
+                int b = sVerts.Count;
+                sVerts.Add(center - right * sz);
+                sVerts.Add(center + up * sz);
+                sVerts.Add(center + right * sz);
+                sVerts.Add(center - up * sz);
+                sTris.Add(b); sTris.Add(b + 1); sTris.Add(b + 2);
+                sTris.Add(b); sTris.Add(b + 2); sTris.Add(b + 3);
+            }
+
+            var starMesh = new Mesh { name = "NightStarFieldMesh" };
+            starMesh.SetVertices(sVerts);
+            starMesh.SetTriangles(sTris, 0);
+            starMesh.RecalculateBounds();
+            _createdMeshes.Add(starMesh);
+
+            starsGo.AddComponent<MeshFilter>().sharedMesh = starMesh;
+            _starFieldMat = CreateTransparentSkyMat(unlit, new Color(1.5f, 1.75f, 2.2f, 0f), true);
+            _createdMaterials.Add(_starFieldMat);
+            var starMr = starsGo.AddComponent<MeshRenderer>();
+            starMr.sharedMaterial = _starFieldMat;
+            starMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            starMr.receiveShadows = false;
+        }
+
+        private static Material CreateTransparentSkyMat(Shader shader, Color col, bool additive)
+        {
+            var mat = new Material(shader);
+            mat.SetFloat("_Surface", 1f);
+            mat.SetFloat("_Blend", additive ? 2f : 0f);
+            if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            mat.SetInt("_DstBlend", (int)(additive ? BlendMode.One : BlendMode.OneMinusSrcAlpha));
+            mat.SetInt("_ZWrite", 0);
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = (int)RenderQueue.Transparent;
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
+            mat.color = col;
+            return mat;
         }
 
         private Mesh CreateUnitQuadMesh()
@@ -2585,20 +2789,16 @@ namespace Shaderwing.Procedural
         {
             var mat = new Material(shader) { name = $"Mat_{type}" };
 
-            if (mat.HasProperty("_Smoothness"))
-                mat.SetFloat("_Smoothness", 0.14f);
-            if (mat.HasProperty("_GridScale"))
-                mat.SetFloat("_GridScale", cellSizeXZ);
-            if (mat.HasProperty("_GrainStrength"))
-                mat.SetFloat("_GrainStrength", 0.10f);
-            if (mat.HasProperty("_GrainScale"))
-                mat.SetFloat("_GrainScale", 3.5f);
-            if (mat.HasProperty("_EdgeDarken"))
-                mat.SetFloat("_EdgeDarken", 0.10f);
-            if (mat.HasProperty("_RimStrength"))
-                mat.SetFloat("_RimStrength", 0.22f);
-            if (mat.HasProperty("_IsWater"))
-                mat.SetFloat("_IsWater", 0.0f);
+            // Mặc định chất liệu lì thực tế (hết bóng nhựa!), chỉ nước & tinh thể mới có phản xạ bóng cao
+            SetPropIfPresent(mat, "_Smoothness", 0.06f);
+            SetPropIfPresent(mat, "_GridScale", cellSizeXZ);
+            SetPropIfPresent(mat, "_GrainStrength", 0.16f);
+            SetPropIfPresent(mat, "_GrainScale", 2.4f);
+            SetPropIfPresent(mat, "_BumpStrength", 0.48f);
+            SetPropIfPresent(mat, "_EdgeDarken", 0.14f);
+            SetPropIfPresent(mat, "_RimStrength", 0.05f);
+            SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+            SetPropIfPresent(mat, "_IsWater", 0.0f);
             if (mat.HasProperty("_EmissionColor"))
                 mat.SetColor("_EmissionColor", Color.black);
 
@@ -2606,211 +2806,312 @@ namespace Shaderwing.Procedural
             switch (type)
             {
                 case BlockType.Grass:
-                    baseCol = new Color(0.38f, 0.72f, 0.20f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.12f);
-                    SetPropIfPresent(mat, "_GrainScale", 3.6f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.09f);
+                    baseCol = new Color(0.32f, 0.56f, 0.21f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.05f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.18f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.6f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.45f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.11f);
+                    SetPropIfPresent(mat, "_RimStrength", 0.08f);
                     break;
                 case BlockType.GrassLight:
-                    baseCol = new Color(0.52f, 0.82f, 0.24f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.12f);
-                    SetPropIfPresent(mat, "_GrainScale", 3.6f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.09f);
+                    baseCol = new Color(0.45f, 0.65f, 0.25f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.05f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.18f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.6f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.42f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.10f);
+                    SetPropIfPresent(mat, "_RimStrength", 0.09f);
                     break;
                 case BlockType.GrassDark:
-                    baseCol = new Color(0.26f, 0.58f, 0.16f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.12f);
-                    SetPropIfPresent(mat, "_GrainScale", 3.6f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.09f);
+                    baseCol = new Color(0.22f, 0.44f, 0.17f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.19f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.8f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.48f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.12f);
                     break;
                 case BlockType.DirtPath:
-                    baseCol = new Color(0.88f, 0.63f, 0.33f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.13f);
-                    SetPropIfPresent(mat, "_GrainScale", 4.0f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.08f);
+                    baseCol = new Color(0.68f, 0.50f, 0.31f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.05f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.20f);
+                    SetPropIfPresent(mat, "_GrainScale", 3.1f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.58f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.11f);
                     break;
                 case BlockType.DirtRim:
-                    baseCol = new Color(0.60f, 0.39f, 0.22f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.13f);
-                    SetPropIfPresent(mat, "_GrainScale", 4.0f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.08f);
+                    baseCol = new Color(0.46f, 0.31f, 0.19f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.22f);
+                    SetPropIfPresent(mat, "_GrainScale", 3.0f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.65f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.14f);
                     break;
                 case BlockType.RedMesa:
-                    baseCol = new Color(0.86f, 0.42f, 0.18f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.16f);
-                    SetPropIfPresent(mat, "_GrainScale", 2.8f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.14f);
+                    baseCol = new Color(0.71f, 0.35f, 0.19f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.06f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.23f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.2f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.72f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.17f);
                     break;
                 case BlockType.RedMesaDark:
-                    baseCol = new Color(0.72f, 0.30f, 0.12f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.16f);
-                    SetPropIfPresent(mat, "_GrainScale", 2.8f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.14f);
+                    baseCol = new Color(0.54f, 0.24f, 0.14f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.05f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.24f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.2f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.75f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.18f);
                     break;
                 case BlockType.Sand:
-                    baseCol = new Color(0.94f, 0.84f, 0.54f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.13f);
-                    SetPropIfPresent(mat, "_GrainScale", 4.0f);
+                    baseCol = new Color(0.79f, 0.69f, 0.47f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 3.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.07f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.16f);
+                    SetPropIfPresent(mat, "_GrainScale", 3.6f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.34f);
                     SetPropIfPresent(mat, "_EdgeDarken", 0.08f);
                     break;
                 case BlockType.Stone:
-                    baseCol = new Color(0.56f, 0.52f, 0.62f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.16f);
-                    SetPropIfPresent(mat, "_GrainScale", 2.8f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.14f);
+                    baseCol = new Color(0.46f, 0.44f, 0.50f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.09f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.22f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.3f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.74f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.18f);
                     break;
                 case BlockType.StoneDark:
-                    baseCol = new Color(0.42f, 0.39f, 0.49f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.16f);
-                    SetPropIfPresent(mat, "_GrainScale", 2.8f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.14f);
+                    baseCol = new Color(0.32f, 0.31f, 0.38f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.08f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.24f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.3f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.78f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.19f);
                     break;
                 case BlockType.StoneLight:
-                    baseCol = new Color(0.76f, 0.73f, 0.78f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.16f);
-                    SetPropIfPresent(mat, "_GrainScale", 2.8f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.14f);
+                    baseCol = new Color(0.64f, 0.62f, 0.66f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.10f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.20f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.4f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.65f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.16f);
                     break;
                 case BlockType.Snow:
-                    baseCol = new Color(0.98f, 0.98f, 1.0f);
-                    SetPropIfPresent(mat, "_Smoothness", 0.35f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.06f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.06f);
+                    baseCol = new Color(0.88f, 0.91f, 0.96f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 3.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.16f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.09f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.8f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.28f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.07f);
                     break;
                 case BlockType.CrystalPurple:
-                    baseCol = new Color(0.66f, 0.26f, 0.92f);
+                    baseCol = new Color(0.56f, 0.22f, 0.84f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 3.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.78f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.35f);
                     mat.EnableKeyword("_EMISSION");
                     mat.SetColor("_EmissionColor", new Color(0.45f, 0.12f, 0.75f));
                     break;
                 case BlockType.Wood:
-                    baseCol = new Color(0.66f, 0.40f, 0.19f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.14f);
-                    SetPropIfPresent(mat, "_GrainScale", 4.2f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.13f);
+                    baseCol = new Color(0.50f, 0.31f, 0.17f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 2.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.07f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.22f);
+                    SetPropIfPresent(mat, "_GrainScale", 3.2f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.70f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.16f);
                     break;
                 case BlockType.WoodDark:
-                    baseCol = new Color(0.42f, 0.23f, 0.12f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.14f);
-                    SetPropIfPresent(mat, "_GrainScale", 4.2f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.13f);
+                    baseCol = new Color(0.32f, 0.19f, 0.11f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 2.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.06f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.23f);
+                    SetPropIfPresent(mat, "_GrainScale", 3.2f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.74f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.17f);
                     break;
                 case BlockType.RoofTile:
-                    baseCol = new Color(0.64f, 0.24f, 0.20f);
+                    baseCol = new Color(0.54f, 0.22f, 0.18f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 0.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.12f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.55f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.18f);
                     break;
                 case BlockType.SailWhite:
-                    baseCol = new Color(0.99f, 0.95f, 0.86f);
+                    baseCol = new Color(0.88f, 0.84f, 0.76f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 4.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.15f);
                     break;
                 case BlockType.Water:
-                    baseCol = new Color(0.14f, 0.60f, 0.98f);
+                    baseCol = new Color(0.11f, 0.46f, 0.72f);
                     SetPropIfPresent(mat, "_IsWater", 1.0f);
-                    SetPropIfPresent(mat, "_Smoothness", 0.92f);
-                    SetPropIfPresent(mat, "_WaterWaveSpeed", 1.9f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.90f);
+                    SetPropIfPresent(mat, "_WaterWaveSpeed", 1.85f);
                     SetPropIfPresent(mat, "_EdgeDarken", 0.0f);
+                    SetPropIfPresent(mat, "_RimStrength", 0.0f);
                     break;
                 case BlockType.WaterFoam:
-                    baseCol = new Color(0.84f, 0.96f, 1.0f);
+                    baseCol = new Color(0.80f, 0.90f, 0.95f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 4.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.10f);
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(0.12f, 0.18f, 0.24f));
+                    mat.SetColor("_EmissionColor", new Color(0.08f, 0.12f, 0.16f));
                     break;
                 case BlockType.SakuraLeaf:
-                    baseCol = new Color(0.98f, 0.48f, 0.73f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.08f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.06f);
-                    SetPropIfPresent(mat, "_RimStrength", 0.38f);
+                    baseCol = new Color(0.88f, 0.46f, 0.66f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.14f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.36f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.08f);
+                    SetPropIfPresent(mat, "_RimStrength", 0.22f);
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(0.18f, 0.05f, 0.11f));
+                    mat.SetColor("_EmissionColor", new Color(0.10f, 0.03f, 0.06f));
                     break;
                 case BlockType.SakuraLeafLight:
-                    baseCol = new Color(1.0f, 0.76f, 0.88f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.07f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.05f);
-                    SetPropIfPresent(mat, "_RimStrength", 0.46f);
-                    mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(0.30f, 0.14f, 0.18f));
-                    break;
-                case BlockType.SakuraLeafDeep:
-                    baseCol = new Color(0.84f, 0.24f, 0.54f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.09f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.07f);
-                    SetPropIfPresent(mat, "_RimStrength", 0.30f);
-                    mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(0.11f, 0.02f, 0.06f));
-                    break;
-                case BlockType.GreenLeaf:
-                    baseCol = new Color(0.26f, 0.62f, 0.18f);
+                    baseCol = new Color(0.94f, 0.70f, 0.80f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
                     SetPropIfPresent(mat, "_GrainStrength", 0.12f);
-                    SetPropIfPresent(mat, "_GrainScale", 3.6f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.09f);
-                    break;
-                case BlockType.GreenLeafDark:
-                    baseCol = new Color(0.16f, 0.46f, 0.14f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.12f);
-                    SetPropIfPresent(mat, "_GrainScale", 3.6f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.09f);
-                    break;
-                case BlockType.PineLeaf:
-                    baseCol = new Color(0.14f, 0.42f, 0.20f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.12f);
-                    SetPropIfPresent(mat, "_GrainScale", 3.6f);
-                    SetPropIfPresent(mat, "_EdgeDarken", 0.09f);
-                    break;
-                case BlockType.VineGreen:
-                    baseCol = new Color(0.28f, 0.56f, 0.20f);
-                    SetPropIfPresent(mat, "_GrainStrength", 0.10f);
-                    SetPropIfPresent(mat, "_GrainScale", 3.8f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.30f);
                     SetPropIfPresent(mat, "_EdgeDarken", 0.06f);
                     SetPropIfPresent(mat, "_RimStrength", 0.26f);
+                    mat.EnableKeyword("_EMISSION");
+                    mat.SetColor("_EmissionColor", new Color(0.14f, 0.06f, 0.09f));
+                    break;
+                case BlockType.SakuraLeafDeep:
+                    baseCol = new Color(0.72f, 0.24f, 0.48f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.15f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.38f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.09f);
+                    SetPropIfPresent(mat, "_RimStrength", 0.18f);
+                    mat.EnableKeyword("_EMISSION");
+                    mat.SetColor("_EmissionColor", new Color(0.06f, 0.01f, 0.04f));
+                    break;
+                case BlockType.GreenLeaf:
+                    baseCol = new Color(0.24f, 0.49f, 0.19f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.18f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.9f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.46f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.12f);
+                    SetPropIfPresent(mat, "_RimStrength", 0.12f);
+                    break;
+                case BlockType.GreenLeafDark:
+                    baseCol = new Color(0.15f, 0.36f, 0.15f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.18f);
+                    SetPropIfPresent(mat, "_GrainScale", 2.9f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.48f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.12f);
+                    SetPropIfPresent(mat, "_RimStrength", 0.10f);
+                    break;
+                case BlockType.PineLeaf:
+                    baseCol = new Color(0.14f, 0.34f, 0.20f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.18f);
+                    SetPropIfPresent(mat, "_GrainScale", 3.0f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.48f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.12f);
+                    break;
+                case BlockType.VineGreen:
+                    baseCol = new Color(0.24f, 0.46f, 0.19f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.04f);
+                    SetPropIfPresent(mat, "_GrainStrength", 0.15f);
+                    SetPropIfPresent(mat, "_GrainScale", 3.2f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.35f);
+                    SetPropIfPresent(mat, "_EdgeDarken", 0.08f);
+                    SetPropIfPresent(mat, "_RimStrength", 0.14f);
                     break;
                 case BlockType.Cloud:
-                    baseCol = new Color(1.0f, 0.92f, 0.94f);
+                    baseCol = new Color(0.95f, 0.89f, 0.90f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 4.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.0f);
                     SetPropIfPresent(mat, "_GrainStrength", 0.0f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.0f);
                     SetPropIfPresent(mat, "_EdgeDarken", 0.0f);
                     SetPropIfPresent(mat, "_RimStrength", 0.0f);
                     break;
                 case BlockType.CloudPink:
-                    baseCol = new Color(1.0f, 0.70f, 0.68f);
+                    baseCol = new Color(0.92f, 0.68f, 0.66f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 4.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.0f);
                     SetPropIfPresent(mat, "_GrainStrength", 0.0f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.0f);
                     SetPropIfPresent(mat, "_EdgeDarken", 0.0f);
                     SetPropIfPresent(mat, "_RimStrength", 0.0f);
                     break;
                 case BlockType.FlowerYellow:
-                    baseCol = new Color(1.0f, 0.90f, 0.18f);
+                    baseCol = new Color(0.94f, 0.80f, 0.22f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.05f);
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(0.28f, 0.22f, 0.02f));
+                    mat.SetColor("_EmissionColor", new Color(0.16f, 0.12f, 0.02f));
                     break;
                 case BlockType.FlowerPink:
-                    baseCol = new Color(1.0f, 0.42f, 0.72f);
+                    baseCol = new Color(0.92f, 0.42f, 0.66f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.05f);
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(0.25f, 0.06f, 0.15f));
+                    mat.SetColor("_EmissionColor", new Color(0.14f, 0.04f, 0.08f));
                     break;
                 case BlockType.FlowerWhite:
-                    baseCol = new Color(1.0f, 0.99f, 0.96f);
+                    baseCol = new Color(0.93f, 0.92f, 0.88f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 1.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.05f);
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(0.15f, 0.15f, 0.15f));
+                    mat.SetColor("_EmissionColor", new Color(0.08f, 0.08f, 0.08f));
                     break;
                 case BlockType.LanternGlow:
                     baseCol = new Color(1.0f, 0.84f, 0.26f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 4.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.0f);
                     SetPropIfPresent(mat, "_GrainStrength", 0.0f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.0f);
                     SetPropIfPresent(mat, "_EdgeDarken", 0.0f);
                     SetPropIfPresent(mat, "_RimStrength", 0.0f);
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(4.0f, 2.3f, 0.45f));
+                    mat.SetColor("_EmissionColor", new Color(3.2f, 1.85f, 0.38f));
                     break;
                 case BlockType.CaveFireGlow:
                     baseCol = new Color(1.0f, 0.52f, 0.10f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 4.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.0f);
                     SetPropIfPresent(mat, "_GrainStrength", 0.0f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.0f);
                     SetPropIfPresent(mat, "_EdgeDarken", 0.0f);
                     SetPropIfPresent(mat, "_RimStrength", 0.0f);
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(4.4f, 1.6f, 0.25f));
+                    mat.SetColor("_EmissionColor", new Color(3.6f, 1.35f, 0.22f));
                     break;
                 case BlockType.SunGlow:
-                    baseCol = new Color(1.0f, 0.96f, 0.78f);
+                    baseCol = new Color(1.0f, 0.95f, 0.78f);
+                    SetPropIfPresent(mat, "_MaterialStyle", 4.0f);
+                    SetPropIfPresent(mat, "_Smoothness", 0.0f);
                     SetPropIfPresent(mat, "_GrainStrength", 0.0f);
+                    SetPropIfPresent(mat, "_BumpStrength", 0.0f);
                     SetPropIfPresent(mat, "_EdgeDarken", 0.0f);
                     SetPropIfPresent(mat, "_RimStrength", 0.0f);
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(4.8f, 3.3f, 1.5f));
+                    mat.SetColor("_EmissionColor", new Color(4.2f, 2.8f, 1.25f));
                     break;
             }
 
@@ -2830,14 +3131,384 @@ namespace Shaderwing.Procedural
         {
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogColor = new Color(0.98f, 0.72f, 0.74f);
-            RenderSettings.fogStartDistance = 320f;
-            RenderSettings.fogEndDistance = 760f;
-
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.92f, 0.62f, 0.82f);
-            RenderSettings.ambientEquatorColor = new Color(1.0f, 0.76f, 0.54f);
-            RenderSettings.ambientGroundColor = new Color(0.50f, 0.38f, 0.48f);
+
+            // Tìm ánh nắng chính (Directional Light)
+            _mainDirLight = null;
+            var lights = FindObjectsByType<Light>();
+            for (int i = 0; i < lights.Length; i++)
+            {
+                var l = lights[i];
+                if (l != null && l.type == LightType.Directional)
+                {
+                    _mainDirLight = l;
+                    _mainDirLight.shadows = LightShadows.Soft;
+                    _mainDirLight.shadowStrength = 0.78f;
+                    _mainDirLight.shadowBias = 0.04f;
+                    _mainDirLight.shadowNormalBias = 0.35f;
+                    break;
+                }
+            }
+
+            // Gắn Global Cinematic Post-Processing Volume (ACES + Color Grading + Split Toning Nóng/Lạnh)
+            if (_containerTransform != null)
+            {
+                var volGo = new GameObject("__CinematicPostVolume");
+                volGo.hideFlags = HideFlags.DontSave;
+                volGo.transform.SetParent(_containerTransform, false);
+
+                var vol = volGo.AddComponent<Volume>();
+                vol.isGlobal = true;
+                vol.priority = 10f;
+
+                _runtimePostProfile = ScriptableObject.CreateInstance<VolumeProfile>();
+                _runtimePostProfile.hideFlags = HideFlags.DontSave;
+
+                var tm = _runtimePostProfile.Add<Tonemapping>(true);
+                tm.mode.Override(TonemappingMode.ACES);
+
+                _postColorAdj = _runtimePostProfile.Add<ColorAdjustments>(true);
+                _postColorAdj.postExposure.Override(0.06f);
+                _postColorAdj.contrast.Override(12f);
+                _postColorAdj.saturation.Override(-7f);
+
+                _postSplitToning = _runtimePostProfile.Add<SplitToning>(true);
+                _postSplitToning.shadows.Override(new Color(0.42f, 0.45f, 0.58f, 1f));
+                _postSplitToning.highlights.Override(new Color(0.62f, 0.54f, 0.45f, 1f));
+                _postSplitToning.balance.Override(-10f);
+
+                var bloom = _runtimePostProfile.Add<Bloom>(true);
+                bloom.threshold.Override(1.18f);
+                bloom.intensity.Override(0.36f);
+                bloom.scatter.Override(0.58f);
+                bloom.highQualityFiltering.Override(true);
+
+                var vig = _runtimePostProfile.Add<Vignette>(true);
+                vig.intensity.Override(0.22f);
+                vig.smoothness.Override(0.42f);
+
+                vol.sharedProfile = _runtimePostProfile;
+            }
+
+            _lastAppliedTimeOfDay = -1f;
+            ApplyDayNightState(timeOfDay);
+        }
+
+        private struct TimeKeyColor
+        {
+            public float Time;
+            public Color Zenith, MidSky, Horizon, Below;
+            public Color Fog, AmbSky, AmbEq, AmbGround;
+            public Color LightColor;
+            public float LightIntensity;
+            public Color CloudMain, CloudAccent;
+            public float NightFactor;
+        }
+
+        private static readonly TimeKeyColor[] DayNightKeys =
+        {
+            // 0.00 — BÌNH MINH (06:00)
+            new TimeKeyColor
+            {
+                Time = 0.00f,
+                Zenith = new Color(0.22f, 0.36f, 0.68f),
+                MidSky = new Color(0.84f, 0.56f, 0.64f),
+                Horizon = new Color(1.00f, 0.78f, 0.52f),
+                Below = new Color(0.34f, 0.54f, 0.76f),
+                Fog = new Color(0.86f, 0.70f, 0.68f),
+                AmbSky = new Color(0.56f, 0.56f, 0.72f),
+                AmbEq = new Color(0.84f, 0.66f, 0.56f),
+                AmbGround = new Color(0.24f, 0.20f, 0.26f),
+                LightColor = new Color(1.00f, 0.86f, 0.68f),
+                LightIntensity = 1.25f,
+                CloudMain = new Color(0.98f, 0.91f, 0.88f),
+                CloudAccent = new Color(0.96f, 0.74f, 0.72f),
+                NightFactor = 0.18f
+            },
+            // 0.25 — BAN NGÀY NẮNG TRONG (12:00)
+            new TimeKeyColor
+            {
+                Time = 0.25f,
+                Zenith = new Color(0.16f, 0.46f, 0.90f),
+                MidSky = new Color(0.42f, 0.72f, 0.98f),
+                Horizon = new Color(0.76f, 0.90f, 1.00f),
+                Below = new Color(0.30f, 0.64f, 0.90f),
+                Fog = new Color(0.74f, 0.86f, 0.96f),
+                AmbSky = new Color(0.56f, 0.74f, 0.96f),
+                AmbEq = new Color(0.72f, 0.80f, 0.86f),
+                AmbGround = new Color(0.26f, 0.28f, 0.26f),
+                LightColor = new Color(1.00f, 0.97f, 0.90f),
+                LightIntensity = 1.60f,
+                CloudMain = new Color(0.98f, 0.99f, 1.00f),
+                CloudAccent = new Color(0.86f, 0.92f, 0.98f),
+                NightFactor = 0.00f
+            },
+            // 0.56 — HOÀNG HÔN RỰC RỠ (17:45)
+            new TimeKeyColor
+            {
+                Time = 0.56f,
+                Zenith = new Color(0.42f, 0.28f, 0.68f),
+                MidSky = new Color(0.92f, 0.44f, 0.54f),
+                Horizon = new Color(1.00f, 0.68f, 0.34f),
+                Below = new Color(0.26f, 0.52f, 0.76f),
+                Fog = new Color(0.78f, 0.56f, 0.60f),
+                AmbSky = new Color(0.56f, 0.44f, 0.62f),
+                AmbEq = new Color(0.78f, 0.54f, 0.44f),
+                AmbGround = new Color(0.20f, 0.16f, 0.24f),
+                LightColor = new Color(1.00f, 0.84f, 0.66f),
+                LightIntensity = 1.42f,
+                CloudMain = new Color(0.95f, 0.87f, 0.86f),
+                CloudAccent = new Color(0.92f, 0.64f, 0.62f),
+                NightFactor = 0.22f
+            },
+            // 0.72 — CHẬP TỐI DỊU MÁT (19:30)
+            new TimeKeyColor
+            {
+                Time = 0.72f,
+                Zenith = new Color(0.06f, 0.08f, 0.24f),
+                MidSky = new Color(0.18f, 0.14f, 0.36f),
+                Horizon = new Color(0.42f, 0.24f, 0.40f),
+                Below = new Color(0.06f, 0.10f, 0.22f),
+                Fog = new Color(0.18f, 0.16f, 0.30f),
+                AmbSky = new Color(0.22f, 0.24f, 0.44f),
+                AmbEq = new Color(0.28f, 0.22f, 0.36f),
+                AmbGround = new Color(0.10f, 0.10f, 0.16f),
+                LightColor = new Color(0.68f, 0.76f, 1.00f),
+                LightIntensity = 0.68f,
+                CloudMain = new Color(0.32f, 0.30f, 0.44f),
+                CloudAccent = new Color(0.44f, 0.28f, 0.42f),
+                NightFactor = 0.78f
+            },
+            // 0.86 — ĐÊM HUYỀN ẢO TRĂNG SAO (00:00)
+            new TimeKeyColor
+            {
+                Time = 0.86f,
+                Zenith = new Color(0.02f, 0.04f, 0.12f),
+                MidSky = new Color(0.05f, 0.09f, 0.22f),
+                Horizon = new Color(0.10f, 0.16f, 0.32f),
+                Below = new Color(0.02f, 0.05f, 0.14f),
+                Fog = new Color(0.08f, 0.12f, 0.24f),
+                AmbSky = new Color(0.16f, 0.24f, 0.42f),
+                AmbEq = new Color(0.15f, 0.20f, 0.34f),
+                AmbGround = new Color(0.08f, 0.10f, 0.16f),
+                LightColor = new Color(0.62f, 0.78f, 1.00f),
+                LightIntensity = 0.62f,
+                CloudMain = new Color(0.22f, 0.28f, 0.44f),
+                CloudAccent = new Color(0.18f, 0.22f, 0.36f),
+                NightFactor = 1.00f
+            }
+        };
+
+        /// <summary>
+        /// Chuyển nhanh sang thời khắc tiếp theo (Hoàng Hôn -> Đêm Trăng Sao -> Bình Minh -> Trưa Nắng) khi bấm phím [T] hoặc nút HUD.
+        /// </summary>
+        public string CycleTimeOfDayPreset()
+        {
+            float t = Mathf.Repeat(timeOfDay, 1f);
+            string label;
+            if (t < 0.15f)
+            {
+                timeOfDay = 0.25f;
+                label = "BAN NGÀY NẮNG TRONG (12:00)";
+            }
+            else if (t < 0.45f)
+            {
+                timeOfDay = 0.56f;
+                label = "HOÀNG HÔN RỰC RỠ (17:45)";
+            }
+            else if (t < 0.75f)
+            {
+                timeOfDay = 0.86f;
+                label = "ĐÊM TRĂNG SAO (00:00)";
+            }
+            else
+            {
+                timeOfDay = 0.01f;
+                label = "BÌNH MINH SƯƠNG SỚM (06:00)";
+            }
+
+            _lastAppliedTimeOfDay = -1f;
+            ApplyDayNightState(timeOfDay);
+            return label;
+        }
+
+        public string GetTimeOfDayShortLabel()
+        {
+            float t = Mathf.Repeat(timeOfDay, 1f);
+            if (t < 0.14f || t >= 0.96f) return "BÌNH MINH";
+            if (t < 0.46f) return "BAN NGÀY";
+            if (t < 0.70f) return "HOÀNG HÔN";
+            return "BAN ĐÊM";
+        }
+
+        private void ApplyDayNightState(float t)
+        {
+            t = Mathf.Repeat(t, 1f);
+            _lastAppliedTimeOfDay = t;
+
+            // Tìm cặp key thời gian bao quanh t (có wrap-around 0.86 -> 1.00/0.00 mượt tuyệt đối!)
+            int count = DayNightKeys.Length;
+            int idxA = count - 1;
+            int idxB = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (t >= DayNightKeys[i].Time)
+                {
+                    idxA = i;
+                    idxB = (i + 1) % count;
+                }
+            }
+
+            TimeKeyColor a = DayNightKeys[idxA];
+            TimeKeyColor b = DayNightKeys[idxB];
+            float span = (idxB > idxA) ? (b.Time - a.Time) : ((1f - a.Time) + b.Time);
+            float dist = (t >= a.Time) ? (t - a.Time) : ((1f - a.Time) + t);
+            float f = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(dist / Mathf.Max(0.001f, span)));
+
+            Color zenith = Color.Lerp(a.Zenith, b.Zenith, f);
+            Color midSky = Color.Lerp(a.MidSky, b.MidSky, f);
+            Color horizon = Color.Lerp(a.Horizon, b.Horizon, f);
+            Color below = Color.Lerp(a.Below, b.Below, f);
+            Color fogCol = Color.Lerp(a.Fog, b.Fog, f);
+            Color ambSky = Color.Lerp(a.AmbSky, b.AmbSky, f);
+            Color ambEq = Color.Lerp(a.AmbEq, b.AmbEq, f);
+            Color ambGnd = Color.Lerp(a.AmbGround, b.AmbGround, f);
+            Color lightCol = Color.Lerp(a.LightColor, b.LightColor, f);
+            float lightInt = Mathf.Lerp(a.LightIntensity, b.LightIntensity, f);
+            Color cloudMain = Color.Lerp(a.CloudMain, b.CloudMain, f);
+            Color cloudAcc = Color.Lerp(a.CloudAccent, b.CloudAccent, f);
+            float nightFactor = Mathf.Lerp(a.NightFactor, b.NightFactor, f);
+
+            // 1. Cập nhật SkyDome Gradient (0 GC)
+            if (_skyDomeMesh != null && _skyDomeColors != null)
+            {
+                int k = 0;
+                for (int r = 0; r <= SkyDomeRings; r++)
+                {
+                    float v = (float)r / SkyDomeRings;
+                    Color rowCol = v < 0.35f ? Color.Lerp(zenith, midSky, v / 0.35f)
+                                 : v < 0.53f ? Color.Lerp(midSky, horizon, (v - 0.35f) / 0.18f)
+                                 : Color.Lerp(horizon, below, (v - 0.53f) / 0.47f);
+                    for (int s = 0; s <= SkyDomeSegs; s++)
+                        _skyDomeColors[k++] = rowCol;
+                }
+                _skyDomeMesh.colors = _skyDomeColors;
+            }
+
+            // 2. Di chuyển Mặt Trời & Mặt Trăng theo quỹ đạo vòng cung 360° (0.00 mọc Đông -> 0.25 đỉnh Trưa -> 0.62 lặn Tây -> 0.86 trăng lên đỉnh Đêm!)
+            float orbitAngleDeg = (t / 0.62f) * 180f;
+            if (t > 0.62f)
+                orbitAngleDeg = 180f + ((t - 0.62f) / 0.38f) * 180f;
+            float radOrbit = orbitAngleDeg * Mathf.Deg2Rad;
+            Vector3 sunDir = new Vector3(
+                Mathf.Cos(radOrbit) * 0.85f,
+                Mathf.Sin(radOrbit),
+                0.52f).normalized;
+            Vector3 moonDir = new Vector3(-sunDir.x, -sunDir.y, 0.45f).normalized;
+
+            const float celestialDist = 690f;
+            if (_sunVisualTr != null)
+            {
+                _sunVisualTr.localPosition = sunDir * celestialDist;
+                bool sunVisible = sunDir.y > -0.14f;
+                _sunVisualTr.gameObject.SetActive(sunVisible);
+                if (sunVisible && _sunCoreMat != null)
+                {
+                    Color sunHdr = Color.Lerp(new Color(4.6f, 2.4f, 0.85f, 1f), new Color(4.2f, 3.8f, 2.6f, 1f), Mathf.Clamp01(sunDir.y * 1.4f));
+                    if (_sunCoreMat.HasProperty("_BaseColor")) _sunCoreMat.SetColor("_BaseColor", sunHdr);
+                    _sunCoreMat.color = sunHdr;
+                }
+                if (sunVisible && _sunHaloMat != null)
+                {
+                    Color haloCol = Color.Lerp(new Color(1.0f, 0.48f, 0.16f, 0.32f), new Color(1.0f, 0.88f, 0.56f, 0.24f), Mathf.Clamp01(sunDir.y * 1.4f));
+                    if (_sunHaloMat.HasProperty("_BaseColor")) _sunHaloMat.SetColor("_BaseColor", haloCol);
+                    _sunHaloMat.color = haloCol;
+                }
+            }
+
+            if (_moonVisualTr != null)
+            {
+                _moonVisualTr.localPosition = moonDir * celestialDist;
+                _moonVisualTr.gameObject.SetActive(moonDir.y > -0.12f);
+            }
+
+            // 3. Vòm 180 ngôi sao lấp lánh bừng sáng vào ban đêm
+            if (_starFieldMat != null)
+            {
+                float twinkle = 0.85f + 0.15f * Mathf.Sin((Application.isPlaying ? Time.time : 0f) * 3.2f);
+                float starAlpha = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((nightFactor - 0.30f) / 0.55f)) * twinkle;
+                Color starCol = new Color(1.55f, 1.80f, 2.35f, starAlpha);
+                if (_starFieldMat.HasProperty("_BaseColor")) _starFieldMat.SetColor("_BaseColor", starCol);
+                _starFieldMat.color = starCol;
+                if (_starFieldTr != null)
+                {
+                    _starFieldTr.gameObject.SetActive(starAlpha > 0.02f);
+                    _starFieldTr.localRotation = Quaternion.Euler(0f, t * 45f, 0f);
+                }
+            }
+
+            // 4. Ánh sáng Directional Light chiếu từ Mặt Trời (ngày) hoặc Mặt Trăng (đêm) để bóng đổ xoay thật cực đẹp!
+            if (_mainDirLight != null)
+            {
+                Vector3 activeCelestialDir = (nightFactor > 0.55f) ? moonDir : sunDir;
+                activeCelestialDir.y = Mathf.Max(0.24f, activeCelestialDir.y); // Luôn giữ góc cao >= 14° để bóng đổ sắc đẹp không bị lỗi góc thấp
+                _mainDirLight.transform.rotation = Quaternion.LookRotation(-activeCelestialDir.normalized, Vector3.up);
+                _mainDirLight.color = lightCol;
+                _mainDirLight.intensity = lightInt;
+                _mainDirLight.shadowStrength = Mathf.Lerp(0.80f, 0.52f, nightFactor);
+            }
+
+            // 5. Đồng bộ Fog & Ambient Trilight
+            RenderSettings.fogColor = fogCol;
+            RenderSettings.fogStartDistance = Mathf.Lerp(175f, 115f, nightFactor);
+            RenderSettings.fogEndDistance = Mathf.Lerp(560f, 410f, nightFactor);
+            RenderSettings.ambientSkyColor = ambSky;
+            RenderSettings.ambientEquatorColor = ambEq;
+            RenderSettings.ambientGroundColor = ambGnd;
+
+            // 6. Đồng bộ Đèn Lồng, Tinh Thể Tím, Mây & Đèn Ấm Quảng Trường (Ban đêm sáng lung linh rực rỡ!)
+            if (_sharedMats != null)
+            {
+                if (_sharedMats.TryGetValue(BlockType.LanternGlow, out Material lanternMat) && lanternMat != null)
+                {
+                    float lanternMul = Mathf.Lerp(0.55f, 2.15f, nightFactor);
+                    lanternMat.SetColor("_EmissionColor", new Color(3.2f, 1.85f, 0.38f) * lanternMul);
+                }
+                if (_sharedMats.TryGetValue(BlockType.CrystalPurple, out Material crystalMat) && crystalMat != null)
+                {
+                    float crystalMul = Mathf.Lerp(0.80f, 2.10f, nightFactor);
+                    crystalMat.SetColor("_EmissionColor", new Color(0.48f, 0.14f, 0.85f) * crystalMul);
+                }
+                if (_sharedMats.TryGetValue(BlockType.Cloud, out Material cMat) && cMat != null)
+                {
+                    cMat.color = cloudMain;
+                    if (cMat.HasProperty("_BaseColor")) cMat.SetColor("_BaseColor", cloudMain);
+                }
+                if (_sharedMats.TryGetValue(BlockType.CloudPink, out Material cpMat) && cpMat != null)
+                {
+                    cpMat.color = cloudAcc;
+                    if (cpMat.HasProperty("_BaseColor")) cpMat.SetColor("_BaseColor", cloudAcc);
+                }
+            }
+
+            float warmLightMul = Mathf.Lerp(0.32f, 1.55f, nightFactor);
+            for (int i = 0; i < _warmSceneLights.Count; i++)
+            {
+                if (_warmSceneLights[i] != null)
+                    _warmSceneLights[i].intensity = _warmSceneBaseIntensities[i] * warmLightMul;
+            }
+
+            // 7. Đồng bộ Color Grading Post-Processing giữa Ngày và Đêm
+            if (_postColorAdj != null)
+            {
+                _postColorAdj.postExposure.Override(Mathf.Lerp(0.06f, 0.22f, nightFactor));
+                _postColorAdj.contrast.Override(Mathf.Lerp(12f, 15f, nightFactor));
+            }
+            if (_postSplitToning != null)
+            {
+                _postSplitToning.shadows.Override(Color.Lerp(new Color(0.42f, 0.45f, 0.58f, 1f), new Color(0.28f, 0.38f, 0.64f, 1f), nightFactor));
+                _postSplitToning.highlights.Override(Color.Lerp(new Color(0.62f, 0.54f, 0.45f, 1f), new Color(0.48f, 0.56f, 0.72f, 1f), nightFactor));
+            }
         }
     }
 }

@@ -66,6 +66,8 @@ namespace Shaderwing
         private static Mesh _crescentMesh;
         private static Mesh _fullRingMesh;
         private static Mesh _silverAuraShellMesh;
+        private static Mesh _razorSlashMesh;
+        private static Mesh _glassShardMesh;
         private static Mesh _unitCubeMesh;
         private static Mesh _unitSphereMesh;
         private static Material _sharedAlphaMat;
@@ -87,6 +89,8 @@ namespace Shaderwing
             _crescentMesh = null;
             _fullRingMesh = null;
             _silverAuraShellMesh = null;
+            _razorSlashMesh = null;
+            _glassShardMesh = null;
             _unitCubeMesh = null;
             _unitSphereMesh = null;
             _sharedAlphaMat = null;
@@ -1076,7 +1080,7 @@ namespace Shaderwing
 
         private IEnumerator JudgementCutRoutine(Vector3 dashStart, Vector3 dashEnd, Vector3 forward, Action<float, float> onCameraShake)
         {
-            // 1. Dư ảnh tốc độ & tia kiếm lướt nối thẳng dashStart -> dashEnd
+            // 1. Dư ảnh tốc độ & tia kiếm rạch không gian sắc lẹm nối dashStart -> dashEnd
             for (int i = 0; i < 4; i++)
             {
                 float ratio = i / 3f;
@@ -1086,8 +1090,8 @@ namespace Shaderwing
             StartCoroutine(DashStreakRoutine(dashStart + Vector3.up * 1.15f, dashEnd + Vector3.up * 1.15f));
 
             // 2. Chọn tâm quả cầu không gian tại cụm quái dọc đường lướt (hoặc 70% đường lướt)
-            Vector3 cutCenter = Vector3.Lerp(dashStart, dashEnd, 0.7f) + Vector3.up * 1.3f;
-            float bestDistSq = 5.5f * 5.5f;
+            Vector3 cutCenter = Vector3.Lerp(dashStart, dashEnd, 0.7f) + Vector3.up * 1.45f;
+            float bestDistSq = 6.2f * 6.2f;
             var enemies = ProceduralEnemy.ActiveEnemies;
             for (int i = 0; i < enemies.Count; i++)
             {
@@ -1097,17 +1101,20 @@ namespace Shaderwing
                 if (sq < bestDistSq)
                 {
                     bestDistSq = sq;
-                    cutCenter = e.transform.position + Vector3.up * 1.3f;
+                    cutCenter = e.transform.position + Vector3.up * (e.IsBoss ? 2.4f : 1.4f);
                 }
             }
 
-            float radius = IsDomainActive ? 6.8f : 5.5f;
-            float dmg = IsDomainActive ? 140f : 115f;
+            float radius = IsDomainActive ? 7.2f : 5.8f;
+            float totalDmg = IsDomainActive ? 160f : 130f;
+
+            // Khóa CHOÁNG ngay lập tức toàn bộ quái/Boss trong vùng Thứ Nguyên Trảm để đứng yên nhận trọn chuỗi chém!
+            ApplyJudgementStunInRadius(cutCenter, radius, 1.15f);
 
             if (_activeJudgementCuts >= MaxActiveJudgementCuts)
             {
-                DamageAndSwordMarkInRadius(cutCenter, radius, dmg, 2);
-                onCameraShake?.Invoke(0.30f, 0.45f);
+                DamageAndSwordMarkInRadius(cutCenter, radius, totalDmg, 2, true, 0.85f);
+                onCameraShake?.Invoke(0.32f, 0.48f);
                 yield break;
             }
 
@@ -1118,31 +1125,104 @@ namespace Shaderwing
             cutRoot.transform.position = cutCenter;
             _transientRoots.Add(cutRoot);
 
-            var sphereMr = CreateVfxObj("SpaceSphere", cutRoot.transform, Vector3.zero, Quaternion.identity, Vector3.one * 0.6f, _unitSphereMesh, _sharedAlphaMat);
-            var equatMr = CreateVfxObj("SpaceRing", cutRoot.transform, Vector3.zero, Quaternion.Euler(18f, 0f, -14f), Vector3.one * 0.6f, _fullRingMesh, _sharedAddMat);
+            // Tính vị trí mặt đất ngay dưới lồng để vẽ Vòng Ấn Khóa Không Gian dưới chân mục tiêu
+            Vector3 groundLocalPos = new Vector3(0f, -1.25f, 0f);
+            if (Physics.Raycast(cutCenter + Vector3.up * 2f, Vector3.down, out RaycastHit gHit, 25f))
+                groundLocalPos = new Vector3(0f, (gHit.point.y - cutCenter.y) + 0.10f, 0f);
 
-            const int cutCount = 14;
-            var slashMrs = new MeshRenderer[cutCount];
+            // LỚP 1: Lõi không gian Tím Đen Hắc Diện (tạo độ tương phản sâu giúp 22 lưỡi chém sắc như dao cạo!)
+            var voidCoreMr = CreateVfxObj("VoidCoreSphere", cutRoot.transform, Vector3.zero, Quaternion.identity,
+                Vector3.one * 0.5f, _unitSphereMesh, _sharedAlphaMat);
+            // Viền vỏ hào quang Xanh Lam cực mảnh bao ngoài cầu không gian
+            var outerRimSphereMr = CreateVfxObj("OuterPrismSphere", cutRoot.transform, Vector3.zero, Quaternion.identity,
+                Vector3.one * 0.55f, _unitSphereMesh, _sharedAddMat);
+
+            // LỚP 2: 3 Vòng Cắt Thứ Nguyên 3 trục (Xanh Lam Băng / Tím Điện / Trắng Bạc) xoay ngược chiều cực nhanh
+            var cageRings = new MeshRenderer[3];
+            Quaternion[] cageInitRots =
+            {
+                Quaternion.Euler(16f, 0f, -18f),
+                Quaternion.Euler(-48f, 35f, 24f),
+                Quaternion.Euler(68f, -40f, 12f)
+            };
+            for (int c = 0; c < 3; c++)
+                cageRings[c] = CreateVfxObj($"SpaceCageRing_{c}", cutRoot.transform, Vector3.zero, cageInitRots[c],
+                    Vector3.one * 0.5f, _fullRingMesh, _sharedAddMat);
+
+            // LỚP 3: Vòng Ấn Khóa Chân trên mặt đất báo hiệu vùng đang bị Choáng Đứng Yên
+            var groundLockOuter = CreateVfxObj("GroundLockOuter", cutRoot.transform, groundLocalPos, Quaternion.identity,
+                new Vector3(radius * 0.96f, 0.28f, radius * 0.96f), _fullRingMesh, _sharedAddMat);
+            var groundLockInner = CreateVfxObj("GroundLockInner", cutRoot.transform, groundLocalPos + Vector3.up * 0.03f, Quaternion.Euler(0f, 45f, 0f),
+                new Vector3(radius * 0.62f, 0.22f, radius * 0.62f), _fullRingMesh, _sharedAddMat);
+
+            // LỚP 4: 3 Vệt Chém Trăng Khuyết quét xoay điên cuồng bên trong quả cầu không gian
+            var arcMrs = new MeshRenderer[3];
+            for (int a = 0; a < 3; a++)
+            {
+                arcMrs[a] = CreateVfxObj($"InternalArc_{a}", cutRoot.transform, Vector3.zero,
+                    Quaternion.Euler(a * 55f - 40f, a * 120f, a * 35f),
+                    Vector3.one * (radius * 0.82f), _crescentMesh, _sharedAddMat);
+            }
+
+            // LỚP 5: 22 Lưỡi Cắt Thứ Nguyên 2 đầu nhọn chữ thập 3D (_razorSlashMesh) — mỗi nhát có Viền Màu + Lõi Dao Trắng Bạc sắc nét!
+            const int cutCount = 22;
+            var slashOuterMrs = new MeshRenderer[cutCount];
+            var slashCoreMrs = new MeshRenderer[cutCount];
             var slashOrigScales = new Vector3[cutCount];
             var slashSpawnTimes = new float[cutCount];
+            var slashUseCyan = new bool[cutCount];
 
             for (int i = 0; i < cutCount; i++)
             {
-                Vector3 randOffset = UnityEngine.Random.insideUnitSphere * (radius * 0.45f);
+                Vector3 randOffset = UnityEngine.Random.insideUnitSphere * (radius * 0.52f);
                 Quaternion randRot = Quaternion.Euler(
-                    UnityEngine.Random.Range(-75f, 75f),
+                    UnityEngine.Random.Range(-78f, 78f),
                     UnityEngine.Random.Range(0f, 360f),
-                    UnityEngine.Random.Range(-75f, 75f));
-                float len = UnityEngine.Random.Range(8.0f, 12.0f);
-                float thick = UnityEngine.Random.Range(0.10f, 0.18f);
+                    UnityEngine.Random.Range(-78f, 78f));
+                float len = UnityEngine.Random.Range(radius * 1.65f, radius * 2.55f);
+                float thick = UnityEngine.Random.Range(0.24f, 0.42f);
                 Vector3 sc = new Vector3(len, thick, thick);
 
-                var mr = CreateVfxObj($"SpaceCut_{i}", cutRoot.transform, randOffset, randRot, sc, _unitCubeMesh, _sharedAddMat);
-                mr.gameObject.SetActive(false);
-                slashMrs[i] = mr;
+                var outerMr = CreateVfxObj($"SpaceCutOuter_{i}", cutRoot.transform, randOffset, randRot, sc, _razorSlashMesh, _sharedAddMat);
+                var coreMr = CreateVfxObj($"SpaceCutCore_{i}", outerMr.transform, Vector3.zero, Quaternion.identity,
+                    new Vector3(0.96f, 0.36f, 0.36f), _razorSlashMesh, _sharedAddMat);
+                outerMr.gameObject.SetActive(false);
+
+                slashOuterMrs[i] = outerMr;
+                slashCoreMrs[i] = coreMr;
                 slashOrigScales[i] = sc;
-                slashSpawnTimes[i] = 0.02f + (i / (float)cutCount) * 0.28f;
+                slashSpawnTimes[i] = 0.02f + (i / (float)cutCount) * 0.54f;
+                slashUseCyan[i] = (i % 3 != 2);
             }
+
+            // LỚP 6: 16 Mảnh Kính Không Gian Vỡ Vụn (_glassShardMesh) + Vòng Sóng Xung Kích lúc kết liễu (t = 0.72s)
+            const int shardCount = 16;
+            var shardMrs = new MeshRenderer[shardCount];
+            var shardDirs = new Vector3[shardCount];
+            var shardRots = new Vector3[shardCount];
+            var shardScales = new float[shardCount];
+            for (int s = 0; s < shardCount; s++)
+            {
+                Vector3 dir = UnityEngine.Random.onUnitSphere;
+                dir.y = Mathf.Clamp(dir.y, -0.35f, 0.85f);
+                if (dir.sqrMagnitude < 0.01f) dir = Vector3.up;
+                dir.Normalize();
+
+                var smr = CreateVfxObj($"GlassShard_{s}", cutRoot.transform, dir * (radius * 0.35f),
+                    UnityEngine.Random.rotation, Vector3.one * 0.5f, _glassShardMesh,
+                    (s % 3 == 0) ? _sharedAlphaMat : _sharedAddMat);
+                smr.gameObject.SetActive(false);
+                shardMrs[s] = smr;
+                shardDirs[s] = dir;
+                shardRots[s] = new Vector3(
+                    UnityEngine.Random.Range(-520f, 520f),
+                    UnityEngine.Random.Range(-520f, 520f),
+                    UnityEngine.Random.Range(-520f, 520f));
+                shardScales[s] = UnityEngine.Random.Range(0.55f, 1.20f);
+            }
+            var shatterShockMr = CreateVfxObj("ShatterShockRing", cutRoot.transform, Vector3.zero,
+                Quaternion.Euler(10f, 0f, -8f), Vector3.one * 0.4f, _fullRingMesh, _sharedAddMat);
+            shatterShockMr.gameObject.SetActive(false);
 
             Light cutLight = null;
             bool countedLight = false;
@@ -1150,9 +1230,9 @@ namespace Shaderwing
             {
                 cutLight = cutRoot.AddComponent<Light>();
                 cutLight.type = LightType.Point;
-                cutLight.color = new Color(0.52f, 0.78f, 1.0f);
-                cutLight.range = 15f;
-                cutLight.intensity = 22f;
+                cutLight.color = new Color(0.32f, 0.82f, 1.0f);
+                cutLight.range = 17f;
+                cutLight.intensity = 24f;
                 cutLight.shadows = LightShadows.None;
                 _activeSwordLights++;
                 _instanceLights++;
@@ -1160,66 +1240,181 @@ namespace Shaderwing
             }
 
             var mpb = new MaterialPropertyBlock();
-            const float dur = 0.68f;
+            const float detonateTime = 0.72f;
+            const float dur = 1.08f;
+            float[] tickTimes = { 0.14f, 0.28f, 0.42f, 0.56f };
+            int nextTickIdx = 0;
+            float tickDmg = totalDmg * 0.14f;
+            float finisherDmg = totalDmg * 0.54f;
+
             float elapsed = 0f;
             bool detonated = false;
 
             while (elapsed < dur && cutRoot != null)
             {
                 elapsed += Time.deltaTime;
-                float r = Mathf.Clamp01(elapsed / dur);
 
-                // Phồng cầu không gian trong 0.25s rồi giữ kích thước trước khi bùng nổ
-                float swell = elapsed < 0.22f ? Mathf.Lerp(0.4f, 1.0f, elapsed / 0.22f) : 1.0f;
-                float endShrink = elapsed > 0.42f ? Mathf.Clamp01(1f - (elapsed - 0.42f) / 0.26f) : 1f;
+                // Phồng sắc gọn trong 0.16s đầu -> nén nhẹ trước khi nổ vỡ lúc 0.72s -> vỡ tung 0.72s..1.08s
+                float swell = elapsed < 0.16f ? (1f - Mathf.Pow(1f - elapsed / 0.16f, 3f)) : 1.0f;
+                float preDetonateTense = (!detonated && elapsed > 0.58f)
+                    ? Mathf.Lerp(1.0f, 0.88f, (elapsed - 0.58f) / (detonateTime - 0.58f))
+                    : 1.0f;
+                float postR = detonated ? Mathf.Clamp01((elapsed - detonateTime) / (dur - detonateTime)) : 0f;
+                float endFade = 1f - postR;
 
-                if (sphereMr != null)
+                // 4 Nhịp chém liên hoàn trong quá trình giữ địch CHOÁNG ĐỨNG YÊN trong lồng!
+                while (nextTickIdx < tickTimes.Length && elapsed >= tickTimes[nextTickIdx])
                 {
-                    sphereMr.transform.localScale = Vector3.one * (radius * 1.85f * swell * Mathf.Lerp(1.18f, 1f, endShrink));
-                    float sphereAlpha = elapsed < 0.34f ? 0.26f : 0.36f * endShrink;
-                    SetColorBlock(sphereMr, mpb, new Color(0.32f, 0.14f, 0.72f, sphereAlpha));
+                    nextTickIdx++;
+                    DamageAndSwordMarkInRadius(cutCenter, radius, tickDmg, 1, false, 0.75f);
+                    onCameraShake?.Invoke(0.06f, 0.11f);
                 }
 
-                if (equatMr != null)
+                // Khoảnh khắc Kết Liễu: NỔ VỠ THỨ NGUYÊN (100% Chí Mạng đỏ rực + thêm 0.55s Choáng!)
+                if (!detonated && elapsed >= detonateTime)
                 {
-                    equatMr.transform.localScale = Vector3.one * (radius * 1.05f * swell * Mathf.Lerp(1.35f, 1f, endShrink));
-                    equatMr.transform.Rotate(0f, 380f * Time.deltaTime, 0f);
-                    SetColorBlock(equatMr, mpb, new Color(0.42f, 0.90f, 1.0f, 0.88f * endShrink));
+                    detonated = true;
+                    onCameraShake?.Invoke(0.38f, 0.64f);
+                    DamageAndSwordMarkInRadius(cutCenter, radius + 0.5f, finisherDmg, 2, true, 0.55f);
+
+                    for (int s = 0; s < shardCount; s++)
+                    {
+                        if (shardMrs[s] != null) shardMrs[s].gameObject.SetActive(true);
+                    }
+                    if (shatterShockMr != null) shatterShockMr.gameObject.SetActive(true);
                 }
 
+                // Cập nhật Lõi Không Gian Tím Đen & Vỏ Hào Quang
+                if (voidCoreMr != null)
+                {
+                    float coreScale = radius * 1.72f * swell * preDetonateTense * (detonated ? Mathf.Lerp(1.12f, 0.15f, postR) : 1f);
+                    voidCoreMr.transform.localScale = Vector3.one * coreScale;
+                    float alpha = detonated ? (0.48f * endFade * endFade) : (0.46f * swell);
+                    SetColorBlock(voidCoreMr, mpb, new Color(0.05f, 0.02f, 0.15f, alpha));
+                }
+                if (outerRimSphereMr != null)
+                {
+                    float rimScale = radius * 1.84f * swell * preDetonateTense * (detonated ? Mathf.Lerp(1.28f, 1.65f, postR) : 1f);
+                    outerRimSphereMr.transform.localScale = Vector3.one * rimScale;
+                    float rimAlpha = detonated ? (0.28f * endFade * endFade) : 0.14f;
+                    SetColorBlock(outerRimSphereMr, mpb, new Color(0.20f, 0.72f, 1.0f, rimAlpha));
+                }
+
+                // 3 Vòng Cắt 3 trục xoay nhanh sắc nét
+                for (int c = 0; c < 3; c++)
+                {
+                    if (cageRings[c] == null) continue;
+                    float spin = (c == 0 ? 460f : (c == 1 ? -540f : 620f)) * Time.deltaTime;
+                    cageRings[c].transform.Rotate(0f, spin, (c - 1) * 120f * Time.deltaTime, Space.Self);
+                    float cs = radius * (0.98f + c * 0.06f) * swell * preDetonateTense * (detonated ? Mathf.Lerp(1.22f, 1.55f, postR) : 1f);
+                    cageRings[c].transform.localScale = new Vector3(cs, 0.35f, cs);
+
+                    Color ringCol = c == 0 ? new Color(0.18f, 0.92f, 1.0f, 0.92f * endFade)
+                                  : c == 1 ? new Color(0.68f, 0.26f, 1.0f, 0.88f * endFade)
+                                           : new Color(0.88f, 0.96f, 1.0f, 0.85f * endFade);
+                    SetColorBlock(cageRings[c], mpb, ringCol);
+                }
+
+                // Vòng Ấn Khóa Chân mặt đất xoay tít
+                if (groundLockOuter != null)
+                {
+                    groundLockOuter.transform.Rotate(0f, 240f * Time.deltaTime, 0f, Space.Self);
+                    float gs = radius * 0.98f * swell * (detonated ? (1f + postR * 0.25f) : 1f);
+                    groundLockOuter.transform.localScale = new Vector3(gs, 0.28f, gs);
+                    SetColorBlock(groundLockOuter, mpb, new Color(0.22f, 0.88f, 1.0f, 0.82f * endFade));
+                }
+                if (groundLockInner != null)
+                {
+                    groundLockInner.transform.Rotate(0f, -340f * Time.deltaTime, 0f, Space.Self);
+                    float gs = radius * 0.64f * swell * preDetonateTense;
+                    groundLockInner.transform.localScale = new Vector3(gs, 0.22f, gs);
+                    SetColorBlock(groundLockInner, mpb, new Color(0.72f, 0.28f, 1.0f, 0.86f * endFade));
+                }
+
+                // 3 Vệt Chém Trăng Khuyết quét xoay cực nhanh trong lồng
+                for (int a = 0; a < 3; a++)
+                {
+                    if (arcMrs[a] == null) continue;
+                    arcMrs[a].transform.Rotate(0f, (a % 2 == 0 ? 920f : -980f) * Time.deltaTime, 180f * Time.deltaTime, Space.Self);
+                    float asScale = radius * (0.76f + a * 0.10f) * swell * preDetonateTense;
+                    arcMrs[a].transform.localScale = Vector3.one * asScale;
+                    Color arcCol = (a == 1)
+                        ? new Color(0.72f, 0.34f, 1.0f, (detonated ? 0.95f : 0.72f) * endFade)
+                        : new Color(0.28f, 0.95f, 1.0f, (detonated ? 0.95f : 0.78f) * endFade);
+                    SetColorBlock(arcMrs[a], mpb, arcCol);
+                }
+
+                // 22 Lưỡi Cắt Thứ Nguyên 2 đầu nhọn sắc như dao cạo (Viền Xanh/Tím + Lõi Dao Trắng Bạc!)
                 for (int i = 0; i < cutCount; i++)
                 {
-                    var mr = slashMrs[i];
-                    if (mr == null) continue;
+                    var outerMr = slashOuterMrs[i];
+                    if (outerMr == null) continue;
                     if (elapsed < slashSpawnTimes[i]) continue;
 
-                    if (!mr.gameObject.activeSelf)
-                        mr.gameObject.SetActive(true);
+                    if (!outerMr.gameObject.activeSelf)
+                        outerMr.gameObject.SetActive(true);
 
+                    float age = elapsed - slashSpawnTimes[i];
+                    float snapIn = Mathf.Clamp01(age / 0.06f);
+                    float snapEase = 1f - (1f - snapIn) * (1f - snapIn);
                     Vector3 origS = slashOrigScales[i];
+
                     if (!detonated)
                     {
-                        float flash = Mathf.Clamp01(1f - (elapsed - slashSpawnTimes[i]) / 0.24f);
-                        mr.transform.localScale = new Vector3(origS.x, origS.y * (1f + flash * 0.7f), origS.z * (1f + flash * 0.7f));
-                        Color cutCol = (i % 2 == 0) ? new Color(0.55f, 0.96f, 1.0f, 0.92f) : new Color(0.76f, 0.42f, 1.0f, 0.92f);
-                        SetColorBlock(mr, mpb, cutCol);
+                        float flash = Mathf.Clamp01(1f - age / 0.20f);
+                        float lenScale = origS.x * Mathf.Lerp(0.15f, 1.0f, snapEase);
+                        float thickScale = origS.y * (0.85f + flash * 0.95f);
+                        outerMr.transform.localScale = new Vector3(lenScale, thickScale, thickScale);
+
+                        Color edgeCol = slashUseCyan[i]
+                            ? new Color(0.16f, 0.92f, 1.0f, 0.96f)
+                            : new Color(0.66f, 0.26f, 1.0f, 0.96f);
+                        SetColorBlock(outerMr, mpb, edgeCol);
+                        if (slashCoreMrs[i] != null)
+                            SetColorBlock(slashCoreMrs[i], mpb, new Color(0.96f, 0.99f, 1.0f, 0.98f));
                     }
                     else
                     {
-                        mr.transform.localScale = new Vector3(origS.x * Mathf.Lerp(1.4f, 1f, endShrink), origS.y * (1.8f * endShrink), origS.z * (1.8f * endShrink));
-                        SetColorBlock(mr, mpb, Color.Lerp(new Color(0.62f, 0.32f, 1.0f, 0f), new Color(0.88f, 0.98f, 1.0f, 1.0f), endShrink));
+                        // Nổ vỡ: tất cả đường rạch lóe Trắng Bạc cực sắc rồi kéo mảnh đứt phăng!
+                        float burstLen = origS.x * Mathf.Lerp(1.38f, 1.75f, postR);
+                        float burstThick = origS.y * Mathf.Lerp(1.65f, 0.02f, postR);
+                        outerMr.transform.localScale = new Vector3(burstLen, burstThick, burstThick);
+
+                        Color burstEdge = Color.Lerp(new Color(0.28f, 0.95f, 1.0f, 1f), new Color(0.55f, 0.22f, 1.0f, 0f), postR);
+                        SetColorBlock(outerMr, mpb, burstEdge);
+                        if (slashCoreMrs[i] != null)
+                            SetColorBlock(slashCoreMrs[i], mpb, new Color(1.0f, 1.0f, 1.0f, endFade));
                     }
                 }
 
-                if (!detonated && elapsed >= 0.34f)
+                // 16 Mảnh Kính Không Gian vỡ tung xoay tít + Sóng Xung Kích lúc kết liễu
+                if (detonated)
                 {
-                    detonated = true;
-                    onCameraShake?.Invoke(0.35f, 0.58f);
-                    DamageAndSwordMarkInRadius(cutCenter, radius, dmg, 2);
+                    float burstEase = 1f - (1f - postR) * (1f - postR);
+                    for (int s = 0; s < shardCount; s++)
+                    {
+                        var smr = shardMrs[s];
+                        if (smr == null) continue;
+                        smr.transform.localPosition = shardDirs[s] * Mathf.Lerp(radius * 0.35f, radius * 1.95f, burstEase);
+                        smr.transform.Rotate(shardRots[s] * Time.deltaTime, Space.Self);
+                        smr.transform.localScale = Vector3.one * (shardScales[s] * Mathf.Lerp(1.0f, 0.12f, postR));
+
+                        Color shCol = (s % 3 == 0) ? new Color(0.08f, 0.04f, 0.22f, 0.90f * endFade)
+                                    : (s % 3 == 1) ? new Color(0.24f, 0.94f, 1.0f, 0.96f * endFade)
+                                                   : new Color(0.88f, 0.96f, 1.0f, 0.95f * endFade);
+                        SetColorBlock(smr, mpb, shCol);
+                    }
+
+                    if (shatterShockMr != null)
+                    {
+                        float sw = Mathf.Lerp(radius * 0.65f, radius * 2.15f, burstEase);
+                        shatterShockMr.transform.localScale = new Vector3(sw, 0.35f * endFade, sw);
+                        SetColorBlock(shatterShockMr, mpb, new Color(0.45f, 0.96f, 1.0f, 0.95f * endFade));
+                    }
                 }
 
                 if (cutLight != null)
-                    cutLight.intensity = detonated ? 32f * endShrink : 20f;
+                    cutLight.intensity = detonated ? 38f * endFade : 22f;
 
                 yield return null;
             }
@@ -1244,21 +1439,26 @@ namespace Shaderwing
 
             var go = new GameObject("JudgementDashStreak");
             go.transform.position = (a + b) * 0.5f;
-            go.transform.rotation = Quaternion.LookRotation(diff.normalized);
+            go.transform.rotation = Quaternion.LookRotation(diff.normalized) * Quaternion.Euler(0f, 90f, 0f);
             _transientRoots.Add(go);
 
-            var mr = CreateVfxObj("Beam", go.transform, Vector3.zero, Quaternion.identity, new Vector3(0.24f, 0.24f, dist), _unitCubeMesh, _sharedAddMat);
+            // Tia lướt chém 2 lớp sắc nhọn 2 đầu (Viền Xanh Lam + Lõi Trắng Bạc)
+            var outerMr = CreateVfxObj("BeamOuter", go.transform, Vector3.zero, Quaternion.identity,
+                new Vector3(dist * 1.12f, 0.42f, 0.42f), _razorSlashMesh, _sharedAddMat);
+            var coreMr = CreateVfxObj("BeamCore", outerMr.transform, Vector3.zero, Quaternion.identity,
+                new Vector3(0.96f, 0.36f, 0.36f), _razorSlashMesh, _sharedAddMat);
             var mpb = new MaterialPropertyBlock();
 
-            float dur = 0.32f;
+            float dur = 0.36f;
             float t = 0f;
             while (t < dur && go != null)
             {
                 t += Time.deltaTime;
                 float r = Mathf.Clamp01(t / dur);
-                float thick = Mathf.Lerp(0.32f, 0.03f, r);
-                mr.transform.localScale = new Vector3(thick, thick, dist);
-                SetColorBlock(mr, mpb, new Color(0.45f, 0.92f, 1.0f, (1f - r) * 0.95f));
+                float thick = Mathf.Lerp(0.46f, 0.03f, r);
+                outerMr.transform.localScale = new Vector3(dist * 1.12f, thick, thick);
+                SetColorBlock(outerMr, mpb, new Color(0.22f, 0.90f, 1.0f, (1f - r) * 0.95f));
+                SetColorBlock(coreMr, mpb, new Color(0.96f, 0.99f, 1.0f, (1f - r)));
                 yield return null;
             }
 
@@ -1675,7 +1875,23 @@ namespace Shaderwing
             }
         }
 
-        private static void DamageAndSwordMarkInRadius(Vector3 center, float radius, float dmg, int markStacks)
+        private static void ApplyJudgementStunInRadius(Vector3 center, float radius, float stunDuration)
+        {
+            if (stunDuration <= 0f) return;
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = enemies.Count - 1; i >= 0; i--)
+            {
+                var e = enemies[i];
+                if (e == null || e.IsDead) continue;
+                Vector3 diff = e.transform.position - center;
+                diff.y = 0f;
+                float effR = radius + (e.IsBoss ? e.HitRadius : 0f);
+                if (diff.sqrMagnitude <= effR * effR)
+                    e.ApplyStun(stunDuration);
+            }
+        }
+
+        private static void DamageAndSwordMarkInRadius(Vector3 center, float radius, float dmg, int markStacks, bool forceCrit = false, float stunDuration = 0f)
         {
             var enemies = ProceduralEnemy.ActiveEnemies;
             for (int i = enemies.Count - 1; i >= 0; i--)
@@ -1687,9 +1903,14 @@ namespace Shaderwing
                 float effR = radius + (e.IsBoss ? e.HitRadius : 0f);
                 if (diff.sqrMagnitude <= effR * effR)
                 {
-                    e.TakeDamage(dmg);
-                    if (markStacks > 0 && !e.IsDead)
-                        e.ApplySwordMark(4.2f, 10f, markStacks);
+                    e.TakeDamage(dmg, false, forceCrit);
+                    if (!e.IsDead)
+                    {
+                        if (markStacks > 0)
+                            e.ApplySwordMark(4.2f, 10f, markStacks);
+                        if (stunDuration > 0f)
+                            e.ApplyStun(stunDuration);
+                    }
                 }
             }
         }
@@ -1755,6 +1976,12 @@ namespace Shaderwing
 
             if (_silverAuraShellMesh == null)
                 _silverAuraShellMesh = BuildSilverAuraShellMesh();
+
+            if (_razorSlashMesh == null)
+                _razorSlashMesh = BuildRazorSlashMesh();
+
+            if (_glassShardMesh == null)
+                _glassShardMesh = BuildGlassShardMesh();
 
             Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
             if (_sharedAlphaMat == null)
@@ -1895,6 +2122,66 @@ namespace Shaderwing
             }
 
             return CreateValidatedMesh("SilverAuraShellMesh", verts, tris);
+        }
+
+        /// <summary>
+        /// Lưỡi cắt Thứ Nguyên 2 đầu vuốt nhọn chữ thập 3D (Cross-Blade Diamond Ribbon):
+        /// Nhìn từ bất kỳ góc camera nào cũng sắc lẹm như dao cạo, không còn cục hộp vuông cùn!
+        /// </summary>
+        private static Mesh BuildRazorSlashMesh()
+        {
+            var verts = new Vector3[]
+            {
+                // Mặt phẳng đứng XY
+                new Vector3(-0.5f,  0.0f,  0.0f),
+                new Vector3(-0.22f, 0.36f, 0.0f),
+                new Vector3( 0.0f,  0.50f, 0.0f),
+                new Vector3( 0.22f, 0.36f, 0.0f),
+                new Vector3( 0.5f,  0.0f,  0.0f),
+                new Vector3( 0.22f,-0.36f, 0.0f),
+                new Vector3( 0.0f, -0.50f, 0.0f),
+                new Vector3(-0.22f,-0.36f, 0.0f),
+
+                // Mặt phẳng ngang XZ vuông góc 90 độ
+                new Vector3(-0.5f,  0.0f,  0.0f),
+                new Vector3(-0.22f, 0.0f,  0.36f),
+                new Vector3( 0.0f,  0.0f,  0.50f),
+                new Vector3( 0.22f, 0.0f,  0.36f),
+                new Vector3( 0.5f,  0.0f,  0.0f),
+                new Vector3( 0.22f, 0.0f, -0.36f),
+                new Vector3( 0.0f,  0.0f, -0.50f),
+                new Vector3(-0.22f, 0.0f, -0.36f)
+            };
+
+            var tris = new int[]
+            {
+                // XY blade
+                0, 1, 7,   1, 2, 6,   1, 6, 7,   2, 3, 5,   2, 5, 6,   3, 4, 5,
+                // XZ blade
+                8, 9, 15,  9, 10, 14, 9, 14, 15, 10, 11, 13, 10, 13, 14, 11, 12, 13
+            };
+            return CreateValidatedMesh("RazorSlashCrossMesh", verts, tris);
+        }
+
+        /// <summary>
+        /// Mảnh gương không gian vỡ vụn 3D sắc nhọn cho khoảnh khắc bùng vỡ Thứ Nguyên Trảm.
+        /// </summary>
+        private static Mesh BuildGlassShardMesh()
+        {
+            var verts = new Vector3[]
+            {
+                new Vector3( 0.0f,   0.75f,  0.0f),
+                new Vector3(-0.34f,  0.10f,  0.06f),
+                new Vector3( 0.26f, -0.05f,  0.06f),
+                new Vector3(-0.08f, -0.62f,  0.0f),
+                new Vector3( 0.0f,   0.08f, -0.10f)
+            };
+            var tris = new int[]
+            {
+                0, 1, 2,  1, 3, 2,
+                0, 2, 4,  2, 3, 4,  3, 1, 4,  1, 0, 4
+            };
+            return CreateValidatedMesh("DimensionGlassShardMesh", verts, tris);
         }
 
         private static Mesh CreateValidatedMesh(string meshName, Vector3[] verts, int[] tris)
