@@ -18,7 +18,9 @@ namespace Shaderwing
     {
         public bool IsDomainActive { get; private set; }
         public bool IsEquippedVisible { get; private set; }
+        public Action<int> OnDomainAttackHitConfirmed;
 
+        private PlayerStats _stats;
         private float _domainTimer;
         private float _autoFireTimer;
         private float _afterimageTimer;
@@ -33,6 +35,8 @@ namespace Shaderwing
         private GameObject _silverAuraRoot;
         private Transform _silverShellTr;
         private MeshRenderer _silverShellMr;
+        private Transform _silverCoreShellTr;
+        private MeshRenderer _silverCoreShellMr;
         private Transform _silverFootRingOuter, _silverFootRingInner;
         private MeshRenderer _silverFootRingOuterMr, _silverFootRingInnerMr;
         private Transform[] _silverWisps;
@@ -103,6 +107,13 @@ namespace Shaderwing
         private void Awake()
         {
             _prevWorldPos = transform.position;
+            _stats = GetComponent<PlayerStats>();
+        }
+
+        private PlayerStats EnsureStats()
+        {
+            if (_stats == null) _stats = GetComponent<PlayerStats>();
+            return _stats;
         }
 
         /// <summary>
@@ -255,15 +266,15 @@ namespace Shaderwing
                     }
                 }
 
-                // Dư ảnh tốc độ khi đang bật Kiếm Vực và di chuyển nhanh
+                // Dư ảnh tốc độ dày & sắc nét khi đang bật Kiếm Vực (+120% tốc chạy!)
                 _afterimageTimer -= dt;
                 if (dt > 0.0001f && _afterimageTimer <= 0f)
                 {
                     float distSq = (transform.position - _prevWorldPos).sqrMagnitude;
-                    float minStep = 4.5f * dt;
+                    float minStep = 3.5f * dt;
                     if (distSq >= minStep * minStep)
                     {
-                        _afterimageTimer = 0.18f;
+                        _afterimageTimer = 0.09f;
                         SpawnAfterimage(transform.position, transform.rotation);
                     }
                 }
@@ -338,26 +349,33 @@ namespace Shaderwing
             _silverAuraRoot.transform.SetParent(transform, false);
             _silverAuraRoot.transform.localPosition = Vector3.zero;
 
-            // Lớp 1: Kén khí Bạch Ngân thanh thoát ôm quanh người
+            // Lớp 0: Vầng hào quang mảnh tỏa nhẹ quanh thân (không bọc chói che người nhân vật)
+            var coreShellMr = CreateVfxObj("SilverInnerBodyGlow", _silverAuraRoot.transform,
+                new Vector3(0f, 0.12f, 0f), Quaternion.identity, new Vector3(0.96f, 1.92f, 0.96f),
+                _silverAuraShellMesh, _sharedAddMat);
+            _silverCoreShellTr = coreShellMr.transform;
+            _silverCoreShellMr = coreShellMr;
+
+            // Lớp 1: Kén khí Bạch Ngân mỏng dịu tỏa vòng ngoài quanh người
             var shellMr = CreateVfxObj("SilverMistShell", _silverAuraRoot.transform,
-                new Vector3(0f, 0.08f, 0f), Quaternion.identity, new Vector3(0.98f, 1.95f, 0.98f),
-                _silverAuraShellMesh, _sharedAlphaMat);
+                new Vector3(0f, 0.10f, 0f), Quaternion.identity, new Vector3(1.24f, 2.06f, 1.24f),
+                _silverAuraShellMesh, _sharedAddMat);
             _silverShellTr = shellMr.transform;
             _silverShellMr = shellMr;
 
             // Lớp 4: 2 Vòng ấn Bạch Ngân xoay ngược chiều dưới chân
             _silverFootRingOuterMr = CreateVfxObj("SilverFootRingOuter", _silverAuraRoot.transform,
-                new Vector3(0f, 0.06f, 0f), Quaternion.identity, new Vector3(1.08f, 0.48f, 1.08f),
+                new Vector3(0f, 0.06f, 0f), Quaternion.identity, new Vector3(1.42f, 0.50f, 1.42f),
                 _fullRingMesh, _sharedAddMat);
             _silverFootRingOuter = _silverFootRingOuterMr.transform;
 
             _silverFootRingInnerMr = CreateVfxObj("SilverFootRingInner", _silverAuraRoot.transform,
-                new Vector3(0f, 0.08f, 0f), Quaternion.identity, new Vector3(0.72f, 0.42f, 0.72f),
-                _fullRingMesh, _sharedAlphaMat);
+                new Vector3(0f, 0.08f, 0f), Quaternion.identity, new Vector3(0.96f, 0.44f, 0.96f),
+                _fullRingMesh, _sharedAddMat);
             _silverFootRingInner = _silverFootRingInnerMr.transform;
 
-            // Lớp 2: 6 dải lụa kiếm khí bạc uốn xoắn quanh thân
-            const int wispCount = 6;
+            // Lớp 2: 8 dải lụa kiếm khí bạc-lam uốn xoắn quanh người (tách vòng ngoài cho thoáng)
+            const int wispCount = 8;
             _silverWisps = new Transform[wispCount];
             _silverWispMrs = new MeshRenderer[wispCount];
             _silverWispPhases = new float[wispCount];
@@ -365,13 +383,13 @@ namespace Shaderwing
             {
                 _silverWispPhases[i] = i / (float)wispCount;
                 _silverWispMrs[i] = CreateVfxObj($"SilverWisp_{i}", _silverAuraRoot.transform,
-                    Vector3.zero, Quaternion.identity, new Vector3(0.075f, 0.62f, 0.025f),
+                    Vector3.zero, Quaternion.identity, new Vector3(0.085f, 0.78f, 0.032f),
                     _unitCubeMesh, _sharedAddMat);
                 _silverWisps[i] = _silverWispMrs[i].transform;
             }
 
-            // Lớp 3: 12 hạt tinh quang ánh bạc bay dâng từ chân lên đỉnh đầu
-            const int moteCount = 12;
+            // Lớp 3: 16 hạt tinh quang ánh bạc bay dâng quanh người
+            const int moteCount = 16;
             _silverMotes = new Transform[moteCount];
             _silverMoteMrs = new MeshRenderer[moteCount];
             _silverMotePhases = new float[moteCount];
@@ -379,20 +397,20 @@ namespace Shaderwing
             {
                 _silverMotePhases[i] = (i * 0.29f) % 1f;
                 _silverMoteMrs[i] = CreateVfxObj($"SilverMote_{i}", _silverAuraRoot.transform,
-                    Vector3.zero, Quaternion.identity, Vector3.one * 0.065f,
+                    Vector3.zero, Quaternion.identity, Vector3.one * 0.075f,
                     _unitSphereMesh, _sharedAddMat);
                 _silverMotes[i] = _silverMoteMrs[i].transform;
             }
 
-            // Ánh sáng Bạch Ngân dịu (bật có điều kiện theo ngân sách toàn cục)
+            // Ánh sáng Bạch Ngân - Băng Lam dịu vừa phải tỏa quanh người (giảm 1 nửa để không chói gắt)
             var lightGo = new GameObject("SilverAuraLight");
             lightGo.transform.SetParent(_silverAuraRoot.transform, false);
-            lightGo.transform.localPosition = new Vector3(0f, 1.25f, 0f);
+            lightGo.transform.localPosition = new Vector3(0f, 1.20f, 0f);
             _silverAuraLight = lightGo.AddComponent<Light>();
             _silverAuraLight.type = LightType.Point;
-            _silverAuraLight.color = new Color(0.82f, 0.90f, 1.0f);
-            _silverAuraLight.range = 6.5f;
-            _silverAuraLight.intensity = 4.8f;
+            _silverAuraLight.color = new Color(0.55f, 0.88f, 1.0f);
+            _silverAuraLight.range = 8.2f;
+            _silverAuraLight.intensity = 6.2f;
             _silverAuraLight.shadows = LightShadows.None;
             _silverAuraLight.enabled = false;
         }
@@ -401,27 +419,35 @@ namespace Shaderwing
         {
             if (_domainMpb == null) _domainMpb = new MaterialPropertyBlock();
 
+            float breath = 0.5f + 0.5f * Mathf.Sin(time * 6.5f);
+            if (_silverCoreShellTr != null && _silverCoreShellMr != null)
+            {
+                float cScale = 0.96f + 0.04f * Mathf.Sin(time * 7.0f);
+                _silverCoreShellTr.localScale = new Vector3(cScale, 1.92f, cScale);
+                _silverCoreShellTr.Rotate(0f, -42f * dt, 0f, Space.Self);
+                SetColorBlock(_silverCoreShellMr, _domainMpb, new Color(0.42f, 0.86f, 1.0f, Mathf.Lerp(0.08f, 0.14f, breath)));
+            }
+
             if (_silverShellTr != null && _silverShellMr != null)
             {
-                float breath = 0.5f + 0.5f * Mathf.Sin(time * 6.5f);
-                float xz = 0.98f + 0.04f * Mathf.Sin(time * 5.0f);
-                _silverShellTr.localScale = new Vector3(xz, 1.95f, xz);
-                _silverShellTr.Rotate(0f, 28f * dt, 0f, Space.Self);
-                SetColorBlock(_silverShellMr, _domainMpb, new Color(0.86f, 0.93f, 1.0f, Mathf.Lerp(0.16f, 0.24f, breath)));
+                float xz = 1.24f + 0.06f * Mathf.Sin(time * 4.8f);
+                _silverShellTr.localScale = new Vector3(xz, 2.06f, xz);
+                _silverShellTr.Rotate(0f, 34f * dt, 0f, Space.Self);
+                SetColorBlock(_silverShellMr, _domainMpb, new Color(0.72f, 0.94f, 1.0f, Mathf.Lerp(0.09f, 0.15f, breath)));
             }
 
             if (_silverFootRingOuter != null && _silverFootRingOuterMr != null)
             {
-                _silverFootRingOuter.Rotate(0f, 52f * dt, 0f, Space.Self);
-                float pulse = 0.34f + 0.08f * Mathf.Sin(time * 4.5f);
-                SetColorBlock(_silverFootRingOuterMr, _domainMpb, new Color(0.85f, 0.93f, 1.0f, pulse));
+                _silverFootRingOuter.Rotate(0f, 82f * dt, 0f, Space.Self);
+                float pulse = 0.44f + 0.12f * Mathf.Sin(time * 5.5f);
+                SetColorBlock(_silverFootRingOuterMr, _domainMpb, new Color(0.38f, 0.86f, 1.0f, pulse));
             }
 
             if (_silverFootRingInner != null && _silverFootRingInnerMr != null)
             {
-                _silverFootRingInner.Rotate(0f, -68f * dt, 0f, Space.Self);
-                float pulse = 0.36f + 0.08f * Mathf.Cos(time * 5.2f);
-                SetColorBlock(_silverFootRingInnerMr, _domainMpb, new Color(0.68f, 0.88f, 1.0f, pulse));
+                _silverFootRingInner.Rotate(0f, -110f * dt, 0f, Space.Self);
+                float pulse = 0.46f + 0.12f * Mathf.Cos(time * 6.2f);
+                SetColorBlock(_silverFootRingInnerMr, _domainMpb, new Color(0.88f, 0.97f, 1.0f, pulse));
             }
 
             if (_silverWisps != null)
@@ -430,16 +456,16 @@ namespace Shaderwing
                 for (int i = 0; i < wCount; i++)
                 {
                     if (_silverWisps[i] == null) continue;
-                    float cyc = (_silverWispPhases[i] + time * 0.55f) % 1f;
-                    float ang = (i * (360f / wCount)) * Mathf.Deg2Rad + time * 1.65f + cyc * 1.9f;
-                    float r = 0.62f + 0.20f * Mathf.Sin(cyc * Mathf.PI);
-                    float y = Mathf.Lerp(0.15f, 2.10f, cyc);
+                    float cyc = (_silverWispPhases[i] + time * 0.78f) % 1f;
+                    float ang = (i * (360f / wCount)) * Mathf.Deg2Rad + time * 2.3f + cyc * 2.1f;
+                    float r = 0.82f + 0.24f * Mathf.Sin(cyc * Mathf.PI);
+                    float y = Mathf.Lerp(0.15f, 2.20f, cyc);
 
                     _silverWisps[i].localPosition = new Vector3(Mathf.Cos(ang) * r, y, Mathf.Sin(ang) * r);
                     _silverWisps[i].localRotation = Quaternion.Euler(14f, -ang * Mathf.Rad2Deg, 16f);
 
                     float fade = Mathf.Sin(cyc * Mathf.PI);
-                    Color wc = (i % 2 == 0) ? new Color(0.94f, 0.97f, 1.0f, 0.56f * fade) : new Color(0.64f, 0.86f, 1.0f, 0.50f * fade);
+                    Color wc = (i % 2 == 0) ? new Color(0.86f, 0.97f, 1.0f, 0.48f * fade) : new Color(0.35f, 0.84f, 1.0f, 0.44f * fade);
                     SetColorBlock(_silverWispMrs[i], _domainMpb, wc);
                 }
             }
@@ -450,17 +476,17 @@ namespace Shaderwing
                 for (int i = 0; i < mCount; i++)
                 {
                     if (_silverMotes[i] == null) continue;
-                    float cyc = (_silverMotePhases[i] + time * 0.72f) % 1f;
-                    float ang = i * 1.37f + time * 0.9f;
-                    float r = Mathf.Lerp(0.38f, 0.88f, cyc);
+                    float cyc = (_silverMotePhases[i] + time * 0.92f) % 1f;
+                    float ang = i * 1.37f + time * 1.25f;
+                    float r = Mathf.Lerp(0.68f, 1.16f, cyc);
                     float y = Mathf.Lerp(0.10f, 2.45f, cyc);
 
                     _silverMotes[i].localPosition = new Vector3(Mathf.Cos(ang) * r, y, Mathf.Sin(ang) * r);
-                    float s = 0.065f * (0.65f + 0.55f * Mathf.Sin(cyc * Mathf.PI));
+                    float s = 0.075f * (0.70f + 0.55f * Mathf.Sin(cyc * Mathf.PI));
                     _silverMotes[i].localScale = Vector3.one * s;
 
                     float fade = Mathf.Sin(cyc * Mathf.PI);
-                    Color mc = (i % 3 == 0) ? new Color(0.70f, 0.90f, 1.0f, 0.78f * fade) : new Color(0.95f, 0.98f, 1.0f, 0.84f * fade);
+                    Color mc = (i % 3 == 0) ? new Color(0.42f, 0.88f, 1.0f, 0.50f * fade) : new Color(0.92f, 0.98f, 1.0f, 0.54f * fade);
                     SetColorBlock(_silverMoteMrs[i], _domainMpb, mc);
                 }
             }
@@ -576,16 +602,40 @@ namespace Shaderwing
                 StartCoroutine(SkyTossSpiritSwordRoutine(sw, skyTargetPos));
         }
 
-        public void FireSpiritSwordsOnAttack(Vector3 origin, Vector3 forward)
+        public void FireSpiritSwordsOnAttack(Vector3 origin, Vector3 forward, int attackSeqId = -1)
         {
             if (!IsDomainActive || _spiritSwords == null) return;
 
+            float mult = EnsureStats() != null ? _stats.Skill2DamageMultiplier : 1f;
             int fired = 0;
             var enemies = ProceduralEnemy.ActiveEnemies;
-            ProceduralEnemy firstTarget = FindNearestEnemy(origin + forward * 4f, 18f);
-            ProceduralEnemy secondTarget = null;
-            float bestSecond = 18f * 18f;
 
+            // Tìm quái gần nhân vật nhất (ưu tiên quái trước mặt, nhưng luôn khóa được quái quanh 20m để phi kiếm không bao giờ bay sai!)
+            ProceduralEnemy firstTarget = null;
+            float bestFirstScore = float.MaxValue;
+            Vector3 flatFwd = new Vector3(forward.x, 0f, forward.z);
+            if (flatFwd.sqrMagnitude > 0.001f) flatFwd.Normalize();
+            else flatFwd = transform.forward;
+
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                var e = enemies[i];
+                if (e == null || e.IsDead) continue;
+                Vector3 diff = e.transform.position - transform.position;
+                diff.y = 0f;
+                float dist = diff.magnitude;
+                if (dist > 20f + (e.IsBoss ? e.HitRadius : 0f) || dist < 0.01f) continue;
+                float dot = Vector3.Dot(flatFwd, diff / dist);
+                float score = dist * (dot >= 0.1f ? 0.78f : 1.15f);
+                if (score < bestFirstScore)
+                {
+                    bestFirstScore = score;
+                    firstTarget = e;
+                }
+            }
+
+            ProceduralEnemy secondTarget = null;
+            float bestSecond = 20f * 20f;
             for (int i = 0; i < enemies.Count; i++)
             {
                 var e = enemies[i];
@@ -599,12 +649,22 @@ namespace Shaderwing
                 }
             }
 
+            // Nếu tìm thấy quái gần -> xoay mặt nhân vật & hướng phóng về đúng mục tiêu!
+            Vector3 fireFwd = flatFwd;
+            if (firstTarget != null)
+            {
+                Vector3 toFirst = firstTarget.transform.position - transform.position;
+                toFirst.y = 0f;
+                if (toFirst.sqrMagnitude > 0.01f)
+                    fireFwd = toFirst.normalized;
+            }
+
             for (int s = 0; s < _spiritSwords.Length && fired < 2; s++)
             {
                 var sw = _spiritSwords[s];
                 if (sw == null || sw.IsFlying) continue;
                 ProceduralEnemy target = fired == 0 ? firstTarget : (secondTarget ?? firstTarget);
-                StartCoroutine(FireSingleSpiritSwordRoutine(sw, target, forward, 28f));
+                StartCoroutine(FireSingleSpiritSwordRoutine(sw, target, fireFwd, 28f * mult, attackSeqId));
                 fired++;
             }
         }
@@ -809,11 +869,13 @@ namespace Shaderwing
             }
         }
 
-        private IEnumerator FireSingleSpiritSwordRoutine(SpiritSwordAgent sw, ProceduralEnemy target, Vector3 fallbackForward, float dmg)
+        private IEnumerator FireSingleSpiritSwordRoutine(SpiritSwordAgent sw, ProceduralEnemy target, Vector3 fallbackForward, float dmg, int attackSeqId = -1)
         {
             if (sw == null || sw.Root == null) yield break;
             int mySeq = _domainActivationSeq;
             sw.IsFlying = true;
+            float mult = attackSeqId >= 0 ? 1f : (EnsureStats() != null ? _stats.Skill2DamageMultiplier : 1f);
+            float finalDmg = dmg * mult;
 
             Vector3 startPos = sw.Root.transform.position;
             Vector3 flatFwd = new Vector3(fallbackForward.x, 0f, fallbackForward.z);
@@ -835,7 +897,7 @@ namespace Shaderwing
                 float ease = 1f - Mathf.Pow(Mathf.Max(0f, 1f - r), 2f);
 
                 if (target != null && !target.IsDead)
-                    hitPoint = target.transform.position + Vector3.up * 1.25f;
+                    hitPoint = target.transform.position + Vector3.up * (target.IsBoss ? 2.4f : 1.25f);
 
                 Vector3 bezier = Vector3.Lerp(startPos, hitPoint, ease) + arcSide * Mathf.Sin(r * Mathf.PI);
                 Vector3 nextDir = (hitPoint - bezier);
@@ -857,8 +919,10 @@ namespace Shaderwing
                         if (diff.sqrMagnitude <= effR * effR)
                         {
                             hitByLine.Add(e);
-                            e.TakeDamage(dmg);
+                            e.TakeDamage(finalDmg);
                             if (!e.IsDead) e.ApplySwordMark(4.0f, 9f, 1);
+                            if (attackSeqId >= 0 && IsDomainActive)
+                                OnDomainAttackHitConfirmed?.Invoke(attackSeqId);
                         }
                     }
                 }
@@ -868,8 +932,10 @@ namespace Shaderwing
 
             if ((IsEquippedVisible || IsDomainActive) && mySeq == _domainActivationSeq && target != null && !target.IsDead)
             {
-                target.TakeDamage(dmg);
+                target.TakeDamage(finalDmg);
                 if (!target.IsDead) target.ApplySwordMark(4.0f, 9f, 1);
+                if (attackSeqId >= 0 && IsDomainActive)
+                    OnDomainAttackHitConfirmed?.Invoke(attackSeqId);
             }
 
             // Bay vòng về vị trí sau lưng nhân vật
@@ -1060,8 +1126,11 @@ namespace Shaderwing
                     if (diff.sqrMagnitude <= 2.3f * 2.3f)
                     {
                         hitEnemies.Add(e);
-                        e.TakeDamage(45f);
-                        if (!e.IsDead) e.ApplySwordMark(4.0f, 9f, 1);
+                        float atkMult = EnsureStats() != null ? _stats.BasicAttackMultiplier : 1f;
+                        e.TakeDamage(45f * atkMult);
+                        if (!e.IsDead) e.ApplySwordMark(4.0f, 9f * atkMult, 1);
+                        if (IsDomainActive)
+                            OnDomainAttackHitConfirmed?.Invoke(-1);
                     }
                 }
 
@@ -1891,8 +1960,11 @@ namespace Shaderwing
             }
         }
 
-        private static void DamageAndSwordMarkInRadius(Vector3 center, float radius, float dmg, int markStacks, bool forceCrit = false, float stunDuration = 0f)
+        private void DamageAndSwordMarkInRadius(Vector3 center, float radius, float dmg, int markStacks, bool forceCrit = false, float stunDuration = 0f)
         {
+            float mult = EnsureStats() != null ? _stats.Skill1DamageMultiplier : 1f;
+            float scaledDmg = dmg * mult;
+            float scaledBleed = 10f * mult;
             var enemies = ProceduralEnemy.ActiveEnemies;
             for (int i = enemies.Count - 1; i >= 0; i--)
             {
@@ -1903,11 +1975,11 @@ namespace Shaderwing
                 float effR = radius + (e.IsBoss ? e.HitRadius : 0f);
                 if (diff.sqrMagnitude <= effR * effR)
                 {
-                    e.TakeDamage(dmg, false, forceCrit);
+                    e.TakeDamage(scaledDmg, false, forceCrit);
                     if (!e.IsDead)
                     {
                         if (markStacks > 0)
-                            e.ApplySwordMark(4.2f, 10f, markStacks);
+                            e.ApplySwordMark(4.2f, scaledBleed, markStacks);
                         if (stunDuration > 0f)
                             e.ApplyStun(stunDuration);
                     }

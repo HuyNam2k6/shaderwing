@@ -83,14 +83,64 @@ namespace Shaderwing
             if (_litShader == null) _litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
             if (_unlitShader == null) _unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
 
-            if (_ringMesh == null) _ringMesh = BuildHollowRingMesh(0.80f, 48);
-            if (_octagramMesh == null) _octagramMesh = BuildOctagramMesh(1.0f, 0.44f, 0.045f);
-            if (_helixMesh == null) _helixMesh = BuildHelixRibbonMesh(1.0f, 1.0f, 2.25f, 0.16f, 56);
-            if (_bladeMesh == null) _bladeMesh = BuildDiamondSwordBladeMesh();
-            if (_meteorMesh == null) _meteorMesh = BuildCraggyMeteorMesh(16, 12);
-            if (_shardMesh == null) _shardMesh = BuildCrystalShardMesh();
-            if (_boltMesh == null) _boltMesh = BuildZigZagBoltMesh(10, 0.32f, 0.14f);
-            if (_curvedTalonMesh == null) _curvedTalonMesh = BuildCurvedTalonMesh(10, 8);
+            if (_ringMesh == null) _ringMesh = SanitizeMeshForPbr(BuildHollowRingMesh(0.80f, 48));
+            if (_octagramMesh == null) _octagramMesh = SanitizeMeshForPbr(BuildOctagramMesh(1.0f, 0.44f, 0.045f));
+            if (_helixMesh == null) _helixMesh = SanitizeMeshForPbr(BuildHelixRibbonMesh(1.0f, 1.0f, 2.25f, 0.16f, 56));
+            if (_bladeMesh == null) _bladeMesh = SanitizeMeshForPbr(BuildDiamondSwordBladeMesh());
+            if (_meteorMesh == null) _meteorMesh = SanitizeMeshForPbr(BuildCraggyMeteorMesh(16, 12));
+            if (_shardMesh == null) _shardMesh = SanitizeMeshForPbr(BuildCrystalShardMesh());
+            if (_boltMesh == null) _boltMesh = SanitizeMeshForPbr(BuildZigZagBoltMesh(10, 0.32f, 0.14f));
+            if (_curvedTalonMesh == null) _curvedTalonMesh = SanitizeMeshForPbr(BuildCurvedTalonMesh(10, 8));
+        }
+
+        private static Mesh SanitizeMeshForPbr(Mesh mesh)
+        {
+            if (mesh == null) return null;
+            var verts = mesh.vertices;
+            int n = verts.Length;
+            if (mesh.uv == null || mesh.uv.Length != n)
+            {
+                var uvs = new Vector2[n];
+                for (int i = 0; i < n; i++)
+                {
+                    Vector3 v = verts[i];
+                    uvs[i] = new Vector2(v.x + v.z * 0.5f, v.y + v.z * 0.5f);
+                }
+                mesh.uv = uvs;
+            }
+            var norms = mesh.normals;
+            if (norms == null || norms.Length != n) { mesh.RecalculateNormals(); norms = mesh.normals; }
+            for (int i = 0; i < n; i++)
+            {
+                Vector3 nm = norms[i];
+                norms[i] = (float.IsNaN(nm.x) || float.IsNaN(nm.y) || float.IsNaN(nm.z) || nm.sqrMagnitude < 0.0001f)
+                    ? Vector3.up : nm.normalized;
+            }
+            mesh.normals = norms;
+
+            mesh.RecalculateTangents();
+            var tangs = mesh.tangents;
+            if (tangs == null || tangs.Length != n) tangs = new Vector4[n];
+            for (int i = 0; i < n; i++)
+            {
+                Vector4 tg = tangs[i];
+                float lenSq = tg.x * tg.x + tg.y * tg.y + tg.z * tg.z;
+                if (float.IsNaN(lenSq) || float.IsInfinity(lenSq) || lenSq < 0.0001f)
+                {
+                    Vector3 nm = norms[i];
+                    Vector3 refAxis = Mathf.Abs(nm.y) < 0.9f ? Vector3.up : Vector3.right;
+                    Vector3 ortho = Vector3.Cross(refAxis, nm).normalized;
+                    tangs[i] = new Vector4(ortho.x, ortho.y, ortho.z, 1f);
+                }
+                else
+                {
+                    float inv = 1f / Mathf.Sqrt(lenSq);
+                    tangs[i] = new Vector4(tg.x * inv, tg.y * inv, tg.z * inv, tg.w < 0f ? -1f : 1f);
+                }
+            }
+            mesh.tangents = tangs;
+            mesh.RecalculateBounds();
+            return mesh;
         }
 
         private static Material CreateAdditiveMat(Color col, int queue = 3100)
@@ -385,14 +435,14 @@ namespace Shaderwing
                     yield return null;
                 }
 
-                // Mỗi nhịp chém gây sát thương + khắc Kiếm Ấn
+                // Mỗi nhịp chém mồi gây sát thương + khắc Kiếm Ấn (nhường sát thương tối thượng cho nhát chém cuối của Bóng Kiếm Thánh!)
                 light.intensity = 44f;
                 foreach (var e in ProceduralEnemy.ActiveEnemies)
                 {
                     if (e == null || e.IsDead) continue;
                     if (Vector3.Distance(e.transform.position, center) <= radius + 1.3f)
                     {
-                        e.TakeDamage(30f * dmgMult);
+                        e.TakeDamage(28f * dmgMult);
                         e.ApplyStun(0.50f);
                         e.ApplySwordMark(4.5f, 10f * dmgMult, 1);
                     }
@@ -463,17 +513,17 @@ namespace Shaderwing
                 yield return null;
             }
 
-            // Vụ nổ kiếm khí từ nhát chém chéo (vết chém chéo xé mặt đất dài 20m + sóng kiếm khí + 16 mảnh pha lê!)
+            // Vụ nổ kiếm khí từ nhát chém chéo KẾT LIỄU — PHÁT DAME TO NHẤT của toàn bộ chiêu Ngũ Ảnh Trảm!
             light.intensity = 92f;
             light.range = 38f;
             foreach (var e in ProceduralEnemy.ActiveEnemies)
             {
                 if (e == null || e.IsDead) continue;
-                if (Vector3.Distance(e.transform.position, center) <= radius + 2.2f)
+                if (Vector3.Distance(e.transform.position, center) <= radius + 2.6f)
                 {
-                    e.TakeDamage(145f * dmgMult, false, true);
-                    e.ApplyStun(1.55f);
-                    e.ApplySwordMark(5.0f, 15f * dmgMult, 2);
+                    e.TakeDamage(265f * dmgMult, false, true);
+                    e.ApplyStun(1.75f);
+                    e.ApplySwordMark(5.5f, 22f * dmgMult, 3);
                 }
             }
 
@@ -1747,61 +1797,97 @@ namespace Shaderwing
                 yield return null;
             }
 
-            // === GIAI ĐOẠN 2: SONG THỦ QUỶ THẦN KHỔNG LỒ TRỒI TỪ LÒNG ĐẤT & VỖ SẬP BÓP NÁT ===
-            var leftHand = BuildInfernalHand("DemonHand_Left", root.transform, matHandSkin, matHandArmor, matClawGlow, -1f);
-            var rightHand = BuildInfernalHand("DemonHand_Right", root.transform, matHandSkin, matHandArmor, matClawGlow, 1f);
+            // === GIAI ĐOẠN 2: ĐẠI QUỶ THẦN ĐỊA NGỤC KHỔNG LỒ TRỒI LÊN TỪ VỰC THẲM & BÓP NGHIẾN MỤC TIÊU! ===
+            var matDemonEye = CreateAdditiveMat(new Color(1.0f, 0.88f, 0.24f, 1.0f), 3145); mats.Add(matDemonEye);
+            var demonRig = BuildColossalAbyssDemon(
+                "ColossalAbyssDemon", root.transform,
+                matHandSkin, matHandArmor, matClawGlow, matDemonEye, matOuterRing,
+                out Transform torsoPivot, out Transform headPivot, out Transform jawPivot,
+                out Transform leftShoulder, out Transform rightShoulder,
+                out Transform leftElbow, out Transform rightElbow,
+                out List<Transform> leftFingerJoints, out List<Transform> rightFingerJoints);
 
-            // Trồi lên từ lòng đất (0.28s)
-            float riseDur = 0.28f;
+            void SetHandCurl(List<Transform> joints, float sideSign, float curl01)
+            {
+                // curl01: 0 = xòe rộng bàn tay dọa nạt, 1 = bóp quặp nghiến chặt!
+                float inward = -sideSign;
+                float angBase = Mathf.Lerp(18f, -68f, curl01) * inward;
+                float angTip = Mathf.Lerp(10f, -78f, curl01) * inward;
+                for (int i = 0; i < joints.Count; i++)
+                {
+                    bool isTip = (i % 2 == 1);
+                    joints[i].localRotation = Quaternion.Euler(0f, 0f, isTip ? angTip : angBase);
+                }
+            }
+
+            // Quỷ Thần phá vực trồi lên phía sau tâm trận, dang rộng 2 cánh tay khổng lồ & há miệng gầm vang (0.30s)
+            float riseDur = 0.30f;
             for (float t = 0f; t < riseDur; t += Time.deltaTime)
             {
                 float u = Mathf.Clamp01(t / riseDur);
                 float ease = 1f - Mathf.Pow(1f - u, 3f);
-                float y = Mathf.Lerp(-8.5f, 1.4f, ease);
-                leftHand.transform.localPosition = new Vector3(-6.4f, y, 0f);
-                rightHand.transform.localPosition = new Vector3(6.4f, y, 0f);
-                leftHand.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(-28f, -14f, ease));
-                rightHand.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(28f, 14f, ease));
+
+                demonRig.transform.localPosition = new Vector3(0f, Mathf.Lerp(-10.5f, 0.2f, ease), -4.9f);
+                torsoPivot.localRotation = Quaternion.Euler(Mathf.Lerp(18f, -12f, ease), 0f, 0f);
+                headPivot.localRotation = Quaternion.Euler(Mathf.Lerp(10f, -16f, ease), 0f, 0f);
+                jawPivot.localRotation = Quaternion.Euler(Mathf.Lerp(4f, 34f, ease), 0f, 0f); // Há rộng hàm nanh gầm!
+
+                // Dang rộng 2 cánh tay khổng lồ ôm lấy toàn bộ Ma Trận
+                leftShoulder.localRotation = Quaternion.Euler(-18f, Mathf.Lerp(-15f, -52f, ease), Mathf.Lerp(-10f, -26f, ease));
+                rightShoulder.localRotation = Quaternion.Euler(-18f, Mathf.Lerp(15f, 52f, ease), Mathf.Lerp(10f, 26f, ease));
+                leftElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(15f, 34f, ease), 0f);
+                rightElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(-15f, -34f, ease), 0f);
+                SetHandCurl(leftFingerJoints, -1f, 0f);
+                SetHandCurl(rightFingerJoints, 1f, 0f);
+
                 outerRing.transform.Rotate(0f, -110f * Time.deltaTime, 0f);
                 octagram.transform.Rotate(0f, 160f * Time.deltaTime, 0f);
                 yield return null;
             }
 
-            // Gồng nhẹ tạo cảm giác nặng uy áp (0.10s) rồi VỖ SẬP NGHIẾN CHẶT (0.14s)!
+            // Nhịp gồng uy áp (0.10s) rồi CHỒM TỚI BÓP NGHIẾN CHẶT MỤC TIÊU BẰNG CẢ 2 BÀN TAY QUỶ! (0.15s)
             yield return new WaitForSeconds(0.10f);
 
-            float clapDur = 0.14f;
-            for (float t = 0f; t < clapDur; t += Time.deltaTime)
+            float crushDur = 0.15f;
+            for (float t = 0f; t < crushDur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / clapDur);
+                float u = Mathf.Clamp01(t / crushDur);
                 float slam = u * u * u;
-                leftHand.transform.localPosition = new Vector3(Mathf.Lerp(-6.8f, -1.05f, slam), 1.4f, 0f);
-                rightHand.transform.localPosition = new Vector3(Mathf.Lerp(6.8f, 1.05f, slam), 1.4f, 0f);
-                leftHand.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(-18f, 8f, slam));
-                rightHand.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(18f, -8f, slam));
+
+                torsoPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-12f, 22f, slam), 0f, 0f);
+                headPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-16f, 14f, slam), 0f, 0f);
+                jawPivot.localRotation = Quaternion.Euler(Mathf.Lerp(34f, 6f, slam), 0f, 0f);
+
+                // Hai cánh tay quặp mạnh về chính giữa tâm Ma Trận (0, 2.0, 0) & 10 ngón vuốt bóp nghiến chặt!
+                leftShoulder.localRotation = Quaternion.Euler(Mathf.Lerp(-18f, 8f, slam), Mathf.Lerp(-52f, 26f, slam), Mathf.Lerp(-26f, 8f, slam));
+                rightShoulder.localRotation = Quaternion.Euler(Mathf.Lerp(-18f, 8f, slam), Mathf.Lerp(52f, -26f, slam), Mathf.Lerp(26f, -8f, slam));
+                leftElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(34f, 44f, slam), 0f);
+                rightElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(-34f, -44f, slam), 0f);
+                SetHandCurl(leftFingerJoints, -1f, slam);
+                SetHandCurl(rightFingerJoints, 1f, slam);
                 yield return null;
             }
 
-            // === GIAI ĐOẠN 3: NỔ HUYẾT LÔI + 6 TIA SÉT ZIC-ZAC + KHÓI ĐEN CUỘN BỐC ===
-            light.intensity = 78f;
-            light.range = 34f;
+            // === GIAI ĐOẠN 3: NỔ VÒNG TRÒN VÀNG + HUYẾT LÔI + 6 TIA SÉT ZIC-ZAC + KHÓI ĐEN CUỘN BỐC ===
+            light.intensity = 84f;
+            light.range = 36f;
             foreach (var e in ProceduralEnemy.ActiveEnemies)
             {
                 if (e == null || e.IsDead) continue;
-                if (Vector3.Distance(e.transform.position, center) <= 9.8f)
+                if (Vector3.Distance(e.transform.position, center) <= 10.2f)
                 {
-                    e.TakeDamage(170f * dmgMult, false, true);
+                    e.TakeDamage(175f * dmgMult, false, true);
                     e.ApplyStun(1.85f);
                 }
             }
 
             var shock1 = SpawnMeshPart("BloodShock1", root.transform, _ringMesh, matShockWave, new Vector3(0f, 1.8f, 0f), Quaternion.identity, Vector3.one * 1.5f);
             var shock2 = SpawnMeshPart("AbyssShock2", root.transform, _ringMesh, matShockWave2, new Vector3(0f, 3.2f, 0f), Quaternion.identity, Vector3.one * 1.2f);
-            // Vòng tròn xung kích màu vàng kim bung tròn sắc nét ngay tâm va chạm 2 bàn tay!
+            // Vòng tròn xung kích màu vàng kim bung tròn sắc nét ngay tâm bóp nghiến!
             var goldCircleGround = SpawnMeshPart("GoldClapRingGround", root.transform, _ringMesh, matGoldWave, new Vector3(0f, 0.65f, 0f), Quaternion.identity, Vector3.one * 1.1f);
             var goldCircleVert = SpawnMeshPart("GoldClapRingVertical", root.transform, _ringMesh, matGoldWave, new Vector3(0f, 2.5f, 0f), Quaternion.Euler(0f, 0f, 90f), Vector3.one * 1.0f);
 
-            // 18 tia sáng & mảnh năng lượng màu vàng văng tỏa 360° lúc 2 bàn tay vỗ sập!
+            // 18 tia sáng & mảnh năng lượng màu vàng văng tỏa 360° lúc Đại Quỷ bóp nát!
             var goldSparks = new List<(Transform tr, Vector3 vel)>(18);
             for (int i = 0; i < 18; i++)
             {
@@ -1832,7 +1918,7 @@ namespace Shaderwing
                 smokes.Add((sm.transform, v));
             }
 
-            float p3Dur = 1.05f;
+            float p3Dur = 1.08f;
             for (float t = 0f; t < p3Dur; t += Time.deltaTime)
             {
                 float u = Mathf.Clamp01(t / p3Dur);
@@ -1858,6 +1944,19 @@ namespace Shaderwing
                     goldSparks[i] = gs;
                 }
 
+                // Rung siết nhẹ bàn tay quỷ khi đang bóp chặt rồi lặn chìm xuống vực thẳm ở nửa sau!
+                if (u <= 0.42f)
+                {
+                    float squeeze = 0.92f + 0.08f * Mathf.Sin(t * 48f);
+                    SetHandCurl(leftFingerJoints, -1f, squeeze);
+                    SetHandCurl(rightFingerJoints, 1f, squeeze);
+                }
+                else
+                {
+                    float sinkU = Mathf.InverseLerp(0.42f, 1f, u);
+                    demonRig.transform.localPosition = new Vector3(0f, Mathf.Lerp(0.2f, -12.5f, sinkU * sinkU), -4.9f);
+                }
+
                 float boltA = Mathf.Clamp01(1f - t / 0.42f);
                 SetMatColor(matLightning, new Color(1f, 0.30f, 0.45f, boltA));
                 for (int i = 0; i < bolts.Count; i++)
@@ -1871,21 +1970,12 @@ namespace Shaderwing
                 }
                 SetMatColor(matSmoke, new Color(0.06f, 0.02f, 0.09f, 0.78f * (1f - u)));
 
-                // Hai bàn tay chìm xuống Ma Trận ở nửa sau
-                if (u > 0.40f)
-                {
-                    float sinkU = Mathf.InverseLerp(0.40f, 1f, u);
-                    float sinkY = Mathf.Lerp(1.4f, -10.5f, sinkU * sinkU);
-                    leftHand.transform.localPosition = new Vector3(-1.05f, sinkY, 0f);
-                    rightHand.transform.localPosition = new Vector3(1.05f, sinkY, 0f);
-                }
-
                 float fade = 1f - u;
                 SetMatColor(matPitCore, new Color(0.04f, 0.01f, 0.06f, 0.90f * fade));
                 SetMatColor(matOuterRing, new Color(bloodRed.r, bloodRed.g, bloodRed.b, 0.95f * fade));
                 SetMatColor(matOcta, new Color(abyssPurple.r, abyssPurple.g, abyssPurple.b, 0.92f * fade));
                 SetMatColor(matChain, new Color(1f, 0.24f, 0.30f, 0.92f * fade));
-                light.intensity = 78f * fade * fade;
+                light.intensity = 84f * fade * fade;
                 outerRing.transform.Rotate(0f, -70f * Time.deltaTime, 0f);
                 octagram.transform.Rotate(0f, 95f * Time.deltaTime, 0f);
                 yield return null;
@@ -1894,54 +1984,160 @@ namespace Shaderwing
             CleanupVfx(root, mats);
         }
 
-        private GameObject BuildInfernalHand(string name, Transform parent, Material skinMat, Material armorMat, Material clawMat, float sideSign)
+        private GameObject BuildColossalAbyssDemon(
+            string name, Transform parent,
+            Material skinMat, Material armorMat, Material clawMat, Material eyeMat, Material auraMat,
+            out Transform torsoPivot, out Transform headPivot, out Transform jawPivot,
+            out Transform leftShoulder, out Transform rightShoulder,
+            out Transform leftElbow, out Transform rightElbow,
+            out List<Transform> leftFingerJoints, out List<Transform> rightFingerJoints)
         {
-            // sideSign = -1 (bàn tay trái, lòng hướng +X), +1 (bàn tay phải, lòng hướng -X)
-            var hand = new GameObject(name);
-            hand.transform.SetParent(parent, false);
+            var demon = new GameObject(name);
+            demon.transform.SetParent(parent, false);
+
+            var torsoGo = new GameObject("DemonTorsoPivot");
+            torsoGo.transform.SetParent(demon.transform, false);
+            torsoGo.transform.localPosition = new Vector3(0f, 1.2f, 0f);
+            torsoPivot = torsoGo.transform;
+
+            // 1. THÂN ĐẠI QUỶ KHỔNG LỒ (Lồng ngực cơ bắp đen obsidian, Lõi tim Địa Ngục rực cháy, Gai xương sườn & Giáp lưng)
+            SpawnPrimitivePart("Waist", torsoPivot, PrimitiveType.Cylinder, skinMat, new Vector3(0f, 1.2f, 0f), Quaternion.identity, new Vector3(3.6f, 1.8f, 2.5f), true);
+            SpawnPrimitivePart("ChestUpper", torsoPivot, PrimitiveType.Sphere, skinMat, new Vector3(0f, 4.1f, 0.2f), Quaternion.identity, new Vector3(6.2f, 4.4f, 3.9f), true);
+            SpawnPrimitivePart("SternumArmor", torsoPivot, PrimitiveType.Cube, armorMat, new Vector3(0f, 4.2f, 1.85f), Quaternion.Euler(-8f, 0f, 45f), new Vector3(1.65f, 1.65f, 0.65f), true);
+            SpawnPrimitivePart("AbyssHeart", torsoPivot, PrimitiveType.Sphere, clawMat, new Vector3(0f, 4.2f, 2.05f), Quaternion.identity, new Vector3(1.15f, 1.15f, 0.55f));
+
+            // 6 Gai xương sườn quỷ + 5 Gai sống lưng khổng lồ
+            for (int r = 0; r < 3; r++)
+            {
+                float ry = 2.6f + r * 0.95f;
+                SpawnMeshPart($"DemonRibL_{r}", torsoPivot, _curvedTalonMesh, armorMat, new Vector3(-2.4f, ry, 1.15f), Quaternion.Euler(10f, 58f, -15f), new Vector3(0.55f, 0.55f, 1.95f));
+                SpawnMeshPart($"DemonRibR_{r}", torsoPivot, _curvedTalonMesh, armorMat, new Vector3(2.4f, ry, 1.15f), Quaternion.Euler(10f, -58f, 15f), new Vector3(0.55f, 0.55f, 1.95f));
+                SpawnMeshPart($"BackSpike_{r}", torsoPivot, _curvedTalonMesh, clawMat, new Vector3(0f, 3.0f + r * 1.35f, -1.65f), Quaternion.Euler(-135f, 0f, 0f), new Vector3(0.68f, 0.68f, 2.45f));
+            }
+
+            // 2. ĐẦU ĐẠI QUỶ DỮ TỢN (4 Sừng cong khổng lồ, 3 Mắt quỷ sáng rực, Hàm nanh gầm mở khớp động!)
+            var headGo = new GameObject("DemonHeadPivot");
+            headGo.transform.SetParent(torsoPivot, false);
+            headGo.transform.localPosition = new Vector3(0f, 6.55f, 0.55f);
+            headPivot = headGo.transform;
+
+            SpawnPrimitivePart("Skull", headPivot, PrimitiveType.Sphere, skinMat, new Vector3(0f, 1.15f, 0f), Quaternion.identity, new Vector3(2.85f, 2.65f, 2.95f), true);
+            SpawnPrimitivePart("CrownPlate", headPivot, PrimitiveType.Cube, armorMat, new Vector3(0f, 1.95f, 0.95f), Quaternion.Euler(-18f, 0f, 0f), new Vector3(1.85f, 0.68f, 1.15f), true);
+            // 2 Đại Sừng Quỷ Vương cong vút sang 2 bên hướng tới trước + 2 Sừng Hoàng Đế trên đỉnh
+            SpawnMeshPart("KingHornL", headPivot, _curvedTalonMesh, armorMat, new Vector3(-1.05f, 1.85f, 0.25f), Quaternion.Euler(-48f, -52f, -25f), new Vector3(0.85f, 0.85f, 3.85f));
+            SpawnMeshPart("KingHornR", headPivot, _curvedTalonMesh, armorMat, new Vector3(1.05f, 1.85f, 0.25f), Quaternion.Euler(-48f, 52f, 25f), new Vector3(0.85f, 0.85f, 3.85f));
+            SpawnMeshPart("CrownHornL", headPivot, _curvedTalonMesh, clawMat, new Vector3(-0.52f, 2.25f, 0.55f), Quaternion.Euler(-72f, -18f, 0f), new Vector3(0.52f, 0.52f, 2.45f));
+            SpawnMeshPart("CrownHornR", headPivot, _curvedTalonMesh, clawMat, new Vector3(0.52f, 2.25f, 0.55f), Quaternion.Euler(-72f, 18f, 0f), new Vector3(0.52f, 0.52f, 2.45f));
+
+            // 3 Con mắt Quỷ Thần phát sáng rực rỡ + Chân mày xếch dữ tợn
+            SpawnPrimitivePart("EyeL", headPivot, PrimitiveType.Cube, eyeMat, new Vector3(-0.62f, 1.32f, 1.34f), Quaternion.Euler(0f, -16f, -18f), new Vector3(0.68f, 0.24f, 0.18f));
+            SpawnPrimitivePart("EyeR", headPivot, PrimitiveType.Cube, eyeMat, new Vector3(0.62f, 1.32f, 1.34f), Quaternion.Euler(0f, 16f, 18f), new Vector3(0.68f, 0.24f, 0.18f));
+            SpawnPrimitivePart("ThirdEye", headPivot, PrimitiveType.Cube, clawMat, new Vector3(0f, 1.78f, 1.38f), Quaternion.Euler(0f, 0f, 45f), new Vector3(0.36f, 0.36f, 0.18f));
+            // Nanh hàm trên
+            for (int f = -2; f <= 2; f++)
+            {
+                if (f == 0) continue;
+                SpawnMeshPart($"UpperFang_{f}", headPivot, _shardMesh, eyeMat, new Vector3(f * 0.32f, 0.58f, 1.35f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.18f, 0.18f, Mathf.Abs(f) == 2 ? 0.65f : 0.44f));
+            }
+            // Bờm Hắc Hỏa sau đầu
+            for (int m = -2; m <= 2; m++)
+                SpawnMeshPart($"DemonMane_{m}", headPivot, _bladeMesh, auraMat, new Vector3(m * 0.45f, 1.45f, -1.25f), Quaternion.Euler(-120f, m * 15f, 0f), new Vector3(0.75f, 2.8f, 0.45f));
+
+            // Hàm dưới có khớp mở gầm vang
+            var jawGo = new GameObject("DemonJawPivot");
+            jawGo.transform.SetParent(headPivot, false);
+            jawGo.transform.localPosition = new Vector3(0f, 0.55f, 0.35f);
+            jawPivot = jawGo.transform;
+            SpawnPrimitivePart("LowerJaw", jawPivot, PrimitiveType.Cube, skinMat, new Vector3(0f, -0.22f, 0.68f), Quaternion.identity, new Vector3(1.58f, 0.52f, 1.35f), true);
+            SpawnPrimitivePart("MawFire", jawPivot, PrimitiveType.Sphere, clawMat, new Vector3(0f, 0.08f, 0.55f), Quaternion.identity, new Vector3(1.15f, 0.38f, 0.95f));
+            for (int f = -2; f <= 2; f++)
+            {
+                if (f == 0) continue;
+                SpawnMeshPart($"LowerFang_{f}", jawPivot, _curvedTalonMesh, eyeMat, new Vector3(f * 0.34f, 0.05f, 1.25f), Quaternion.Euler(-80f, 0f, 0f), new Vector3(0.20f, 0.20f, Mathf.Abs(f) == 2 ? 0.72f : 0.48f));
+            }
+
+            // 3. HAI CÁNH TAY QUỶ KHỔNG LỒ VƯƠN RA TRƯỚC + BÀN TAY 5 NGÓN VUỐT CO BÓP ĐỘNG!
+            leftFingerJoints = new List<Transform>(8);
+            rightFingerJoints = new List<Transform>(8);
+            leftShoulder = BuildColossalDemonArm("Left", -1f, torsoPivot, skinMat, armorMat, clawMat, out leftElbow, leftFingerJoints);
+            rightShoulder = BuildColossalDemonArm("Right", 1f, torsoPivot, skinMat, armorMat, clawMat, out rightElbow, rightFingerJoints);
+
+            return demon;
+        }
+
+        private Transform BuildColossalDemonArm(
+            string sideName, float sideSign, Transform torsoPivot,
+            Material skinMat, Material armorMat, Material clawMat,
+            out Transform elbowPivot, List<Transform> fingerJoints)
+        {
+            var shoulderGo = new GameObject($"DemonShoulder_{sideName}");
+            shoulderGo.transform.SetParent(torsoPivot, false);
+            shoulderGo.transform.localPosition = new Vector3(sideSign * 3.35f, 5.15f, 0.35f);
+
+            // Giáp vai gai quỷ 3 sừng cong vút
+            SpawnPrimitivePart("Pauldron", shoulderGo.transform, PrimitiveType.Sphere, armorMat, new Vector3(sideSign * 0.55f, 0.35f, 0f), Quaternion.identity, new Vector3(2.45f, 2.05f, 2.45f), true);
+            SpawnMeshPart("ShoulderSpike1", shoulderGo.transform, _curvedTalonMesh, clawMat, new Vector3(sideSign * 1.15f, 0.95f, 0f), Quaternion.Euler(-55f, sideSign * 85f, 0f), new Vector3(0.58f, 0.58f, 2.25f));
+            SpawnMeshPart("ShoulderSpike2", shoulderGo.transform, _curvedTalonMesh, armorMat, new Vector3(sideSign * 0.85f, 1.25f, -0.45f), Quaternion.Euler(-68f, sideSign * 115f, 0f), new Vector3(0.46f, 0.46f, 1.85f));
+
+            // Bắp tay trên vươn ra trước (+Z)
+            SpawnPrimitivePart("UpperArm", shoulderGo.transform, PrimitiveType.Capsule, skinMat, new Vector3(sideSign * 0.35f, -0.35f, 1.85f), Quaternion.Euler(82f, sideSign * 8f, 0f), new Vector3(1.85f, 2.15f, 1.85f), true);
+
+            // Khớp Khuỷu tay -> Cẳng tay -> Bàn tay 5 ngón vuốt sắc nhọn (giữ trọn chất đẹp của bàn tay Địa Ngục Trảo!)
+            var elbowGo = new GameObject($"DemonElbow_{sideName}");
+            elbowGo.transform.SetParent(shoulderGo.transform, false);
+            elbowGo.transform.localPosition = new Vector3(sideSign * 0.55f, -0.65f, 3.65f);
+            elbowPivot = elbowGo.transform;
+
+            SpawnPrimitivePart("ElbowJoint", elbowPivot, PrimitiveType.Sphere, armorMat, Vector3.zero, Quaternion.identity, Vector3.one * 1.95f, true);
+            SpawnMeshPart("ElbowSpur", elbowPivot, _curvedTalonMesh, clawMat, new Vector3(sideSign * 0.65f, 0f, -0.55f), Quaternion.Euler(-25f, sideSign * 145f, 0f), new Vector3(0.55f, 0.55f, 2.15f));
+            SpawnPrimitivePart("Forearm", elbowPivot, PrimitiveType.Capsule, skinMat, new Vector3(0f, -0.15f, 1.85f), Quaternion.Euler(86f, 0f, 0f), new Vector3(1.68f, 2.05f, 1.78f), true);
+            SpawnPrimitivePart("WristShackle", elbowPivot, PrimitiveType.Cube, armorMat, new Vector3(0f, -0.22f, 3.25f), Quaternion.identity, new Vector3(2.05f, 2.45f, 0.78f), true);
+
+            // Bàn tay Quỷ vươn về phía trước (+Z), lòng bàn tay hướng vào giữa (-sideSign) để BÓP NGHIẾN!
+            var hand = new GameObject($"DemonHand_{sideName}");
+            hand.transform.SetParent(elbowPivot, false);
+            hand.transform.localPosition = new Vector3(0f, -0.25f, 3.65f);
+            // Xoay cho trục +Y của bàn tay hướng thẳng ra +Z (phía trước), lòng bàn tay hướng vào tâm!
+            hand.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+
             float inward = -sideSign;
+            SpawnPrimitivePart("Palm", hand.transform, PrimitiveType.Cube, skinMat, new Vector3(0f, 1.55f, 0f), Quaternion.identity, new Vector3(1.25f, 2.95f, 3.65f), true);
+            SpawnPrimitivePart("BackArmor", hand.transform, PrimitiveType.Cube, armorMat, new Vector3(sideSign * 0.52f, 1.60f, 0f), Quaternion.identity, new Vector3(0.48f, 2.35f, 3.05f), true);
 
-            // Cẳng tay + Vòng xích giáp gai cổ tay
-            SpawnPrimitivePart("Forearm", hand.transform, PrimitiveType.Cube, skinMat, new Vector3(0f, -1.8f, 0f), Quaternion.identity, new Vector3(1.45f, 4.2f, 2.5f), true);
-            SpawnPrimitivePart("WristShackle", hand.transform, PrimitiveType.Cube, armorMat, new Vector3(0f, 0.2f, 0f), Quaternion.identity, new Vector3(1.85f, 0.75f, 3.05f), true);
-
-            // Lòng bàn tay giáp xương rộng lớn
-            SpawnPrimitivePart("Palm", hand.transform, PrimitiveType.Cube, skinMat, new Vector3(0f, 2.3f, 0f), Quaternion.identity, new Vector3(1.35f, 3.8f, 4.4f), true);
-            SpawnPrimitivePart("BackArmor", hand.transform, PrimitiveType.Cube, armorMat, new Vector3(sideSign * 0.55f, 2.4f, 0f), Quaternion.identity, new Vector3(0.55f, 3.0f, 3.6f), true);
-
-            // 4 ngón tay dài có 2 đốt uốn cong + móng vuốt đỏ rực sắc nhọn
-            float[] zOffsets = { -1.55f, -0.52f, 0.52f, 1.55f };
-            float[] lengths = { 2.55f, 3.05f, 2.95f, 2.35f };
+            float[] zOffsets = { -1.32f, -0.44f, 0.44f, 1.32f };
+            float[] lengths = { 2.35f, 2.85f, 2.75f, 2.15f };
             for (int i = 0; i < 4; i++)
             {
                 var fingerBase = new GameObject($"Finger_{i}");
                 fingerBase.transform.SetParent(hand.transform, false);
-                fingerBase.transform.localPosition = new Vector3(0f, 4.1f, zOffsets[i]);
+                fingerBase.transform.localPosition = new Vector3(0f, 2.95f, zOffsets[i]);
                 fingerBase.transform.localRotation = Quaternion.Euler(0f, 0f, inward * -22f);
+                fingerJoints.Add(fingerBase.transform);
 
                 float seg1 = lengths[i] * 0.55f;
                 float seg2 = lengths[i] * 0.48f;
-                SpawnPrimitivePart("Seg1", fingerBase.transform, PrimitiveType.Cube, skinMat, new Vector3(0f, seg1 * 0.5f, 0f), Quaternion.identity, new Vector3(0.66f, seg1, 0.68f), true);
-                SpawnPrimitivePart("Knuckle", fingerBase.transform, PrimitiveType.Sphere, armorMat, new Vector3(0f, seg1, 0f), Quaternion.identity, Vector3.one * 0.78f);
+                SpawnPrimitivePart("Seg1", fingerBase.transform, PrimitiveType.Capsule, skinMat, new Vector3(0f, seg1 * 0.5f, 0f), Quaternion.identity, new Vector3(0.62f, seg1 * 0.58f, 0.64f), true);
+                SpawnPrimitivePart("Knuckle", fingerBase.transform, PrimitiveType.Sphere, armorMat, new Vector3(0f, seg1, 0f), Quaternion.identity, Vector3.one * 0.74f);
 
                 var tipPivot = new GameObject("TipPivot");
                 tipPivot.transform.SetParent(fingerBase.transform, false);
                 tipPivot.transform.localPosition = new Vector3(0f, seg1, 0f);
                 tipPivot.transform.localRotation = Quaternion.Euler(0f, 0f, inward * -32f);
-                SpawnPrimitivePart("Seg2", tipPivot.transform, PrimitiveType.Cube, skinMat, new Vector3(0f, seg2 * 0.5f, 0f), Quaternion.identity, new Vector3(0.54f, seg2, 0.56f), true);
-                // Móng vuốt sắc nhọn phát sáng đỏ rực
-                SpawnMeshPart("Claw", tipPivot.transform, _shardMesh, clawMat, new Vector3(0f, seg2, 0f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(0.38f, 0.38f, 1.85f));
+                fingerJoints.Add(tipPivot.transform);
+
+                SpawnPrimitivePart("Seg2", tipPivot.transform, PrimitiveType.Capsule, skinMat, new Vector3(0f, seg2 * 0.5f, 0f), Quaternion.identity, new Vector3(0.50f, seg2 * 0.58f, 0.52f), true);
+                SpawnMeshPart("Claw", tipPivot.transform, _curvedTalonMesh, clawMat, new Vector3(0f, seg2, 0f), Quaternion.Euler(-90f, sideSign * 90f, 0f), new Vector3(0.42f, 0.46f, 1.85f));
             }
 
-            // Ngón cái to khỏe đối diện
+            // Ngón cái Quỷ khóa mặt trên khi bóp nghiến
             var thumb = new GameObject("Thumb");
             thumb.transform.SetParent(hand.transform, false);
-            thumb.transform.localPosition = new Vector3(inward * 0.35f, 1.9f, -2.25f);
-            thumb.transform.localRotation = Quaternion.Euler(-38f, 0f, inward * -28f);
-            SpawnPrimitivePart("ThumbSeg", thumb.transform, PrimitiveType.Cube, skinMat, new Vector3(0f, 1.1f, 0f), Quaternion.identity, new Vector3(0.74f, 2.2f, 0.74f), true);
-            SpawnMeshPart("ThumbClaw", thumb.transform, _shardMesh, clawMat, new Vector3(0f, 2.15f, 0f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(0.42f, 0.42f, 1.65f));
+            thumb.transform.localPosition = new Vector3(inward * 0.35f, 1.35f, -1.95f);
+            thumb.transform.localRotation = Quaternion.Euler(-38f, 0f, inward * -32f);
+            SpawnPrimitivePart("ThumbSeg", thumb.transform, PrimitiveType.Capsule, skinMat, new Vector3(0f, 0.95f, 0f), Quaternion.identity, new Vector3(0.68f, 1.05f, 0.68f), true);
+            SpawnMeshPart("ThumbClaw", thumb.transform, _curvedTalonMesh, clawMat, new Vector3(0f, 1.85f, 0f), Quaternion.Euler(-90f, sideSign * 90f, 0f), new Vector3(0.45f, 0.48f, 1.65f));
 
-            return hand;
+            return shoulderGo.transform;
         }
 
         private static void CleanupVfx(GameObject root, List<Material> mats)

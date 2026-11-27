@@ -17,6 +17,13 @@ namespace Shaderwing
     public class AirStepAndClassVfx : MonoBehaviour
     {
         private readonly List<GameObject> _transientRoots = new List<GameObject>();
+        private PlayerStats _stats;
+
+        private PlayerStats EnsureStats()
+        {
+            if (_stats == null) _stats = GetComponent<PlayerStats>();
+            return _stats;
+        }
 
         private int _instanceLights;
         private int _instanceGeppo;
@@ -682,13 +689,14 @@ namespace Shaderwing
                             sharedVolleyHits.Add(e);
                     }
 
+                    float atkMult = EnsureStats() != null ? _stats.BasicAttackMultiplier : 1f;
                     if (dealt > 0f)
                     {
-                        e.TakeDamage(dealt);
+                        e.TakeDamage(dealt * atkMult);
                         hitCount++;
                     }
                     if (!e.IsDead && burnDuration > 0f && burnDps > 0f)
-                        e.ApplyBurn(burnDuration, burnDps);
+                        e.ApplyBurn(burnDuration, burnDps * atkMult);
                 }
             }
 
@@ -1099,8 +1107,11 @@ namespace Shaderwing
             _instanceBeams = Mathf.Max(0, _instanceBeams - 1);
         }
 
-        private static void ApplyDragonBreathTickDamage(Vector3 beamOrigin, Vector3 flatDir, float beamLen, float halfWidth, float dmg)
+        private void ApplyDragonBreathTickDamage(Vector3 beamOrigin, Vector3 flatDir, float beamLen, float halfWidth, float dmg)
         {
+            float breathMult = EnsureStats() != null ? _stats.HiddenSkillDamageMultiplier : 1f;
+            float scaledDmg = dmg * breathMult;
+            float scaledBurn = 16f * breathMult;
             var enemies = ProceduralEnemy.ActiveEnemies;
             float halfWidthSq = halfWidth * halfWidth;
 
@@ -1121,9 +1132,9 @@ namespace Shaderwing
                 float effHW = halfWidth + bossPad;
                 if (perp.sqrMagnitude <= effHW * effHW)
                 {
-                    e.TakeDamage(dmg);
+                    e.TakeDamage(scaledDmg);
                     if (!e.IsDead)
-                        e.ApplyBurn(4.5f, 16f);
+                        e.ApplyBurn(4.5f, scaledBurn);
                 }
             }
         }
@@ -1538,9 +1549,10 @@ namespace Shaderwing
                     if (diff.sqrMagnitude <= 2.6f * 2.6f)
                     {
                         hitEnemies.Add(e);
-                        e.TakeDamage(65f);
+                        float s1Mult = EnsureStats() != null ? _stats.Skill1DamageMultiplier : 1f;
+                        e.TakeDamage(65f * s1Mult);
                         if (!e.IsDead)
-                            e.ApplyBurn(3.5f, 12f);
+                            e.ApplyBurn(3.5f, 12f * s1Mult);
                     }
                 }
 

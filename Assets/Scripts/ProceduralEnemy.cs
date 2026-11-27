@@ -582,6 +582,7 @@ namespace Shaderwing
             {
                 _playerStats.goldCoins += IsBoss ? 500 : 25;
                 _playerStats.GainEnergy(IsBoss ? 100f : 15f);
+                _playerStats.AddSkillPoints(IsBoss ? 3 : 1);
             }
 
             yield return new WaitForSeconds(IsBoss ? 6.0f : 8.0f);
@@ -1419,65 +1420,84 @@ namespace Shaderwing
 
         private void BuildArmoredSkeleton(Shader shader)
         {
-            Material boneMat = MakeMat(shader, new Color(0.92f, 0.90f, 0.84f), null, 0.05f, 0.22f);
-            Material darkBoneMat = MakeMat(shader, new Color(0.16f, 0.14f, 0.18f), null, 0f, 0.1f);
-            Material ironMat = MakeMat(shader, new Color(0.50f, 0.54f, 0.62f), null, 0.82f, 0.68f);
-            Material ironTrimMat = MakeMat(shader, new Color(0.88f, 0.72f, 0.28f), null, 0.85f, 0.72f);
-            Material eyeGlowMat = MakeMat(shader, new Color(0.35f, 0.98f, 0.48f), new Color(0.7f, 2.8f, 0.9f), 0f, 0.5f);
+            EnsureBossSharedMeshes();
+            Material boneMat = MakeMat(shader, new Color(0.94f, 0.92f, 0.86f), null, 0.05f, 0.24f, PbrSurfaceKind.RoughStone);
+            Material darkBoneMat = MakeMat(shader, new Color(0.14f, 0.12f, 0.18f), null, 0f, 0.12f);
+            Material ironMat = MakeMat(shader, new Color(0.46f, 0.52f, 0.62f), null, 0.84f, 0.70f, PbrSurfaceKind.ForgedMetal);
+            Material ironTrimMat = MakeMat(shader, new Color(0.94f, 0.76f, 0.26f), new Color(0.28f, 0.18f, 0.02f), 0.88f, 0.76f, PbrSurfaceKind.ForgedMetal);
+            Material eyeGlowMat = MakeMat(shader, new Color(0.24f, 0.95f, 0.48f), new Color(0.28f, 1.35f, 0.50f), 0f, 0.45f);
+            Material footRingMat = MakeMat(shader, new Color(0.18f, 0.82f, 0.42f), new Color(0.10f, 0.48f, 0.22f), 0f, 0.3f);
+            Material bladeEdgeMat = MakeMat(shader, new Color(0.68f, 0.92f, 0.84f), new Color(0.16f, 0.65f, 0.38f), 0.78f, 0.78f);
+
+            _bodyRoot.localScale = Vector3.one * 1.14f;
+
+            // Vòng hồn lục dịu dưới chân (không dùng HDR cao để tránh nổ Bloom trắng)
+            MakeMeshPart("SkelFootRing", _bodyRoot, _bossRingMesh, new Vector3(0f, 0.04f, 0f), Quaternion.identity, new Vector3(0.86f, 1f, 0.86f), footRingMat);
 
             // Chân xương + ủng giáp sắt bóng kim loại
             _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.18f, 0.82f, 0f));
             MakePart("BoneLeg_L", _leftLegPivot, new Vector3(0f, -0.25f, 0f), new Vector3(0.14f, 0.50f, 0.14f), boneMat);
-            MakePart("Boot_L", _leftLegPivot, new Vector3(0f, -0.62f, 0.03f), new Vector3(0.22f, 0.34f, 0.26f), ironMat);
+            MakePart("Boot_L", _leftLegPivot, new Vector3(0f, -0.62f, 0.03f), new Vector3(0.23f, 0.35f, 0.28f), ironMat);
+            MakePart("KneeGuard_L", _leftLegPivot, new Vector3(0f, -0.44f, 0.13f), new Vector3(0.18f, 0.12f, 0.08f), ironTrimMat);
 
             _rightLegPivot = MakePivot("Leg_R", _bodyRoot, new Vector3(0.18f, 0.82f, 0f));
             MakePart("BoneLeg_R", _rightLegPivot, new Vector3(0f, -0.25f, 0f), new Vector3(0.14f, 0.50f, 0.14f), boneMat);
-            MakePart("Boot_R", _rightLegPivot, new Vector3(0f, -0.62f, 0.03f), new Vector3(0.22f, 0.34f, 0.26f), ironMat);
+            MakePart("Boot_R", _rightLegPivot, new Vector3(0f, -0.62f, 0.03f), new Vector3(0.23f, 0.35f, 0.28f), ironMat);
+            MakePart("KneeGuard_R", _rightLegPivot, new Vector3(0f, -0.44f, 0.13f), new Vector3(0.18f, 0.12f, 0.08f), ironTrimMat);
 
-            // Xương sống + Giáp ngực sắt + Đai vàng
+            // Xương sống + Giáp ngực sắt + Huy hiệu hồn lục + Đai vàng
             MakePart("Spine", _bodyRoot, new Vector3(0f, 1.18f, 0f), new Vector3(0.22f, 0.72f, 0.18f), boneMat);
-            MakePart("ChestArmor", _bodyRoot, new Vector3(0f, 1.24f, 0f), new Vector3(0.66f, 0.56f, 0.38f), ironMat);
-            MakePart("ArmorTrim", _bodyRoot, new Vector3(0f, 1.24f, 0.20f), new Vector3(0.38f, 0.12f, 0.04f), ironTrimMat);
+            MakePart("ChestArmor", _bodyRoot, new Vector3(0f, 1.24f, 0f), new Vector3(0.68f, 0.58f, 0.40f), ironMat);
+            MakePart("ArmorTrim", _bodyRoot, new Vector3(0f, 1.24f, 0.21f), new Vector3(0.42f, 0.12f, 0.04f), ironTrimMat);
+            MakePart("ChestSoulGem", _bodyRoot, new Vector3(0f, 1.32f, 0.22f), new Vector3(0.14f, 0.14f, 0.05f), eyeGlowMat);
 
-            // Đầu sọ + Mũ giáp sắt có che tai 2 bên + Mắt, Hốc mũi, Miệng rõ nét
-            Transform skull = MakePart("Skull", _bodyRoot, new Vector3(0f, 1.82f, 0f), new Vector3(0.46f, 0.46f, 0.46f), boneMat).transform;
-            MakePart("HelmetTop", skull, new Vector3(0f, 0.22f, -0.02f), new Vector3(0.54f, 0.22f, 0.54f), ironMat);
-            MakePart("HelmetCrest", skull, new Vector3(0f, 0.36f, 0f), new Vector3(0.10f, 0.16f, 0.52f), ironTrimMat);
-            // Che tai giáp 2 bên đầu
-            MakePart("EarGuard_L", skull, new Vector3(-0.26f, 0.02f, 0f), new Vector3(0.08f, 0.24f, 0.18f), ironMat);
-            MakePart("EarGuard_R", skull, new Vector3(0.26f, 0.02f, 0f), new Vector3(0.08f, 0.24f, 0.18f), ironMat);
-            // Mắt, Hốc mũi & Hàm răng
-            MakePart("EyeSocket_L", skull, new Vector3(-0.11f, 0.05f, 0.235f), new Vector3(0.11f, 0.09f, 0.02f), darkBoneMat);
-            MakePart("EyeSocket_R", skull, new Vector3(0.11f, 0.05f, 0.235f), new Vector3(0.11f, 0.09f, 0.02f), darkBoneMat);
-            MakePart("EyeGlow_L", skull, new Vector3(-0.11f, 0.05f, 0.245f), new Vector3(0.055f, 0.055f, 0.02f), eyeGlowMat);
-            MakePart("EyeGlow_R", skull, new Vector3(0.11f, 0.05f, 0.245f), new Vector3(0.055f, 0.055f, 0.02f), eyeGlowMat);
-            MakePart("NoseCavity", skull, new Vector3(0f, -0.03f, 0.238f), new Vector3(0.06f, 0.07f, 0.025f), darkBoneMat);
-            MakePart("Jaw", skull, new Vector3(0f, -0.14f, 0.235f), new Vector3(0.24f, 0.06f, 0.02f), darkBoneMat);
+            // Đầu sọ + Mũ giáp sắt có chóp gai nhọn + che tai + Mắt hồn lục rực sáng
+            Transform skull = MakePart("Skull", _bodyRoot, new Vector3(0f, 1.84f, 0f), new Vector3(0.48f, 0.48f, 0.48f), boneMat).transform;
+            MakePart("HelmetTop", skull, new Vector3(0f, 0.22f, -0.02f), new Vector3(0.56f, 0.22f, 0.56f), ironMat);
+            MakeMeshPart("HelmetSpike", skull, _bossSpikeMesh, new Vector3(0f, 0.32f, 0f), Quaternion.identity, new Vector3(0.16f, 0.32f, 0.16f), ironTrimMat);
+            MakePart("HelmetCrest", skull, new Vector3(0f, 0.34f, -0.04f), new Vector3(0.10f, 0.16f, 0.50f), ironTrimMat);
+            MakePart("EarGuard_L", skull, new Vector3(-0.27f, 0.02f, 0f), new Vector3(0.08f, 0.26f, 0.18f), ironMat);
+            MakePart("EarGuard_R", skull, new Vector3(0.27f, 0.02f, 0f), new Vector3(0.08f, 0.26f, 0.18f), ironMat);
+            MakePart("EyeSocket_L", skull, new Vector3(-0.11f, 0.05f, 0.245f), new Vector3(0.12f, 0.10f, 0.02f), darkBoneMat);
+            MakePart("EyeSocket_R", skull, new Vector3(0.11f, 0.05f, 0.245f), new Vector3(0.12f, 0.10f, 0.02f), darkBoneMat);
+            MakePart("EyeGlow_L", skull, new Vector3(-0.11f, 0.05f, 0.256f), new Vector3(0.065f, 0.065f, 0.02f), eyeGlowMat);
+            MakePart("EyeGlow_R", skull, new Vector3(0.11f, 0.05f, 0.256f), new Vector3(0.065f, 0.065f, 0.02f), eyeGlowMat);
+            MakePart("NoseCavity", skull, new Vector3(0f, -0.03f, 0.248f), new Vector3(0.06f, 0.07f, 0.025f), darkBoneMat);
+            MakePart("Jaw", skull, new Vector3(0f, -0.14f, 0.245f), new Vector3(0.25f, 0.06f, 0.02f), darkBoneMat);
 
-            // Tay trái cầm Khiên sắt + Vai giáp
-            _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.46f, 1.44f, 0f));
-            MakePart("Pauldron_L", _leftArmPivot, new Vector3(0f, 0.05f, 0f), new Vector3(0.32f, 0.26f, 0.36f), ironMat);
+            // Tay trái cầm Khiên sắt viền vàng + lõi hồn lục
+            _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.48f, 1.44f, 0f));
+            MakePart("Pauldron_L", _leftArmPivot, new Vector3(0f, 0.06f, 0f), new Vector3(0.34f, 0.26f, 0.38f), ironMat);
+            MakeMeshPart("PauldronSpike_L", _leftArmPivot, _bossSpikeMesh, new Vector3(-0.12f, 0.18f, 0f), Quaternion.Euler(0f, 0f, 22f), new Vector3(0.12f, 0.24f, 0.12f), ironTrimMat);
             MakePart("BoneArm_L", _leftArmPivot, new Vector3(0f, -0.28f, 0f), new Vector3(0.14f, 0.54f, 0.14f), boneMat);
-            MakePart("Shield", _leftArmPivot, new Vector3(-0.14f, -0.46f, 0.18f), new Vector3(0.10f, 0.68f, 0.52f), ironMat);
+            MakePart("Shield", _leftArmPivot, new Vector3(-0.14f, -0.46f, 0.18f), new Vector3(0.10f, 0.72f, 0.56f), ironMat);
+            MakePart("ShieldRim", _leftArmPivot, new Vector3(-0.18f, -0.46f, 0.18f), new Vector3(0.05f, 0.76f, 0.60f), ironTrimMat);
+            MakePart("ShieldEmblem", _leftArmPivot, new Vector3(-0.21f, -0.46f, 0.18f), new Vector3(0.04f, 0.24f, 0.20f), eyeGlowMat);
 
-            // Tay phải cầm Kiếm sắt + Vai giáp
-            _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.46f, 1.44f, 0f));
-            MakePart("Pauldron_R", _rightArmPivot, new Vector3(0f, 0.05f, 0f), new Vector3(0.32f, 0.26f, 0.36f), ironMat);
+            // Tay phải cầm Kiếm vát kim cương sắc nhọn phát sáng!
+            _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.48f, 1.44f, 0f));
+            MakePart("Pauldron_R", _rightArmPivot, new Vector3(0f, 0.06f, 0f), new Vector3(0.34f, 0.26f, 0.38f), ironMat);
+            MakeMeshPart("PauldronSpike_R", _rightArmPivot, _bossSpikeMesh, new Vector3(0.12f, 0.18f, 0f), Quaternion.Euler(0f, 0f, -22f), new Vector3(0.12f, 0.24f, 0.12f), ironTrimMat);
             MakePart("BoneArm_R", _rightArmPivot, new Vector3(0f, -0.28f, 0f), new Vector3(0.14f, 0.54f, 0.14f), boneMat);
-            MakePart("SwordGuard", _rightArmPivot, new Vector3(0f, -0.56f, 0.26f), new Vector3(0.28f, 0.08f, 0.08f), ironTrimMat);
-            MakePart("SwordBlade", _rightArmPivot, new Vector3(0f, -0.56f, 0.90f), new Vector3(0.10f, 0.06f, 1.25f), ironMat);
+            MakePart("SwordGuard", _rightArmPivot, new Vector3(0f, -0.56f, 0.24f), new Vector3(0.34f, 0.09f, 0.09f), ironTrimMat);
+            MakeMeshPart("SwordBlade", _rightArmPivot, _bossBladeMesh, new Vector3(0f, -0.56f, 0.28f), Quaternion.identity, new Vector3(0.16f, 0.09f, 1.38f), bladeEdgeMat);
         }
 
         private void BuildOneHornDemon(Shader shader)
         {
-            Material demonSkin = MakeMat(shader, new Color(0.66f, 0.12f, 0.24f), null, 0.1f, 0.30f);
+            EnsureBossSharedMeshes();
+            Material demonSkin = MakeMat(shader, new Color(0.68f, 0.12f, 0.24f), null, 0.12f, 0.30f, PbrSurfaceKind.RoughStone);
             Material demonNose = MakeMat(shader, new Color(0.52f, 0.08f, 0.18f), null, 0.1f, 0.25f);
-            Material darkArmor = MakeMat(shader, new Color(0.20f, 0.12f, 0.28f), null, 0.65f, 0.55f);
-            Material hornLightningMat = MakeMat(shader, new Color(0.45f, 0.92f, 1.0f), new Color(1.0f, 2.8f, 3.6f), 0.2f, 0.8f);
-            Material eyeMat = MakeMat(shader, new Color(1.0f, 0.92f, 0.22f), new Color(3.2f, 2.5f, 0.3f), 0f, 0.5f);
+            Material darkArmor = MakeMat(shader, new Color(0.18f, 0.11f, 0.28f), null, 0.72f, 0.58f, PbrSurfaceKind.ForgedMetal);
+            Material hornLightningMat = MakeMat(shader, new Color(0.38f, 0.88f, 1.0f), new Color(0.35f, 1.15f, 1.55f), 0.2f, 0.80f);
+            Material demonRingMat = MakeMat(shader, new Color(0.30f, 0.76f, 0.95f), new Color(0.14f, 0.45f, 0.65f), 0f, 0.3f);
+            Material eyeMat = MakeMat(shader, new Color(1.0f, 0.90f, 0.22f), new Color(1.4f, 1.05f, 0.15f), 0f, 0.5f);
             Material fangMat = MakeMat(shader, new Color(0.98f, 0.96f, 0.90f), null, 0.1f, 0.4f);
 
-            _bodyRoot.localScale = Vector3.one * 1.18f;
+            _bodyRoot.localScale = Vector3.one * 1.24f;
+
+            // Vòng lôi điện dịu dưới chân
+            MakeMeshPart("DemonFootRing", _bodyRoot, _bossRingMesh, new Vector3(0f, 0.04f, 0f), Quaternion.identity, new Vector3(0.94f, 1f, 0.94f), demonRingMat);
 
             _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.22f, 0.84f, 0f));
             MakePart("DemonLeg_L", _leftLegPivot, new Vector3(0f, -0.42f, 0f), new Vector3(0.30f, 0.84f, 0.30f), darkArmor);
@@ -1485,17 +1505,18 @@ namespace Shaderwing
             _rightLegPivot = MakePivot("Leg_R", _bodyRoot, new Vector3(0.22f, 0.84f, 0f));
             MakePart("DemonLeg_R", _rightLegPivot, new Vector3(0f, -0.42f, 0f), new Vector3(0.30f, 0.84f, 0.30f), darkArmor);
 
-            // Thân quỷ lực lưỡng + Áo choàng tối
-            MakePart("DemonTorso", _bodyRoot, new Vector3(0f, 1.24f, 0f), new Vector3(0.82f, 0.86f, 0.46f), demonSkin);
-            MakePart("DemonBelt", _bodyRoot, new Vector3(0f, 0.90f, 0f), new Vector3(0.86f, 0.18f, 0.50f), darkArmor);
-            MakePart("DemonCape", _bodyRoot, new Vector3(0f, 1.15f, -0.28f), new Vector3(0.74f, 1.15f, 0.08f), darkArmor);
+            // Thân quỷ lực lưỡng + Giáp vai gắn gai + Ấn sét ngực + Áo choàng tối
+            MakePart("DemonTorso", _bodyRoot, new Vector3(0f, 1.24f, 0f), new Vector3(0.84f, 0.86f, 0.48f), demonSkin);
+            MakePart("DemonChestBand", _bodyRoot, new Vector3(0f, 1.34f, 0.02f), new Vector3(0.88f, 0.24f, 0.52f), darkArmor);
+            MakePart("DemonChestSigil", _bodyRoot, new Vector3(0f, 1.34f, 0.28f), new Vector3(0.18f, 0.18f, 0.04f), hornLightningMat);
+            MakePart("DemonBelt", _bodyRoot, new Vector3(0f, 0.90f, 0f), new Vector3(0.88f, 0.18f, 0.52f), darkArmor);
+            MakePart("DemonCape", _bodyRoot, new Vector3(0f, 1.15f, -0.28f), new Vector3(0.76f, 1.18f, 0.08f), darkArmor);
 
-            // Đầu Quỷ có đầy đủ: Tai quỷ nhọn 2 bên, Lông mày, Mắt vàng rực, Mũi, Miệng có 2 nanh + 1 SỪNG SÉT GIỮA TRÁN
-            Transform head = MakePart("DemonHead", _bodyRoot, new Vector3(0f, 1.92f, 0f), new Vector3(0.54f, 0.52f, 0.52f), demonSkin).transform;
-            var earL = MakePart("DemonEar_L", head, new Vector3(-0.32f, 0.04f, -0.02f), new Vector3(0.16f, 0.12f, 0.08f), demonSkin);
-            earL.transform.localRotation = Quaternion.Euler(0f, 0f, -24f);
-            var earR = MakePart("DemonEar_R", head, new Vector3(0.32f, 0.04f, -0.02f), new Vector3(0.16f, 0.12f, 0.08f), demonSkin);
-            earR.transform.localRotation = Quaternion.Euler(0f, 0f, 24f);
+            // Đầu Quỷ sắc nét + 1 SỪNG SÉT CHÓP NHỌN VÁT CONE GIỮA TRÁN + Quả cầu sét ở đỉnh sừng!
+            Transform head = MakePart("DemonHead", _bodyRoot, new Vector3(0f, 1.94f, 0f), new Vector3(0.54f, 0.52f, 0.52f), demonSkin).transform;
+            var earL = MakeMeshPart("DemonEar_L", head, _bossSpikeMesh, new Vector3(-0.28f, 0.04f, -0.02f), Quaternion.Euler(0f, 0f, 72f), new Vector3(0.12f, 0.24f, 0.10f), demonSkin);
+            var earR = MakeMeshPart("DemonEar_R", head, _bossSpikeMesh, new Vector3(0.28f, 0.04f, -0.02f), Quaternion.Euler(0f, 0f, -72f), new Vector3(0.12f, 0.24f, 0.10f), demonSkin);
+            _ = earL; _ = earR;
 
             MakePart("Brow_L", head, new Vector3(-0.14f, 0.13f, 0.265f), new Vector3(0.14f, 0.04f, 0.03f), darkArmor);
             MakePart("Brow_R", head, new Vector3(0.14f, 0.13f, 0.265f), new Vector3(0.14f, 0.04f, 0.03f), darkArmor);
@@ -1503,69 +1524,81 @@ namespace Shaderwing
             MakePart("Eye_R", head, new Vector3(0.13f, 0.05f, 0.265f), new Vector3(0.11f, 0.07f, 0.03f), eyeMat);
             MakePart("DemonNose", head, new Vector3(0f, -0.03f, 0.28f), new Vector3(0.08f, 0.08f, 0.06f), demonNose);
             MakePart("Mouth", head, new Vector3(0f, -0.14f, 0.265f), new Vector3(0.24f, 0.07f, 0.03f), darkArmor);
-            MakePart("Fang_L", head, new Vector3(-0.08f, -0.12f, 0.278f), new Vector3(0.04f, 0.07f, 0.03f), fangMat);
-            MakePart("Fang_R", head, new Vector3(0.08f, -0.12f, 0.278f), new Vector3(0.04f, 0.07f, 0.03f), fangMat);
+            MakePart("Fang_L", head, new Vector3(-0.08f, -0.12f, 0.278f), new Vector3(0.04f, 0.08f, 0.03f), fangMat);
+            MakePart("Fang_R", head, new Vector3(0.08f, -0.12f, 0.278f), new Vector3(0.04f, 0.08f, 0.03f), fangMat);
 
-            // Sừng duy nhất mọc vươn lên từ chính giữa trán (2 đốt hơi cong về trước)
-            MakePart("SingleHornBase", head, new Vector3(0f, 0.38f, 0.10f), new Vector3(0.18f, 0.44f, 0.18f), hornLightningMat);
-            var hornTipPart = MakePart("SingleHornTip", head, new Vector3(0f, 0.72f, 0.18f), new Vector3(0.11f, 0.42f, 0.11f), hornLightningMat);
-            hornTipPart.transform.localRotation = Quaternion.Euler(18f, 0f, 0f);
+            // Sừng Lôi Điện chóp nhọn sắc bén + vòng điện quanh gốc sừng + cầu sét phát sáng ở đỉnh
+            MakeMeshPart("SingleHornSpike", head, _bossSpikeMesh, new Vector3(0f, 0.22f, 0.08f), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.24f, 0.78f, 0.24f), hornLightningMat);
+            MakeMeshPart("HornHaloRing", head, _bossRingMesh, new Vector3(0f, 0.44f, 0.14f), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.26f, 1f, 0.26f), hornLightningMat);
+            MakePrimitivePart("HornTipOrb", head, PrimitiveType.Sphere, new Vector3(0f, 0.96f, 0.26f), Quaternion.identity, Vector3.one * 0.16f, hornLightningMat);
 
             var tipObj = new GameObject("HornLightningTip");
             tipObj.transform.SetParent(head, false);
-            tipObj.transform.localPosition = new Vector3(0f, 0.94f, 0.24f);
+            tipObj.transform.localPosition = new Vector3(0f, 0.96f, 0.26f);
             _hornTip = tipObj.transform;
 
-            _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.56f, 1.54f, 0f));
+            _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.58f, 1.54f, 0f));
+            MakePart("DemonPauldron_L", _leftArmPivot, new Vector3(-0.04f, 0.06f, 0f), new Vector3(0.36f, 0.26f, 0.38f), darkArmor);
+            MakeMeshPart("DemonSpike_L", _leftArmPivot, _bossSpikeMesh, new Vector3(-0.14f, 0.18f, 0f), Quaternion.Euler(0f, 0f, 28f), new Vector3(0.14f, 0.28f, 0.14f), hornLightningMat);
             MakePart("DemonArm_L", _leftArmPivot, new Vector3(0f, -0.34f, 0f), new Vector3(0.28f, 0.70f, 0.28f), demonSkin);
+            MakePart("DemonBrace_L", _leftArmPivot, new Vector3(0f, -0.58f, 0f), new Vector3(0.32f, 0.14f, 0.32f), hornLightningMat);
 
-            _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.56f, 1.54f, 0f));
+            _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.58f, 1.54f, 0f));
+            MakePart("DemonPauldron_R", _rightArmPivot, new Vector3(0.04f, 0.06f, 0f), new Vector3(0.36f, 0.26f, 0.38f), darkArmor);
+            MakeMeshPart("DemonSpike_R", _rightArmPivot, _bossSpikeMesh, new Vector3(0.14f, 0.18f, 0f), Quaternion.Euler(0f, 0f, -28f), new Vector3(0.14f, 0.28f, 0.14f), hornLightningMat);
             MakePart("DemonArm_R", _rightArmPivot, new Vector3(0f, -0.34f, 0f), new Vector3(0.28f, 0.70f, 0.28f), demonSkin);
+            MakePart("DemonBrace_R", _rightArmPivot, new Vector3(0f, -0.58f, 0f), new Vector3(0.32f, 0.14f, 0.32f), hornLightningMat);
         }
 
         private void BuildFlowerFlamethrower(Shader shader)
         {
-            Material stemGreen = MakeMat(shader, new Color(0.22f, 0.66f, 0.22f), null, 0f, 0.25f);
-            Material leafDark = MakeMat(shader, new Color(0.14f, 0.48f, 0.16f), null, 0f, 0.20f);
-            Material centerYellow = MakeMat(shader, new Color(1.0f, 0.85f, 0.24f), null, 0f, 0.22f);
+            EnsureBossSharedMeshes();
+            Material stemGreen = MakeMat(shader, new Color(0.22f, 0.68f, 0.24f), null, 0f, 0.22f, PbrSurfaceKind.OrganicBark);
+            Material leafDark = MakeMat(shader, new Color(0.14f, 0.48f, 0.16f), null, 0f, 0.18f, PbrSurfaceKind.OrganicBark);
+            Material centerYellow = MakeMat(shader, new Color(1.0f, 0.86f, 0.22f), new Color(0.35f, 0.24f, 0.02f), 0f, 0.22f);
             Material noseOrange = MakeMat(shader, new Color(0.95f, 0.58f, 0.14f), null, 0f, 0.25f);
-            Material petalPink = MakeMat(shader, new Color(1.0f, 0.36f, 0.62f), null, 0f, 0.30f);
-            Material petalOrange = MakeMat(shader, new Color(1.0f, 0.56f, 0.24f), null, 0f, 0.30f);
-            Material gunMetal = MakeMat(shader, new Color(0.36f, 0.38f, 0.44f), null, 0.82f, 0.65f);
-            Material fuelRed = MakeMat(shader, new Color(0.92f, 0.20f, 0.12f), null, 0.55f, 0.60f);
-            Material nozzleFire = MakeMat(shader, new Color(1.0f, 0.50f, 0.10f), new Color(3.0f, 1.1f, 0.15f), 0.2f, 0.5f);
+            Material petalPink = MakeMat(shader, new Color(1.0f, 0.34f, 0.62f), new Color(0.28f, 0.06f, 0.14f), 0f, 0.28f);
+            Material petalOrange = MakeMat(shader, new Color(1.0f, 0.56f, 0.18f), new Color(0.32f, 0.14f, 0.03f), 0f, 0.28f);
+            Material gunMetal = MakeMat(shader, new Color(0.32f, 0.35f, 0.42f), null, 0.84f, 0.66f, PbrSurfaceKind.ForgedMetal);
+            Material fuelRed = MakeMat(shader, new Color(0.95f, 0.22f, 0.12f), new Color(0.45f, 0.08f, 0.02f), 0.55f, 0.60f);
+            Material nozzleFire = MakeMat(shader, new Color(1.0f, 0.46f, 0.10f), new Color(1.35f, 0.52f, 0.08f), 0.2f, 0.5f);
+            Material flowerRingMat = MakeMat(shader, new Color(0.95f, 0.42f, 0.14f), new Color(0.48f, 0.18f, 0.04f), 0f, 0.3f);
             Material whiteEye = MakeMat(shader, Color.white, null, 0f, 0.4f);
             Material darkEye = MakeMat(shader, new Color(0.12f, 0.08f, 0.10f), null, 0f, 0.3f);
 
-            // Chân rễ xanh
+            _bodyRoot.localScale = Vector3.one * 1.15f;
+
+            // Vòng lửa hoa dịu dưới chân
+            MakeMeshPart("FlowerFootRing", _bodyRoot, _bossRingMesh, new Vector3(0f, 0.04f, 0f), Quaternion.identity, new Vector3(0.84f, 1f, 0.84f), flowerRingMat);
+
             _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.16f, 0.75f, 0f));
             MakePart("StemLeg_L", _leftLegPivot, new Vector3(0f, -0.38f, 0f), new Vector3(0.20f, 0.75f, 0.20f), stemGreen);
 
             _rightLegPivot = MakePivot("Leg_R", _bodyRoot, new Vector3(0.16f, 0.75f, 0f));
             MakePart("StemLeg_R", _rightLegPivot, new Vector3(0f, -0.38f, 0f), new Vector3(0.20f, 0.75f, 0.20f), stemGreen);
 
-            // Thân cành xanh + Cổ áo lá + Bình xăng đỏ bóng kim loại sau lưng
+            // Thân cành xanh + Cổ áo lá + Bình xăng trụ tròn bóng kim loại sau lưng
             MakePart("StemTorso", _bodyRoot, new Vector3(0f, 1.12f, 0f), new Vector3(0.52f, 0.76f, 0.34f), stemGreen);
-            MakePart("LeafCollar", _bodyRoot, new Vector3(0f, 1.50f, 0f), new Vector3(0.68f, 0.14f, 0.52f), leafDark);
-            MakePart("FuelTank", _bodyRoot, new Vector3(0f, 1.18f, -0.30f), new Vector3(0.38f, 0.58f, 0.26f), fuelRed);
+            MakePart("LeafCollar", _bodyRoot, new Vector3(0f, 1.50f, 0f), new Vector3(0.72f, 0.14f, 0.54f), leafDark);
+            MakePrimitivePart("FuelTank", _bodyRoot, PrimitiveType.Cylinder, new Vector3(0f, 1.20f, -0.30f), Quaternion.identity, new Vector3(0.36f, 0.32f, 0.36f), fuelRed);
 
-            // ĐẦU BÔNG HOA: Nhụy vàng có đầy đủ Mắt (trắng+đen), Mũi, Miệng, Tai lá 2 bên + 8 CÁNH HOA nở bung!
-            Transform flowerHead = MakePart("FlowerFace", _bodyRoot, new Vector3(0f, 1.86f, 0f), new Vector3(0.50f, 0.50f, 0.34f), centerYellow).transform;
+            // Đầu Bông Hoa + 10 Cánh Hoa vát nhọn 2 tầng bung rực rỡ!
+            Transform flowerHead = MakePart("FlowerFace", _bodyRoot, new Vector3(0f, 1.88f, 0f), new Vector3(0.52f, 0.52f, 0.34f), centerYellow).transform;
             MakePart("LeafEar_L", flowerHead, new Vector3(-0.30f, 0f, 0.04f), new Vector3(0.14f, 0.16f, 0.08f), stemGreen);
             MakePart("LeafEar_R", flowerHead, new Vector3(0.30f, 0f, 0.04f), new Vector3(0.14f, 0.16f, 0.08f), stemGreen);
-            MakePart("FlowerEyeW_L", flowerHead, new Vector3(-0.11f, 0.07f, 0.176f), new Vector3(0.11f, 0.11f, 0.02f), whiteEye);
-            MakePart("FlowerEyeW_R", flowerHead, new Vector3(0.11f, 0.07f, 0.176f), new Vector3(0.11f, 0.11f, 0.02f), whiteEye);
-            MakePart("FlowerEye_L", flowerHead, new Vector3(-0.11f, 0.07f, 0.186f), new Vector3(0.06f, 0.07f, 0.02f), darkEye);
-            MakePart("FlowerEye_R", flowerHead, new Vector3(0.11f, 0.07f, 0.186f), new Vector3(0.06f, 0.07f, 0.02f), darkEye);
+            MakePart("FlowerEyeW_L", flowerHead, new Vector3(-0.11f, 0.07f, 0.176f), new Vector3(0.12f, 0.12f, 0.02f), whiteEye);
+            MakePart("FlowerEyeW_R", flowerHead, new Vector3(0.11f, 0.07f, 0.176f), new Vector3(0.12f, 0.12f, 0.02f), whiteEye);
+            MakePart("FlowerEye_L", flowerHead, new Vector3(-0.11f, 0.07f, 0.186f), new Vector3(0.065f, 0.075f, 0.02f), darkEye);
+            MakePart("FlowerEye_R", flowerHead, new Vector3(0.11f, 0.07f, 0.186f), new Vector3(0.065f, 0.075f, 0.02f), darkEye);
             MakePart("FlowerNose", flowerHead, new Vector3(0f, -0.02f, 0.19f), new Vector3(0.07f, 0.06f, 0.05f), noseOrange);
             MakePart("FlowerMouth", flowerHead, new Vector3(0f, -0.12f, 0.18f), new Vector3(0.18f, 0.05f, 0.02f), darkEye);
 
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < 10; i++)
             {
-                float ang = i * 45f * Mathf.Deg2Rad;
-                Vector3 pPos = new Vector3(Mathf.Cos(ang) * 0.42f, Mathf.Sin(ang) * 0.42f, -0.02f);
-                var petal = MakePart($"Petal_{i}", flowerHead, pPos, new Vector3(0.28f, 0.34f, 0.12f), (i % 2 == 0) ? petalPink : petalOrange);
-                petal.transform.localRotation = Quaternion.Euler(0f, 0f, i * 45f - 90f);
+                float ang = i * 36f * Mathf.Deg2Rad;
+                Vector3 pPos = new Vector3(Mathf.Cos(ang) * 0.28f, Mathf.Sin(ang) * 0.28f, -0.03f);
+                Quaternion pRot = Quaternion.Euler(0f, 0f, i * 36f - 90f) * Quaternion.Euler(-90f, 0f, 0f);
+                MakeMeshPart($"Petal_{i}", flowerHead, _bossBladeMesh, pPos, pRot, new Vector3(0.28f, 0.10f, 0.44f), (i % 2 == 0) ? petalPink : petalOrange);
             }
 
             _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.38f, 1.38f, 0f));
@@ -1576,12 +1609,12 @@ namespace Shaderwing
             MakePart("LeafArm_R", _rightArmPivot, new Vector3(0f, -0.26f, 0f), new Vector3(0.18f, 0.52f, 0.18f), stemGreen);
 
             MakePart("FlamethrowerBody", _rightArmPivot, new Vector3(0f, -0.52f, 0.35f), new Vector3(0.22f, 0.24f, 0.85f), gunMetal);
-            MakePart("FlamethrowerBarrel", _rightArmPivot, new Vector3(0f, -0.52f, 0.92f), new Vector3(0.14f, 0.14f, 0.48f), gunMetal);
-            MakePart("FlamethrowerNozzle", _rightArmPivot, new Vector3(0f, -0.52f, 1.20f), new Vector3(0.18f, 0.18f, 0.14f), nozzleFire);
+            MakePrimitivePart("FlamethrowerBarrel", _rightArmPivot, PrimitiveType.Cylinder, new Vector3(0f, -0.52f, 0.92f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.16f, 0.26f, 0.16f), gunMetal);
+            MakePrimitivePart("FlamethrowerNozzle", _rightArmPivot, PrimitiveType.Sphere, new Vector3(0f, -0.52f, 1.22f), Quaternion.identity, Vector3.one * 0.22f, nozzleFire);
 
             var nozzleObj = new GameObject("NozzleTip");
             nozzleObj.transform.SetParent(_rightArmPivot, false);
-            nozzleObj.transform.localPosition = new Vector3(0f, -0.52f, 1.32f);
+            nozzleObj.transform.localPosition = new Vector3(0f, -0.52f, 1.34f);
             _flamethrowerNozzle = nozzleObj.transform;
         }
 
@@ -1590,106 +1623,99 @@ namespace Shaderwing
         /// </summary>
         private void BuildAncientDragonBoss(Shader shader)
         {
-            Material crimsonScale = MakeMat(shader, new Color(0.62f, 0.09f, 0.10f), new Color(0.10f, 0.01f, 0.01f), 0.38f, 0.44f, PbrSurfaceKind.DragonScale);
-            Material obsidianArmor = MakeMat(shader, new Color(0.13f, 0.10f, 0.16f), null, 0.74f, 0.56f, PbrSurfaceKind.ForgedMetal);
-            Material bellyMagma = MakeMat(shader, new Color(0.95f, 0.36f, 0.06f), new Color(1.5f, 0.42f, 0.05f), 0.12f, 0.30f, PbrSurfaceKind.RoughStone);
-            Material royalGold = MakeMat(shader, new Color(0.90f, 0.70f, 0.20f), new Color(0.24f, 0.15f, 0.02f), 0.86f, 0.65f, PbrSurfaceKind.ForgedMetal);
-            Material wingMembrane = MakeMat(shader, new Color(0.66f, 0.14f, 0.09f), new Color(0.16f, 0.02f, 0.01f), 0.06f, 0.16f, PbrSurfaceKind.WovenCloth);
-            Material eyeBlaze = MakeMat(shader, new Color(1.0f, 0.94f, 0.24f), new Color(4.0f, 2.8f, 0.30f), 0f, 0.5f);
-            Material fangWhite = MakeMat(shader, new Color(0.88f, 0.85f, 0.78f), null, 0.05f, 0.24f, PbrSurfaceKind.RoughStone);
-            Material auraFire = MakeMat(shader, new Color(1.0f, 0.36f, 0.06f), new Color(2.4f, 0.70f, 0.10f), 0f, 0.4f);
+            EnsureBossSharedMeshes();
+            Material crimsonScale = MakeMat(shader, new Color(0.68f, 0.09f, 0.10f), new Color(0.14f, 0.01f, 0.01f), 0.38f, 0.46f, PbrSurfaceKind.DragonScale);
+            Material obsidianArmor = MakeMat(shader, new Color(0.14f, 0.10f, 0.18f), null, 0.78f, 0.62f, PbrSurfaceKind.ForgedMetal);
+            Material bellyMagma = MakeMat(shader, new Color(0.96f, 0.38f, 0.06f), new Color(0.95f, 0.28f, 0.04f), 0.12f, 0.34f, PbrSurfaceKind.RoughStone);
+            Material royalGold = MakeMat(shader, new Color(0.94f, 0.74f, 0.22f), new Color(0.22f, 0.14f, 0.02f), 0.86f, 0.68f, PbrSurfaceKind.ForgedMetal);
+            Material wingMembrane = MakeMat(shader, new Color(0.72f, 0.15f, 0.09f), new Color(0.16f, 0.02f, 0.01f), 0.06f, 0.18f, PbrSurfaceKind.WovenCloth);
+            Material eyeBlaze = MakeMat(shader, new Color(1.0f, 0.94f, 0.26f), new Color(1.65f, 1.15f, 0.15f), 0f, 0.5f);
+            Material fangWhite = MakeMat(shader, new Color(0.92f, 0.90f, 0.84f), null, 0.05f, 0.28f, PbrSurfaceKind.RoughStone);
+            Material auraFire = MakeMat(shader, new Color(1.0f, 0.38f, 0.08f), new Color(0.85f, 0.26f, 0.04f), 0f, 0.4f);
 
-            // 1. Vòng hào quang ma pháp xoay dưới chân Boss
-            _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.12f, 0f));
+            // 1. Pháp trận Long Vương TRÒN 2 tầng dịu sắc nét (không gắn PointLight chói lóa Bloom!)
+            _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.14f, 0f));
+            MakeMeshPart("DragonAuraRingOuter", _bossAuraRing, _bossRingMesh, Vector3.zero, Quaternion.identity, new Vector3(6.2f, 1f, 6.2f), auraFire);
+            MakeMeshPart("DragonAuraRingInner", _bossAuraRing, _bossRingMesh, Vector3.up * 0.03f, Quaternion.identity, new Vector3(4.6f, 1f, 4.6f), royalGold);
             for (int i = 0; i < 12; i++)
             {
                 float ang = i * 30f * Mathf.Deg2Rad;
-                Vector3 rp = new Vector3(Mathf.Cos(ang) * 5.2f, 0f, Mathf.Sin(ang) * 5.2f);
-                var rune = MakePart($"AuraRune_{i}", _bossAuraRing, rp, new Vector3(1.1f, 0.12f, 0.45f), (i % 2 == 0) ? auraFire : royalGold);
-                rune.transform.localRotation = Quaternion.Euler(0f, -i * 30f, 0f);
+                Vector3 rp = new Vector3(Mathf.Cos(ang) * 5.4f, 0.04f, Mathf.Sin(ang) * 5.4f);
+                MakeMeshPart($"AuraSpike_{i}", _bossAuraRing, _bossSpikeMesh, rp, Quaternion.Euler(90f, -i * 30f + 90f, 0f), new Vector3(0.45f, 0.95f, 0.22f), (i % 2 == 0) ? auraFire : royalGold);
             }
 
-            // 2. Thân Rồng đồ sộ & giáp ngực nham thạch
+            // 2. Thân Rồng đồ sộ & giáp ngực nham thạch + lõi tim Long Hỏa
             MakePart("DragonChest", _bodyRoot, new Vector3(0f, 3.4f, 0.6f), new Vector3(3.4f, 2.7f, 4.4f), crimsonScale);
             MakePart("DragonBellyGlow", _bodyRoot, new Vector3(0f, 2.35f, 0.8f), new Vector3(2.4f, 0.75f, 3.8f), bellyMagma);
+            MakePrimitivePart("DragonHeartCore", _bodyRoot, PrimitiveType.Sphere, new Vector3(0f, 3.35f, 2.78f), Quaternion.identity, new Vector3(1.15f, 1.15f, 0.55f), auraFire);
             MakePart("DragonBackPlate", _bodyRoot, new Vector3(0f, 4.75f, 0.3f), new Vector3(2.8f, 0.65f, 4.0f), obsidianArmor);
             MakePart("DragonPelvis", _bodyRoot, new Vector3(0f, 3.0f, -2.2f), new Vector3(2.7f, 2.1f, 2.8f), crimsonScale);
 
-            // Hàng gai sống lưng hoàng kim dọc thân
+            // Hàng gai sống lưng hoàng kim chóp nhọn sắc bén dọc thân
             for (int s = 0; s < 5; s++)
             {
                 float sz = 2.1f - s * 1.15f;
-                float sh = 1.15f - s * 0.08f;
-                var spike = MakePart($"BackSpike_{s}", _bodyRoot, new Vector3(0f, 5.25f - s * 0.12f, sz), new Vector3(0.32f, sh, 0.52f), royalGold);
-                spike.transform.localRotation = Quaternion.Euler(-22f, 0f, 0f);
+                float sh = 1.45f - s * 0.10f;
+                MakeMeshPart($"BackSpike_{s}", _bodyRoot, _bossSpikeMesh, new Vector3(0f, 4.95f - s * 0.12f, sz), Quaternion.Euler(-24f, 0f, 0f), new Vector3(0.50f, sh, 0.68f), royalGold);
             }
 
-            // 3. Bốn chân rồng cơ bắp + móng vuốt hoàng kim bám đấu trường
+            // 3. Bốn chân rồng cơ bắp + móng vuốt hoàng kim chóp nhọn bám đấu trường
             _leftLegPivot = MakePivot("FrontLeg_L", _bodyRoot, new Vector3(-2.0f, 2.7f, 1.7f));
             MakePart("UpperFL", _leftLegPivot, new Vector3(0f, -0.85f, 0.25f), new Vector3(1.05f, 1.75f, 1.15f), obsidianArmor);
             MakePart("LowerFL", _leftLegPivot, new Vector3(0f, -2.05f, 0.45f), new Vector3(0.88f, 1.25f, 0.98f), crimsonScale);
-            MakePart("ClawFL_1", _leftLegPivot, new Vector3(-0.28f, -2.55f, 1.05f), new Vector3(0.24f, 0.34f, 0.72f), royalGold);
-            MakePart("ClawFL_2", _leftLegPivot, new Vector3(0f, -2.55f, 1.15f), new Vector3(0.24f, 0.36f, 0.80f), royalGold);
-            MakePart("ClawFL_3", _leftLegPivot, new Vector3(0.28f, -2.55f, 1.05f), new Vector3(0.24f, 0.34f, 0.72f), royalGold);
+            for (int c = -1; c <= 1; c++)
+                MakeMeshPart($"ClawFL_{c + 2}", _leftLegPivot, _bossSpikeMesh, new Vector3(c * 0.28f, -2.55f, 0.88f), Quaternion.Euler(78f, 0f, 0f), new Vector3(0.28f, 0.92f, 0.28f), royalGold);
 
             _rightLegPivot = MakePivot("FrontLeg_R", _bodyRoot, new Vector3(2.0f, 2.7f, 1.7f));
             MakePart("UpperFR", _rightLegPivot, new Vector3(0f, -0.85f, 0.25f), new Vector3(1.05f, 1.75f, 1.15f), obsidianArmor);
             MakePart("LowerFR", _rightLegPivot, new Vector3(0f, -2.05f, 0.45f), new Vector3(0.88f, 1.25f, 0.98f), crimsonScale);
-            MakePart("ClawFR_1", _rightLegPivot, new Vector3(-0.28f, -2.55f, 1.05f), new Vector3(0.24f, 0.34f, 0.72f), royalGold);
-            MakePart("ClawFR_2", _rightLegPivot, new Vector3(0f, -2.55f, 1.15f), new Vector3(0.24f, 0.36f, 0.80f), royalGold);
-            MakePart("ClawFR_3", _rightLegPivot, new Vector3(0.28f, -2.55f, 1.05f), new Vector3(0.24f, 0.34f, 0.72f), royalGold);
+            for (int c = -1; c <= 1; c++)
+                MakeMeshPart($"ClawFR_{c + 2}", _rightLegPivot, _bossSpikeMesh, new Vector3(c * 0.28f, -2.55f, 0.88f), Quaternion.Euler(78f, 0f, 0f), new Vector3(0.28f, 0.92f, 0.28f), royalGold);
 
-            // 2 chân sau vững chãi
             for (int side = -1; side <= 1; side += 2)
             {
                 string tag = side < 0 ? "L" : "R";
                 var hind = MakePivot($"HindLeg_{tag}", _bodyRoot, new Vector3(side * 1.85f, 2.55f, -2.1f));
                 MakePart($"UpperH_{tag}", hind, new Vector3(0f, -0.80f, -0.15f), new Vector3(1.12f, 1.70f, 1.32f), crimsonScale);
                 MakePart($"LowerH_{tag}", hind, new Vector3(0f, -1.95f, 0.15f), new Vector3(0.86f, 1.25f, 0.96f), obsidianArmor);
-                MakePart($"ClawH_{tag}", hind, new Vector3(0f, -2.42f, 0.72f), new Vector3(0.75f, 0.32f, 0.88f), royalGold);
+                MakeMeshPart($"ClawH_{tag}", hind, _bossSpikeMesh, new Vector3(0f, -2.42f, 0.55f), Quaternion.Euler(78f, 0f, 0f), new Vector3(0.65f, 1.05f, 0.36f), royalGold);
             }
 
-            // 4. Cổ Rồng vươn cao uy nghi & Đầu Rồng khổng lồ có hàm mở gầm
+            // 4. Cổ Rồng vươn cao uy nghi & Đầu Rồng khổng lồ có sừng chóp nhọn & hàm mở gầm
             _bossNeckPivot = MakePivot("DragonNeck", _bodyRoot, new Vector3(0f, 4.25f, 2.55f));
             var neck1 = MakePart("NeckSeg1", _bossNeckPivot, new Vector3(0f, 0.85f, 0.65f), new Vector3(1.75f, 1.85f, 1.75f), crimsonScale);
             neck1.transform.localRotation = Quaternion.Euler(26f, 0f, 0f);
             MakePart("NeckBelly1", _bossNeckPivot, new Vector3(0f, 0.65f, 1.25f), new Vector3(1.15f, 1.55f, 0.55f), bellyMagma);
             var neck2 = MakePart("NeckSeg2", _bossNeckPivot, new Vector3(0f, 2.15f, 1.35f), new Vector3(1.48f, 1.70f, 1.55f), crimsonScale);
             neck2.transform.localRotation = Quaternion.Euler(14f, 0f, 0f);
-            MakePart("NeckSpike1", _bossNeckPivot, new Vector3(0f, 1.45f, -0.10f), new Vector3(0.28f, 0.85f, 0.45f), royalGold);
-            MakePart("NeckSpike2", _bossNeckPivot, new Vector3(0f, 2.55f, 0.45f), new Vector3(0.26f, 0.82f, 0.42f), royalGold);
+            MakeMeshPart("NeckSpike1", _bossNeckPivot, _bossSpikeMesh, new Vector3(0f, 1.35f, -0.10f), Quaternion.Euler(-28f, 0f, 0f), new Vector3(0.38f, 1.10f, 0.48f), royalGold);
+            MakeMeshPart("NeckSpike2", _bossNeckPivot, _bossSpikeMesh, new Vector3(0f, 2.45f, 0.45f), Quaternion.Euler(-24f, 0f, 0f), new Vector3(0.34f, 1.05f, 0.44f), royalGold);
 
             _bossHeadPivot = MakePivot("DragonHead", _bossNeckPivot, new Vector3(0f, 3.05f, 1.85f));
             MakePart("HeadCranium", _bossHeadPivot, new Vector3(0f, 0.32f, 0.35f), new Vector3(1.85f, 1.25f, 2.15f), obsidianArmor);
             MakePart("UpperSnout", _bossHeadPivot, new Vector3(0f, 0.16f, 1.95f), new Vector3(1.38f, 0.72f, 1.75f), crimsonScale);
-            MakePart("NoseHorn", _bossHeadPivot, new Vector3(0f, 0.75f, 2.55f), new Vector3(0.28f, 0.72f, 0.36f), royalGold);
+            MakeMeshPart("NoseHorn", _bossHeadPivot, _bossSpikeMesh, new Vector3(0f, 0.48f, 2.55f), Quaternion.Euler(18f, 0f, 0f), new Vector3(0.38f, 0.92f, 0.44f), royalGold);
             MakePart("Brow_L", _bossHeadPivot, new Vector3(-0.78f, 0.62f, 0.95f), new Vector3(0.45f, 0.24f, 0.88f), obsidianArmor);
             MakePart("Brow_R", _bossHeadPivot, new Vector3(0.78f, 0.62f, 0.95f), new Vector3(0.45f, 0.24f, 0.88f), obsidianArmor);
-            MakePart("Eye_L", _bossHeadPivot, new Vector3(-0.84f, 0.38f, 1.10f), new Vector3(0.22f, 0.24f, 0.48f), eyeBlaze);
-            MakePart("Eye_R", _bossHeadPivot, new Vector3(0.84f, 0.38f, 1.10f), new Vector3(0.22f, 0.24f, 0.48f), eyeBlaze);
+            MakePart("Eye_L", _bossHeadPivot, new Vector3(-0.84f, 0.38f, 1.10f), new Vector3(0.24f, 0.26f, 0.50f), eyeBlaze);
+            MakePart("Eye_R", _bossHeadPivot, new Vector3(0.84f, 0.38f, 1.10f), new Vector3(0.24f, 0.26f, 0.50f), eyeBlaze);
 
-            // Răng nanh hàm trên
-            MakePart("UpperFang_L", _bossHeadPivot, new Vector3(-0.48f, -0.26f, 2.38f), new Vector3(0.16f, 0.36f, 0.16f), fangWhite);
-            MakePart("UpperFang_R", _bossHeadPivot, new Vector3(0.48f, -0.26f, 2.38f), new Vector3(0.16f, 0.36f, 0.16f), fangWhite);
+            MakeMeshPart("UpperFang_L", _bossHeadPivot, _bossSpikeMesh, new Vector3(-0.48f, -0.14f, 2.38f), Quaternion.Euler(180f, 0f, 0f), new Vector3(0.22f, 0.46f, 0.22f), fangWhite);
+            MakeMeshPart("UpperFang_R", _bossHeadPivot, _bossSpikeMesh, new Vector3(0.48f, -0.14f, 2.38f), Quaternion.Euler(180f, 0f, 0f), new Vector3(0.22f, 0.46f, 0.22f), fangWhite);
 
-            // 2 cặp Sừng Hoàng Kim cong vút về sau cực ngầu
+            // 2 cặp Sừng Hoàng Kim chóp nhọn cong vút về sau cực ngầu
             for (int side = -1; side <= 1; side += 2)
             {
                 string tag = side < 0 ? "L" : "R";
-                var h1 = MakePart($"MainHorn1_{tag}", _bossHeadPivot, new Vector3(side * 0.72f, 1.12f, -0.45f), new Vector3(0.32f, 1.45f, 0.34f), royalGold);
-                h1.transform.localRotation = Quaternion.Euler(-46f, 0f, side * -18f);
-                var h2 = MakePart($"MainHorn2_{tag}", _bossHeadPivot, new Vector3(side * 1.05f, 1.92f, -1.35f), new Vector3(0.22f, 1.35f, 0.24f), royalGold);
-                h2.transform.localRotation = Quaternion.Euler(-60f, 0f, side * -24f);
-                var hSide = MakePart($"CheekHorn_{tag}", _bossHeadPivot, new Vector3(side * 1.15f, 0.22f, -0.20f), new Vector3(0.20f, 0.92f, 0.22f), royalGold);
-                hSide.transform.localRotation = Quaternion.Euler(-55f, 0f, side * -48f);
+                MakeMeshPart($"MainHorn1_{tag}", _bossHeadPivot, _bossSpikeMesh, new Vector3(side * 0.68f, 0.78f, -0.15f), Quaternion.Euler(-52f, 0f, side * -20f), new Vector3(0.46f, 2.75f, 0.46f), royalGold);
+                MakeMeshPart($"CheekHorn_{tag}", _bossHeadPivot, _bossSpikeMesh, new Vector3(side * 1.02f, 0.16f, -0.10f), Quaternion.Euler(-55f, 0f, side * -52f), new Vector3(0.28f, 1.35f, 0.28f), royalGold);
             }
 
-            // Hàm dưới có khớp xoay để há rộng khi gầm & phun lửa
             _bossJawPivot = MakePivot("DragonJaw", _bossHeadPivot, new Vector3(0f, -0.22f, 0.60f));
             MakePart("LowerJaw", _bossJawPivot, new Vector3(0f, -0.18f, 1.18f), new Vector3(1.18f, 0.42f, 1.75f), crimsonScale);
             MakePart("JawCoreGlow", _bossJawPivot, new Vector3(0f, 0.06f, 0.95f), new Vector3(0.75f, 0.22f, 1.10f), auraFire);
-            MakePart("LowerFang_L", _bossJawPivot, new Vector3(-0.42f, 0.16f, 1.75f), new Vector3(0.14f, 0.30f, 0.14f), fangWhite);
-            MakePart("LowerFang_R", _bossJawPivot, new Vector3(0.42f, 0.16f, 1.75f), new Vector3(0.14f, 0.30f, 0.14f), fangWhite);
+            MakeMeshPart("LowerFang_L", _bossJawPivot, _bossSpikeMesh, new Vector3(-0.42f, 0.04f, 1.75f), Quaternion.identity, new Vector3(0.18f, 0.36f, 0.18f), fangWhite);
+            MakeMeshPart("LowerFang_R", _bossJawPivot, _bossSpikeMesh, new Vector3(0.42f, 0.04f, 1.75f), Quaternion.identity, new Vector3(0.18f, 0.36f, 0.18f), fangWhite);
 
             var mouthObj = new GameObject("DragonMouthTip");
             mouthObj.transform.SetParent(_bossHeadPivot, false);
@@ -1703,7 +1729,7 @@ namespace Shaderwing
             _bossRightWingPivot = MakePivot("WingRoot_R", _bodyRoot, new Vector3(1.65f, 4.45f, 0.85f));
             BuildDragonWingHalf(_bossRightWingPivot, 1f, obsidianArmor, wingMembrane, royalGold, out _bossRightWingTip);
 
-            // 6. Đuôi Rồng dài 6 đốt uốn sóng + chóp đuôi gai lửa
+            // 6. Đuôi Rồng dài 6 đốt uốn sóng + chóp đuôi lưỡi kiếm lửa sắc nhọn!
             _bossTailSegments = new Transform[6];
             Transform prevTail = _bodyRoot;
             for (int t = 0; t < _bossTailSegments.Length; t++)
@@ -1712,12 +1738,9 @@ namespace Shaderwing
                 var segPivot = MakePivot($"TailSeg_{t}", prevTail, localPos);
                 float thick = Mathf.Lerp(1.65f, 0.52f, t / 5f);
                 MakePart($"TailBody_{t}", segPivot, new Vector3(0f, 0f, -0.68f), new Vector3(thick, thick * 0.85f, 1.55f), (t % 2 == 0) ? crimsonScale : obsidianArmor);
-                MakePart($"TailSpike_{t}", segPivot, new Vector3(0f, thick * 0.56f, -0.68f), new Vector3(0.22f, 0.58f - t * 0.05f, 0.38f), royalGold);
+                MakeMeshPart($"TailSpike_{t}", segPivot, _bossSpikeMesh, new Vector3(0f, thick * 0.40f, -0.68f), Quaternion.Euler(-22f, 0f, 0f), new Vector3(0.32f, 0.85f - t * 0.08f, 0.42f), royalGold);
                 if (t == _bossTailSegments.Length - 1)
-                {
-                    var tipBlade = MakePart("TailFlameTip", segPivot, new Vector3(0f, 0.15f, -1.75f), new Vector3(0.92f, 0.24f, 1.45f), auraFire);
-                    tipBlade.transform.localRotation = Quaternion.Euler(0f, 45f, 0f);
-                }
+                    MakeMeshPart("TailFlameTip", segPivot, _bossBladeMesh, new Vector3(0f, 0.10f, -1.35f), Quaternion.Euler(0f, 180f, 0f), new Vector3(1.15f, 0.34f, 2.25f), auraFire);
                 _bossTailSegments[t] = segPivot;
                 prevTail = segPivot;
             }
@@ -1795,10 +1818,15 @@ namespace Shaderwing
 
         private IEnumerator DragonBossFireBreathAttack()
         {
-            // Há rộng hàm + tụ cầu lửa rực sáng 0.75s báo hiệu rõ ràng
+            // Há rộng hàm + tụ cầu lửa TRÒN 2 lớp (lõi trắng-vàng + vỏ đỏ lửa xoay) 0.75s báo hiệu cực rõ!
             Vector3 mouthPos = _bossMouthTip != null ? _bossMouthTip.position : (transform.position + transform.forward * 4.5f + Vector3.up * 5.8f);
-            GameObject chargeOrb = CreateEmissiveCube("BossFireCharge", mouthPos, Vector3.one * 0.55f,
-                new Color(1.0f, 0.52f, 0.08f), new Color(4.0f, 1.6f, 0.2f));
+            Shader s = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            var chargeRoot = new GameObject("BossFireCharge");
+            chargeRoot.transform.position = mouthPos;
+            MakePrimitivePart("Core", chargeRoot.transform, PrimitiveType.Sphere, Vector3.zero, Quaternion.identity, Vector3.one * 0.65f,
+                MakeMat(s, new Color(1.0f, 0.92f, 0.58f), new Color(2.0f, 1.35f, 0.30f)));
+            Material shellMat = CreateBossVfxMat(new Color(1.0f, 0.36f, 0.06f, 0.80f), true);
+            MakePrimitivePart("Shell", chargeRoot.transform, PrimitiveType.Sphere, Vector3.zero, Quaternion.identity, Vector3.one * 1.15f, shellMat);
 
             float t = 0f;
             while (t < 0.75f)
@@ -1814,16 +1842,18 @@ namespace Shaderwing
                     if (look.sqrMagnitude > 0.01f)
                         transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(look.normalized), 5f * Time.deltaTime);
                 }
-                if (chargeOrb != null && _bossMouthTip != null)
+                if (chargeRoot != null && _bossMouthTip != null)
                 {
-                    chargeOrb.transform.position = _bossMouthTip.position;
-                    chargeOrb.transform.localScale = Vector3.one * Mathf.Lerp(0.45f, 1.45f, r);
+                    chargeRoot.transform.position = _bossMouthTip.position;
+                    chargeRoot.transform.localScale = Vector3.one * Mathf.Lerp(0.45f, 1.55f, r);
+                    chargeRoot.transform.Rotate(0f, 260f * Time.deltaTime, 0f);
                 }
                 yield return null;
             }
-            if (chargeOrb != null) Destroy(chargeOrb);
+            if (chargeRoot != null) Destroy(chargeRoot);
+            Destroy(shellMat);
 
-            // Phun 8 cầu lửa liên tiếp tốc độ vừa phải (dễ né để test combo)
+            // Phun 8 cầu lửa tròn 2 lớp tốc độ vừa phải + nổ sóng lửa tròn khi chạm!
             for (int shot = 0; shot < 8; shot++)
             {
                 Vector3 start = _bossMouthTip != null ? _bossMouthTip.position : (transform.position + transform.forward * 4.5f + Vector3.up * 5.5f);
@@ -1840,18 +1870,26 @@ namespace Shaderwing
 
         private IEnumerator BossFireballProjectileRoutine(Vector3 start, Vector3 dir)
         {
-            var orb = CreateEmissiveCube("BossFireball", start, Vector3.one * 0.95f,
-                new Color(1.0f, 0.34f, 0.06f), new Color(3.8f, 1.1f, 0.14f));
+            Shader s = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            var orb = new GameObject("BossFireball");
+            orb.transform.position = start;
+            orb.transform.rotation = Quaternion.LookRotation(dir);
+            MakePrimitivePart("Core", orb.transform, PrimitiveType.Sphere, Vector3.zero, Quaternion.identity, Vector3.one * 0.72f,
+                MakeMat(s, new Color(1.0f, 0.90f, 0.52f), new Color(2.0f, 1.25f, 0.25f)));
+            Material outerMat = CreateBossVfxMat(new Color(1.0f, 0.30f, 0.05f, 0.85f), true);
+            MakePrimitivePart("Aura", orb.transform, PrimitiveType.Sphere, Vector3.zero, Quaternion.identity, Vector3.one * 1.25f, outerMat);
+            MakeMeshPart("Tail", orb.transform, _bossSpikeMesh, new Vector3(0f, 0f, -0.35f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(0.75f, 1.85f, 0.75f), outerMat);
 
             float dur = 1.15f;
             float t = 0f;
             bool hitPlayer = false;
+            Vector3 lastPos = start;
             while (t < dur && orb != null)
             {
                 t += Time.deltaTime;
-                orb.transform.position += dir * 18f * Time.deltaTime;
-                orb.transform.Rotate(240f * Time.deltaTime, 190f * Time.deltaTime, 0f);
-                if (!hitPlayer && _player != null && Vector3.Distance(orb.transform.position, _player.position + Vector3.up * 1.0f) < 1.85f)
+                orb.transform.position += dir * 18.5f * Time.deltaTime;
+                lastPos = orb.transform.position;
+                if (!hitPlayer && _player != null && Vector3.Distance(lastPos, _player.position + Vector3.up * 1.0f) < 1.95f)
                 {
                     hitPlayer = true;
                     if (_playerStats != null) _playerStats.TakeDamage(7f);
@@ -1860,14 +1898,15 @@ namespace Shaderwing
                 yield return null;
             }
             if (orb != null) Destroy(orb);
+            Destroy(outerMat);
+            StartCoroutine(SpawnBossShockwaveRoutine(lastPos, 0.6f, 2.8f, 0.28f, new Color(1.0f, 0.42f, 0.08f), new Color(1.0f, 0.88f, 0.35f)));
         }
 
         private IEnumerator DragonBossFlameRingSlamAttack()
         {
-            // Hiện vòng cảnh báo đỏ 0.95s rồi dậm tạo sóng lửa
-            Vector3 center = transform.position + Vector3.up * 0.25f;
-            var warnRing = CreateEmissiveCube("BossSlamWarn", center, new Vector3(17f, 0.10f, 17f),
-                new Color(1.0f, 0.12f, 0.08f), new Color(2.4f, 0.22f, 0.10f));
+            // Vòng cảnh báo TRÒN 2 tầng nạp đầy từ tâm ra mép trong 0.95s cực kỳ rõ ràng!
+            Vector3 center = transform.position;
+            StartCoroutine(SpawnBossTelegraphRoutine(center, 9.4f, 0.95f, new Color(1.0f, 0.20f, 0.08f)));
 
             float t = 0f;
             while (t < 0.95f)
@@ -1875,41 +1914,51 @@ namespace Shaderwing
                 t += Time.deltaTime;
                 float r = t / 0.95f;
                 if (_bodyRoot != null)
-                    _bodyRoot.localPosition = new Vector3(0f, Mathf.Sin(r * Mathf.PI * 0.5f) * 2.4f, 0f);
-                if (warnRing != null)
-                {
-                    float pulse = 0.85f + 0.15f * Mathf.Sin(t * 24f);
-                    warnRing.transform.localScale = new Vector3(17f * pulse, 0.10f, 17f * pulse);
-                }
+                    _bodyRoot.localPosition = new Vector3(0f, Mathf.Sin(r * Mathf.PI * 0.5f) * 2.5f, 0f);
                 yield return null;
             }
-            if (warnRing != null) Destroy(warnRing);
 
-            // Dậm xuống đất
+            // Dậm xuống đất -> Gây sát thương + bung 2 tầng sóng lửa TRÒN + 8 cột lửa bùng xung quanh!
             if (_bodyRoot != null) _bodyRoot.localPosition = Vector3.zero;
             if (_player != null)
             {
                 Vector3 diff = _player.position - transform.position;
                 diff.y = 0f;
-                if (diff.magnitude <= 9.2f && _player.position.y - transform.position.y < 2.8f)
+                if (diff.magnitude <= 9.4f && _player.position.y - transform.position.y < 2.8f)
                 {
                     if (_playerStats != null) _playerStats.TakeDamage(12f);
                 }
             }
 
-            // Vòng sóng lửa tỏa rộng
-            var shock = CreateEmissiveCube("BossFlameWave", transform.position + Vector3.up * 0.55f, new Vector3(4f, 0.65f, 4f),
-                new Color(1.0f, 0.44f, 0.08f), new Color(4.0f, 1.4f, 0.18f));
+            StartCoroutine(SpawnBossShockwaveRoutine(center, 1.8f, 11.5f, 0.52f, new Color(1.0f, 0.38f, 0.06f), new Color(1.0f, 0.86f, 0.28f)));
+
+            // 8 Cột lửa chóp nhọn bùng vọt thành vòng tròn quanh Boss
+            var pillarsRoot = new GameObject("DragonSlamFirePillars");
+            pillarsRoot.transform.position = center;
+            Material flameMat = CreateBossVfxMat(new Color(1.0f, 0.48f, 0.10f, 0.92f), true);
+            var spikes = new Transform[8];
+            for (int i = 0; i < 8; i++)
+            {
+                float ang = i * 45f * Mathf.Deg2Rad;
+                Vector3 p = new Vector3(Mathf.Cos(ang) * 6.5f, 0.1f, Mathf.Sin(ang) * 6.5f);
+                spikes[i] = MakeMeshPart($"FlameSpike_{i}", pillarsRoot.transform, _bossSpikeMesh, p, Quaternion.identity, new Vector3(1.8f, 0.2f, 1.8f), flameMat).transform;
+            }
+
             float st = 0f;
-            while (st < 0.45f && shock != null)
+            while (st < 0.50f && pillarsRoot != null)
             {
                 st += Time.deltaTime;
-                float sr = st / 0.45f;
-                float s = Mathf.Lerp(4f, 20f, sr);
-                shock.transform.localScale = new Vector3(s, Mathf.Lerp(0.85f, 0.10f, sr), s);
+                float u = Mathf.Clamp01(st / 0.50f);
+                float h = Mathf.Sin(u * Mathf.PI) * 5.8f;
+                float w = Mathf.Lerp(2.1f, 0.6f, u);
+                for (int i = 0; i < 8; i++)
+                    if (spikes[i] != null) spikes[i].localScale = new Vector3(w, Mathf.Max(0.1f, h), w);
+                if (flameMat.HasProperty("_BaseColor"))
+                    flameMat.SetColor("_BaseColor", new Color(1.0f, 0.48f, 0.10f, 0.92f * (1f - u)));
                 yield return null;
             }
-            if (shock != null) Destroy(shock);
+            if (pillarsRoot != null) Destroy(pillarsRoot);
+            Destroy(flameMat);
         }
 
         private void AnimateArenaBossContinuous()
@@ -1933,23 +1982,20 @@ namespace Shaderwing
 
         private void BuildSkeletonLordBoss(Shader shader)
         {
-            Material boneMat = MakeMat(shader, new Color(0.92f, 0.90f, 0.84f), null, 0.08f, 0.25f);
-            Material darkArmor = MakeMat(shader, new Color(0.16f, 0.18f, 0.24f), null, 0.86f, 0.72f);
-            Material goldTrim = MakeMat(shader, new Color(0.95f, 0.78f, 0.26f), new Color(0.32f, 0.22f, 0.04f), 0.88f, 0.75f);
-            Material soulGreen = MakeMat(shader, new Color(0.22f, 1.0f, 0.56f), new Color(0.65f, 3.2f, 1.35f), 0.1f, 0.6f);
-            Material capeDark = MakeMat(shader, new Color(0.08f, 0.14f, 0.12f), null, 0.1f, 0.2f);
+            EnsureBossSharedMeshes();
+            Material boneMat = MakeMat(shader, new Color(0.94f, 0.92f, 0.86f), null, 0.08f, 0.26f, PbrSurfaceKind.RoughStone);
+            Material darkArmor = MakeMat(shader, new Color(0.16f, 0.18f, 0.26f), null, 0.86f, 0.72f, PbrSurfaceKind.ForgedMetal);
+            Material goldTrim = MakeMat(shader, new Color(0.94f, 0.76f, 0.26f), new Color(0.22f, 0.14f, 0.02f), 0.86f, 0.72f, PbrSurfaceKind.ForgedMetal);
+            Material soulGreen = MakeMat(shader, new Color(0.20f, 0.95f, 0.52f), new Color(0.24f, 1.20f, 0.50f), 0.1f, 0.55f);
+            Material soulRingMat = MakeMat(shader, new Color(0.18f, 0.85f, 0.46f), new Color(0.12f, 0.55f, 0.24f), 0f, 0.3f);
+            Material capeDark = MakeMat(shader, new Color(0.08f, 0.16f, 0.14f), null, 0.1f, 0.2f, PbrSurfaceKind.WovenCloth);
 
-            _bodyRoot.localScale = Vector3.one * 2.15f;
+            _bodyRoot.localScale = Vector3.one * 2.20f;
 
-            // Vòng linh hồn xanh lục xoay dưới chân
+            // Vòng pháp trận Hồn Lục TRÒN 2 tầng sắc nét, giữ đúng màu xanh lục không lóa trắng!
             _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.05f, 0f));
-            for (int i = 0; i < 8; i++)
-            {
-                float ang = i * 45f * Mathf.Deg2Rad;
-                var rune = MakePart($"SoulRune_{i}", _bossAuraRing, new Vector3(Mathf.Cos(ang) * 1.45f, 0f, Mathf.Sin(ang) * 1.45f),
-                    new Vector3(0.38f, 0.05f, 0.18f), (i % 2 == 0) ? soulGreen : goldTrim);
-                rune.transform.localRotation = Quaternion.Euler(0f, -i * 45f, 0f);
-            }
+            MakeMeshPart("SoulRingOuter", _bossAuraRing, _bossRingMesh, Vector3.zero, Quaternion.identity, new Vector3(1.65f, 1f, 1.65f), soulRingMat);
+            MakeMeshPart("SoulRingInner", _bossAuraRing, _bossRingMesh, Vector3.up * 0.02f, Quaternion.identity, new Vector3(1.22f, 1f, 1.22f), goldTrim);
 
             _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.22f, 0.84f, 0f));
             MakePart("LordLeg_L", _leftLegPivot, new Vector3(0f, -0.42f, 0f), new Vector3(0.26f, 0.84f, 0.28f), darkArmor);
@@ -1957,68 +2003,67 @@ namespace Shaderwing
             _rightLegPivot = MakePivot("Leg_R", _bodyRoot, new Vector3(0.22f, 0.84f, 0f));
             MakePart("LordLeg_R", _rightLegPivot, new Vector3(0f, -0.42f, 0f), new Vector3(0.26f, 0.84f, 0.28f), darkArmor);
 
-            // Giáp ngực hắc kim + lõi linh hồn xanh lục + áo choàng vương giả
             MakePart("LordTorso", _bodyRoot, new Vector3(0f, 1.28f, 0f), new Vector3(0.86f, 0.78f, 0.48f), darkArmor);
-            MakePart("LordChestCore", _bodyRoot, new Vector3(0f, 1.32f, 0.25f), new Vector3(0.26f, 0.26f, 0.06f), soulGreen);
+            MakePrimitivePart("LordChestCore", _bodyRoot, PrimitiveType.Sphere, new Vector3(0f, 1.32f, 0.25f), Quaternion.identity, new Vector3(0.28f, 0.28f, 0.12f), soulGreen);
             MakePart("LordBelt", _bodyRoot, new Vector3(0f, 0.90f, 0f), new Vector3(0.90f, 0.16f, 0.52f), goldTrim);
             MakePart("LordCape", _bodyRoot, new Vector3(0f, 1.05f, -0.30f), new Vector3(0.92f, 1.45f, 0.07f), capeDark);
 
-            // Đầu sọ đội Vương Miện Gai Vàng Kim + Mắt Hồn Lục rực cháy
+            // Đầu sọ đội Vương Miện 6 Gai Nhọn Vàng Kim + Mắt Hồn Lục rực cháy
             Transform skull = MakePart("LordSkull", _bodyRoot, new Vector3(0f, 1.92f, 0f), new Vector3(0.48f, 0.48f, 0.48f), boneMat).transform;
             MakePart("CrownBase", skull, new Vector3(0f, 0.24f, 0f), new Vector3(0.56f, 0.14f, 0.56f), goldTrim);
-            for (int c = 0; c < 4; c++)
+            for (int c = 0; c < 6; c++)
             {
-                float ang = c * 90f * Mathf.Deg2Rad;
-                MakePart($"CrownSpike_{c}", skull, new Vector3(Mathf.Cos(ang) * 0.24f, 0.40f, Mathf.Sin(ang) * 0.24f),
-                    new Vector3(0.10f, 0.24f, 0.10f), goldTrim);
+                float ang = c * 60f * Mathf.Deg2Rad;
+                MakeMeshPart($"CrownSpike_{c}", skull, _bossSpikeMesh, new Vector3(Mathf.Cos(ang) * 0.24f, 0.30f, Mathf.Sin(ang) * 0.24f),
+                    Quaternion.identity, new Vector3(0.11f, 0.34f, 0.11f), goldTrim);
             }
-            MakePart("Eye_L", skull, new Vector3(-0.11f, 0.05f, 0.25f), new Vector3(0.10f, 0.07f, 0.03f), soulGreen);
-            MakePart("Eye_R", skull, new Vector3(0.11f, 0.05f, 0.25f), new Vector3(0.10f, 0.07f, 0.03f), soulGreen);
+            MakePart("Eye_L", skull, new Vector3(-0.11f, 0.05f, 0.25f), new Vector3(0.11f, 0.08f, 0.03f), soulGreen);
+            MakePart("Eye_R", skull, new Vector3(0.11f, 0.05f, 0.25f), new Vector3(0.11f, 0.08f, 0.03f), soulGreen);
 
-            // Tay trái cầm Đại Khiên Hồn Lục
             _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.56f, 1.54f, 0f));
-            MakePart("Pauldron_L", _leftArmPivot, new Vector3(-0.06f, 0.08f, 0f), new Vector3(0.42f, 0.34f, 0.44f), darkArmor);
+            MakePart("Pauldron_L", _leftArmPivot, new Vector3(-0.06f, 0.08f, 0f), new Vector3(0.44f, 0.34f, 0.46f), darkArmor);
+            MakeMeshPart("PauldronSpike_L", _leftArmPivot, _bossSpikeMesh, new Vector3(-0.18f, 0.24f, 0f), Quaternion.Euler(0f, 0f, 26f), new Vector3(0.16f, 0.38f, 0.16f), goldTrim);
             MakePart("ArmBone_L", _leftArmPivot, new Vector3(0f, -0.32f, 0f), new Vector3(0.20f, 0.62f, 0.20f), darkArmor);
-            MakePart("GreatShield", _leftArmPivot, new Vector3(-0.18f, -0.48f, 0.22f), new Vector3(0.12f, 1.05f, 0.72f), darkArmor);
-            MakePart("ShieldCore", _leftArmPivot, new Vector3(-0.25f, -0.48f, 0.22f), new Vector3(0.05f, 0.55f, 0.36f), soulGreen);
+            MakePart("GreatShield", _leftArmPivot, new Vector3(-0.18f, -0.48f, 0.22f), new Vector3(0.12f, 1.08f, 0.74f), darkArmor);
+            MakePart("ShieldRim", _leftArmPivot, new Vector3(-0.22f, -0.48f, 0.22f), new Vector3(0.06f, 1.14f, 0.80f), goldTrim);
+            MakePart("ShieldCore", _leftArmPivot, new Vector3(-0.26f, -0.48f, 0.22f), new Vector3(0.05f, 0.58f, 0.38f), soulGreen);
 
-            // Tay phải cầm Đại Kiếm Cự Cốt phát sáng xanh lục (dài ~3.8m sau scale)
+            // Đại Kiếm Cự Cốt vát kim cương sắc lẹm + lõi hồn lục phát sáng!
             _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.56f, 1.54f, 0f));
-            MakePart("Pauldron_R", _rightArmPivot, new Vector3(0.06f, 0.08f, 0f), new Vector3(0.42f, 0.34f, 0.44f), darkArmor);
+            MakePart("Pauldron_R", _rightArmPivot, new Vector3(0.06f, 0.08f, 0f), new Vector3(0.44f, 0.34f, 0.46f), darkArmor);
+            MakeMeshPart("PauldronSpike_R", _rightArmPivot, _bossSpikeMesh, new Vector3(0.18f, 0.24f, 0f), Quaternion.Euler(0f, 0f, -26f), new Vector3(0.16f, 0.38f, 0.16f), goldTrim);
             MakePart("ArmBone_R", _rightArmPivot, new Vector3(0f, -0.32f, 0f), new Vector3(0.20f, 0.62f, 0.20f), darkArmor);
-            MakePart("GreatSwordGuard", _rightArmPivot, new Vector3(0f, -0.58f, 0.26f), new Vector3(0.48f, 0.12f, 0.12f), goldTrim);
-            MakePart("GreatSwordBlade", _rightArmPivot, new Vector3(0f, -0.58f, 1.25f), new Vector3(0.22f, 0.08f, 1.95f), darkArmor);
-            MakePart("GreatSwordEdge", _rightArmPivot, new Vector3(0f, -0.58f, 1.30f), new Vector3(0.26f, 0.04f, 1.85f), soulGreen);
+            MakePart("GreatSwordGuard", _rightArmPivot, new Vector3(0f, -0.58f, 0.24f), new Vector3(0.56f, 0.14f, 0.14f), goldTrim);
+            MakeMeshPart("GreatSwordBlade", _rightArmPivot, _bossBladeMesh, new Vector3(0f, -0.58f, 0.28f), Quaternion.identity, new Vector3(0.32f, 0.12f, 2.25f), darkArmor);
+            MakeMeshPart("GreatSwordEdge", _rightArmPivot, _bossBladeMesh, new Vector3(0f, -0.58f, 0.32f), Quaternion.identity, new Vector3(0.38f, 0.06f, 2.15f), soulGreen);
         }
 
         private void BuildThunderDemonBoss(Shader shader)
         {
-            Material demonSkin = MakeMat(shader, new Color(0.54f, 0.08f, 0.24f), null, 0.15f, 0.35f);
-            Material voidArmor = MakeMat(shader, new Color(0.14f, 0.08f, 0.24f), null, 0.75f, 0.65f);
-            Material thunderCyan = MakeMat(shader, new Color(0.35f, 0.92f, 1.0f), new Color(0.95f, 3.0f, 4.2f), 0.2f, 0.85f);
-            Material thunderPurple = MakeMat(shader, new Color(0.68f, 0.26f, 1.0f), new Color(1.9f, 0.65f, 3.6f), 0.2f, 0.80f);
-            Material eyeGold = MakeMat(shader, new Color(1.0f, 0.94f, 0.22f), new Color(3.6f, 2.8f, 0.3f), 0f, 0.6f);
+            EnsureBossSharedMeshes();
+            Material demonSkin = MakeMat(shader, new Color(0.58f, 0.08f, 0.26f), null, 0.15f, 0.36f, PbrSurfaceKind.RoughStone);
+            Material voidArmor = MakeMat(shader, new Color(0.14f, 0.08f, 0.26f), null, 0.78f, 0.68f, PbrSurfaceKind.ForgedMetal);
+            Material thunderCyan = MakeMat(shader, new Color(0.30f, 0.90f, 1.0f), new Color(0.32f, 1.15f, 1.55f), 0.2f, 0.80f);
+            Material thunderPurple = MakeMat(shader, new Color(0.65f, 0.26f, 1.0f), new Color(0.65f, 0.24f, 1.35f), 0.2f, 0.75f);
+            Material thunderRingMat = MakeMat(shader, new Color(0.28f, 0.82f, 0.98f), new Color(0.14f, 0.48f, 0.68f), 0f, 0.3f);
+            Material eyeGold = MakeMat(shader, new Color(1.0f, 0.92f, 0.22f), new Color(1.4f, 1.1f, 0.14f), 0f, 0.6f);
 
-            _bodyRoot.localScale = Vector3.one * 2.25f;
+            _bodyRoot.localScale = Vector3.one * 2.28f;
 
-            // Vòng lôi điện xoay dưới chân
+            // Vòng pháp trận Lôi Điện TRÒN 2 tầng dưới chân dịu sắc nét
             _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.05f, 0f));
-            for (int i = 0; i < 8; i++)
-            {
-                float ang = i * 45f * Mathf.Deg2Rad;
-                var rune = MakePart($"ThunderRune_{i}", _bossAuraRing, new Vector3(Mathf.Cos(ang) * 1.48f, 0f, Mathf.Sin(ang) * 1.48f),
-                    new Vector3(0.40f, 0.05f, 0.16f), (i % 2 == 0) ? thunderCyan : thunderPurple);
-                rune.transform.localRotation = Quaternion.Euler(0f, -i * 45f, 0f);
-            }
+            MakeMeshPart("ThunderRingOuter", _bossAuraRing, _bossRingMesh, Vector3.zero, Quaternion.identity, new Vector3(1.68f, 1f, 1.68f), thunderRingMat);
+            MakeMeshPart("ThunderRingInner", _bossAuraRing, _bossRingMesh, Vector3.up * 0.02f, Quaternion.identity, new Vector3(1.24f, 1f, 1.24f), thunderPurple);
 
-            // Vòng 6 Trống Lôi Thần (Raijin Drums) xoay rực rỡ sau lưng!
-            _bossBackHalo = MakePivot("RaijinHalo", _bodyRoot, new Vector3(0f, 1.55f, -0.42f));
+            // Vòng 6 Trống Lôi Thần TRÒN (Raijin Drums) gắn trên vòng hào quang xoay sau lưng!
+            _bossBackHalo = MakePivot("RaijinHalo", _bodyRoot, new Vector3(0f, 1.58f, -0.44f));
+            MakeMeshPart("RaijinRing", _bossBackHalo, _bossRingMesh, Vector3.zero, Quaternion.Euler(90f, 0f, 0f), new Vector3(0.96f, 1f, 0.96f), thunderCyan);
             for (int d = 0; d < 6; d++)
             {
                 float ang = d * 60f * Mathf.Deg2Rad;
-                Vector3 dp = new Vector3(Mathf.Cos(ang) * 0.92f, Mathf.Sin(ang) * 0.92f, 0f);
-                MakePart($"ThunderDrum_{d}", _bossBackHalo, dp, new Vector3(0.26f, 0.26f, 0.14f), voidArmor);
-                MakePart($"ThunderDrumCore_{d}", _bossBackHalo, dp + new Vector3(0f, 0f, 0.06f), new Vector3(0.16f, 0.16f, 0.06f), (d % 2 == 0) ? thunderCyan : thunderPurple);
+                Vector3 dp = new Vector3(Mathf.Cos(ang) * 0.94f, Mathf.Sin(ang) * 0.94f, 0f);
+                MakePrimitivePart($"ThunderDrum_{d}", _bossBackHalo, PrimitiveType.Cylinder, dp, Quaternion.Euler(90f, 0f, 0f), new Vector3(0.30f, 0.08f, 0.30f), voidArmor);
+                MakePrimitivePart($"ThunderDrumCore_{d}", _bossBackHalo, PrimitiveType.Sphere, dp + new Vector3(0f, 0f, 0.05f), Quaternion.identity, Vector3.one * 0.18f, (d % 2 == 0) ? thunderCyan : thunderPurple);
             }
 
             _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.24f, 0.86f, 0f));
@@ -2029,55 +2074,52 @@ namespace Shaderwing
 
             MakePart("DemonTorso", _bodyRoot, new Vector3(0f, 1.28f, 0f), new Vector3(0.92f, 0.88f, 0.50f), demonSkin);
             MakePart("DemonArmorChest", _bodyRoot, new Vector3(0f, 1.32f, 0.02f), new Vector3(0.96f, 0.52f, 0.54f), voidArmor);
-            MakePart("DemonChestSigil", _bodyRoot, new Vector3(0f, 1.32f, 0.30f), new Vector3(0.26f, 0.30f, 0.05f), thunderCyan);
+            MakePrimitivePart("DemonChestSigil", _bodyRoot, PrimitiveType.Sphere, new Vector3(0f, 1.32f, 0.30f), Quaternion.identity, new Vector3(0.28f, 0.32f, 0.12f), thunderCyan);
 
             Transform head = MakePart("DemonHead", _bodyRoot, new Vector3(0f, 1.96f, 0f), new Vector3(0.56f, 0.54f, 0.54f), demonSkin).transform;
             MakePart("Eye_L", head, new Vector3(-0.14f, 0.05f, 0.28f), new Vector3(0.12f, 0.08f, 0.03f), eyeGold);
             MakePart("Eye_R", head, new Vector3(0.14f, 0.05f, 0.28f), new Vector3(0.12f, 0.08f, 0.03f), eyeGold);
 
-            // Cự Giác Lôi Thần khổng lồ giữa trán + 2 sừng phụ bên thái dương
-            MakePart("MegaHornBase", head, new Vector3(0f, 0.44f, 0.10f), new Vector3(0.22f, 0.52f, 0.22f), thunderPurple);
-            var tip = MakePart("MegaHornTip", head, new Vector3(0f, 0.88f, 0.20f), new Vector3(0.14f, 0.55f, 0.14f), thunderCyan);
-            tip.transform.localRotation = Quaternion.Euler(16f, 0f, 0f);
-            MakePart("SideHorn_L", head, new Vector3(-0.34f, 0.26f, 0f), new Vector3(0.10f, 0.32f, 0.10f), thunderCyan).transform.localRotation = Quaternion.Euler(0f, 0f, 32f);
-            MakePart("SideHorn_R", head, new Vector3(0.34f, 0.26f, 0f), new Vector3(0.10f, 0.32f, 0.10f), thunderCyan).transform.localRotation = Quaternion.Euler(0f, 0f, -32f);
+            // Cự Giác Lôi Thần chóp nhọn sắc bén + vòng điện + cầu sét trên đỉnh sừng
+            MakeMeshPart("MegaHornSpike", head, _bossSpikeMesh, new Vector3(0f, 0.24f, 0.08f), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.30f, 1.05f, 0.30f), thunderCyan);
+            MakeMeshPart("MegaHornHalo", head, _bossRingMesh, new Vector3(0f, 0.58f, 0.16f), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.32f, 1f, 0.32f), thunderPurple);
+            MakePrimitivePart("MegaHornOrb", head, PrimitiveType.Sphere, new Vector3(0f, 1.24f, 0.32f), Quaternion.identity, Vector3.one * 0.22f, thunderCyan);
+            MakeMeshPart("SideHorn_L", head, _bossSpikeMesh, new Vector3(-0.28f, 0.18f, 0f), Quaternion.Euler(0f, 0f, 36f), new Vector3(0.16f, 0.48f, 0.16f), thunderPurple);
+            MakeMeshPart("SideHorn_R", head, _bossSpikeMesh, new Vector3(0.28f, 0.18f, 0f), Quaternion.Euler(0f, 0f, -36f), new Vector3(0.16f, 0.48f, 0.16f), thunderPurple);
 
             var tipObj = new GameObject("HornLightningTip");
             tipObj.transform.SetParent(head, false);
-            tipObj.transform.localPosition = new Vector3(0f, 1.18f, 0.26f);
+            tipObj.transform.localPosition = new Vector3(0f, 1.24f, 0.32f);
             _hornTip = tipObj.transform;
 
             _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.62f, 1.56f, 0f));
             MakePart("DemonArm_L", _leftArmPivot, new Vector3(0f, -0.36f, 0f), new Vector3(0.32f, 0.74f, 0.32f), demonSkin);
-            MakePart("Gauntlet_L", _leftArmPivot, new Vector3(0f, -0.62f, 0f), new Vector3(0.38f, 0.28f, 0.38f), thunderCyan);
+            MakePrimitivePart("Gauntlet_L", _leftArmPivot, PrimitiveType.Sphere, new Vector3(0f, -0.66f, 0f), Quaternion.identity, Vector3.one * 0.42f, thunderCyan);
 
             _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.62f, 1.56f, 0f));
             MakePart("DemonArm_R", _rightArmPivot, new Vector3(0f, -0.36f, 0f), new Vector3(0.32f, 0.74f, 0.32f), demonSkin);
-            MakePart("Gauntlet_R", _rightArmPivot, new Vector3(0f, -0.62f, 0f), new Vector3(0.38f, 0.28f, 0.38f), thunderCyan);
+            MakePrimitivePart("Gauntlet_R", _rightArmPivot, PrimitiveType.Sphere, new Vector3(0f, -0.66f, 0f), Quaternion.identity, Vector3.one * 0.42f, thunderCyan);
         }
 
         private void BuildInfernoFloraBoss(Shader shader)
         {
-            Material stemDark = MakeMat(shader, new Color(0.14f, 0.38f, 0.16f), null, 0f, 0.12f, PbrSurfaceKind.OrganicBark);
-            Material vineArmor = MakeMat(shader, new Color(0.22f, 0.48f, 0.18f), null, 0f, 0.14f, PbrSurfaceKind.OrganicBark);
-            Material centerSun = MakeMat(shader, new Color(0.95f, 0.78f, 0.16f), new Color(0.85f, 0.55f, 0.08f), 0.05f, 0.20f, PbrSurfaceKind.OrganicBark);
-            Material petalCrimson = MakeMat(shader, new Color(0.84f, 0.18f, 0.30f), new Color(0.35f, 0.05f, 0.08f), 0f, 0.16f, PbrSurfaceKind.WovenCloth);
-            Material petalFlame = MakeMat(shader, new Color(0.92f, 0.44f, 0.12f), new Color(0.65f, 0.22f, 0.04f), 0f, 0.18f, PbrSurfaceKind.WovenCloth);
-            Material gunMetal = MakeMat(shader, new Color(0.24f, 0.26f, 0.32f), null, 0.85f, 0.58f, PbrSurfaceKind.ForgedMetal);
-            Material magmaFuel = MakeMat(shader, new Color(1.0f, 0.34f, 0.08f), new Color(2.8f, 0.85f, 0.10f), 0.15f, 0.4f);
+            EnsureBossSharedMeshes();
+            Material stemDark = MakeMat(shader, new Color(0.14f, 0.40f, 0.16f), null, 0f, 0.12f, PbrSurfaceKind.OrganicBark);
+            Material vineArmor = MakeMat(shader, new Color(0.22f, 0.50f, 0.18f), null, 0f, 0.14f, PbrSurfaceKind.OrganicBark);
+            Material centerSun = MakeMat(shader, new Color(0.98f, 0.80f, 0.16f), new Color(1.1f, 0.68f, 0.10f), 0.05f, 0.22f, PbrSurfaceKind.OrganicBark);
+            Material petalCrimson = MakeMat(shader, new Color(0.92f, 0.18f, 0.32f), new Color(0.55f, 0.08f, 0.12f), 0f, 0.18f, PbrSurfaceKind.WovenCloth);
+            Material petalFlame = MakeMat(shader, new Color(0.98f, 0.48f, 0.12f), new Color(0.95f, 0.34f, 0.06f), 0f, 0.20f, PbrSurfaceKind.WovenCloth);
+            Material gunMetal = MakeMat(shader, new Color(0.24f, 0.26f, 0.34f), null, 0.86f, 0.62f, PbrSurfaceKind.ForgedMetal);
+            Material magmaFuel = MakeMat(shader, new Color(1.0f, 0.36f, 0.08f), new Color(1.25f, 0.42f, 0.06f), 0.15f, 0.4f);
+            Material floraRingMat = MakeMat(shader, new Color(0.96f, 0.34f, 0.10f), new Color(0.48f, 0.16f, 0.04f), 0f, 0.3f);
             Material darkEye = MakeMat(shader, new Color(0.10f, 0.04f, 0.06f), null, 0f, 0.25f);
 
-            _bodyRoot.localScale = Vector3.one * 2.15f;
+            _bodyRoot.localScale = Vector3.one * 2.18f;
 
-            // Vòng hoa lửa xoay dưới chân
+            // Vòng pháp trận Hỏa Hoa TRÒN 2 tầng dưới chân dịu sắc nét
             _bossAuraRing = MakePivot("BossAuraRing", _bodyRoot, new Vector3(0f, 0.05f, 0f));
-            for (int i = 0; i < 8; i++)
-            {
-                float ang = i * 45f * Mathf.Deg2Rad;
-                var rune = MakePart($"FloraRune_{i}", _bossAuraRing, new Vector3(Mathf.Cos(ang) * 1.45f, 0f, Mathf.Sin(ang) * 1.45f),
-                    new Vector3(0.38f, 0.05f, 0.18f), (i % 2 == 0) ? petalFlame : petalCrimson);
-                rune.transform.localRotation = Quaternion.Euler(0f, -i * 45f, 0f);
-            }
+            MakeMeshPart("FloraRingOuter", _bossAuraRing, _bossRingMesh, Vector3.zero, Quaternion.identity, new Vector3(1.64f, 1f, 1.64f), floraRingMat);
+            MakeMeshPart("FloraRingInner", _bossAuraRing, _bossRingMesh, Vector3.up * 0.02f, Quaternion.identity, new Vector3(1.20f, 1f, 1.20f), petalCrimson);
 
             _leftLegPivot = MakePivot("Leg_L", _bodyRoot, new Vector3(-0.20f, 0.78f, 0f));
             MakePart("RootLeg_L", _leftLegPivot, new Vector3(0f, -0.39f, 0f), new Vector3(0.26f, 0.78f, 0.26f), stemDark);
@@ -2086,44 +2128,44 @@ namespace Shaderwing
             MakePart("RootLeg_R", _rightLegPivot, new Vector3(0f, -0.39f, 0f), new Vector3(0.26f, 0.78f, 0.26f), stemDark);
 
             MakePart("QueenTorso", _bodyRoot, new Vector3(0f, 1.18f, 0f), new Vector3(0.64f, 0.82f, 0.42f), vineArmor);
-            MakePart("LeafMantle", _bodyRoot, new Vector3(0f, 1.54f, 0f), new Vector3(0.92f, 0.18f, 0.64f), stemDark);
-            MakePart("MagmaTank_L", _bodyRoot, new Vector3(-0.18f, 1.24f, -0.34f), new Vector3(0.26f, 0.66f, 0.26f), magmaFuel);
-            MakePart("MagmaTank_R", _bodyRoot, new Vector3(0.18f, 1.24f, -0.34f), new Vector3(0.26f, 0.66f, 0.26f), magmaFuel);
+            MakePart("LeafMantle", _bodyRoot, new Vector3(0f, 1.54f, 0f), new Vector3(0.94f, 0.18f, 0.66f), stemDark);
+            MakePrimitivePart("MagmaTank_L", _bodyRoot, PrimitiveType.Cylinder, new Vector3(-0.20f, 1.24f, -0.34f), Quaternion.identity, new Vector3(0.28f, 0.36f, 0.28f), magmaFuel);
+            MakePrimitivePart("MagmaTank_R", _bodyRoot, PrimitiveType.Cylinder, new Vector3(0.20f, 1.24f, -0.34f), Quaternion.identity, new Vector3(0.28f, 0.36f, 0.28f), magmaFuel);
 
-            // Đầu Đóa Hoa Mặt Trời + 12 Cánh Hoa Lửa xoay phía sau!
+            // Đầu Đóa Hoa Mặt Trời + 12 Cánh Hoa Lửa vát nhọn xoay rực rỡ phía sau!
             Transform flowerHead = MakePart("QueenFace", _bodyRoot, new Vector3(0f, 1.94f, 0f), new Vector3(0.56f, 0.56f, 0.36f), centerSun).transform;
-            MakePart("Eye_L", flowerHead, new Vector3(-0.12f, 0.06f, 0.19f), new Vector3(0.10f, 0.10f, 0.03f), darkEye);
-            MakePart("Eye_R", flowerHead, new Vector3(0.12f, 0.06f, 0.19f), new Vector3(0.10f, 0.10f, 0.03f), darkEye);
+            MakePart("Eye_L", flowerHead, new Vector3(-0.12f, 0.06f, 0.19f), new Vector3(0.11f, 0.11f, 0.03f), darkEye);
+            MakePart("Eye_R", flowerHead, new Vector3(0.12f, 0.06f, 0.19f), new Vector3(0.11f, 0.11f, 0.03f), darkEye);
             MakePart("Mouth", flowerHead, new Vector3(0f, -0.12f, 0.19f), new Vector3(0.20f, 0.06f, 0.03f), darkEye);
 
             _bossBackHalo = MakePivot("BlazingPetalsRing", flowerHead, new Vector3(0f, 0f, -0.06f));
             for (int i = 0; i < 12; i++)
             {
                 float ang = i * 30f * Mathf.Deg2Rad;
-                Vector3 pPos = new Vector3(Mathf.Cos(ang) * 0.54f, Mathf.Sin(ang) * 0.54f, 0f);
-                var petal = MakePart($"QueenPetal_{i}", _bossBackHalo, pPos, new Vector3(0.28f, 0.44f, 0.12f), (i % 2 == 0) ? petalCrimson : petalFlame);
-                petal.transform.localRotation = Quaternion.Euler(0f, 0f, i * 30f - 90f);
+                Vector3 pPos = new Vector3(Mathf.Cos(ang) * 0.30f, Mathf.Sin(ang) * 0.30f, 0f);
+                Quaternion pRot = Quaternion.Euler(0f, 0f, i * 30f - 90f) * Quaternion.Euler(-90f, 0f, 0f);
+                MakeMeshPart($"QueenPetal_{i}", _bossBackHalo, _bossBladeMesh, pPos, pRot, new Vector3(0.32f, 0.12f, 0.62f), (i % 2 == 0) ? petalCrimson : petalFlame);
             }
 
-            // 2 Tay cầm 2 Khẩu Pháo Phun Lửa Hỏa Ngục song song
+            // 2 Tay cầm 2 Khẩu Pháo Phun Lửa Hỏa Ngục nòng trụ tròn phát sáng lõi magma!
             _leftArmPivot = MakePivot("Arm_L", _bodyRoot, new Vector3(-0.46f, 1.42f, 0f));
             _leftArmPivot.localRotation = Quaternion.Euler(-22f, 0f, 0f);
             MakePart("VineArm_L", _leftArmPivot, new Vector3(0f, -0.28f, 0f), new Vector3(0.22f, 0.56f, 0.22f), stemDark);
-            MakePart("CannonBody_L", _leftArmPivot, new Vector3(0f, -0.52f, 0.42f), new Vector3(0.26f, 0.28f, 0.96f), gunMetal);
-            MakePart("CannonNozzle_L", _leftArmPivot, new Vector3(0f, -0.52f, 0.98f), new Vector3(0.22f, 0.22f, 0.18f), magmaFuel);
+            MakePrimitivePart("CannonBody_L", _leftArmPivot, PrimitiveType.Cylinder, new Vector3(0f, -0.52f, 0.48f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.28f, 0.48f, 0.28f), gunMetal);
+            MakePrimitivePart("CannonNozzle_L", _leftArmPivot, PrimitiveType.Sphere, new Vector3(0f, -0.52f, 1.00f), Quaternion.identity, Vector3.one * 0.28f, magmaFuel);
             var nozL = new GameObject("NozzleTip_L");
             nozL.transform.SetParent(_leftArmPivot, false);
-            nozL.transform.localPosition = new Vector3(0f, -0.52f, 1.15f);
+            nozL.transform.localPosition = new Vector3(0f, -0.52f, 1.18f);
             _flamethrowerNozzleLeft = nozL.transform;
 
             _rightArmPivot = MakePivot("Arm_R", _bodyRoot, new Vector3(0.46f, 1.42f, 0f));
             _rightArmPivot.localRotation = Quaternion.Euler(-22f, 0f, 0f);
             MakePart("VineArm_R", _rightArmPivot, new Vector3(0f, -0.28f, 0f), new Vector3(0.22f, 0.56f, 0.22f), stemDark);
-            MakePart("CannonBody_R", _rightArmPivot, new Vector3(0f, -0.52f, 0.42f), new Vector3(0.26f, 0.28f, 0.96f), gunMetal);
-            MakePart("CannonNozzle_R", _rightArmPivot, new Vector3(0f, -0.52f, 0.98f), new Vector3(0.22f, 0.22f, 0.18f), magmaFuel);
+            MakePrimitivePart("CannonBody_R", _rightArmPivot, PrimitiveType.Cylinder, new Vector3(0f, -0.52f, 0.48f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.28f, 0.48f, 0.28f), gunMetal);
+            MakePrimitivePart("CannonNozzle_R", _rightArmPivot, PrimitiveType.Sphere, new Vector3(0f, -0.52f, 1.00f), Quaternion.identity, Vector3.one * 0.28f, magmaFuel);
             var nozR = new GameObject("NozzleTip_R");
             nozR.transform.SetParent(_rightArmPivot, false);
-            nozR.transform.localPosition = new Vector3(0f, -0.52f, 1.15f);
+            nozR.transform.localPosition = new Vector3(0f, -0.52f, 1.18f);
             _flamethrowerNozzle = nozR.transform;
         }
 
@@ -2139,24 +2181,27 @@ namespace Shaderwing
 
         private IEnumerator SkeletonBossWhirlwindAttack()
         {
-            // Chiêu 1: Vòng Trảm Hồn Lục — quay tròn 720° quét đại kiếm tạo 2 vòng kiếm khí xanh lục
-            var warn = CreateEmissiveCube("SkelWhirlWarn", transform.position + Vector3.up * 0.18f, new Vector3(13f, 0.08f, 13f),
-                new Color(0.15f, 0.95f, 0.45f), new Color(0.4f, 2.2f, 0.8f));
-            yield return new WaitForSeconds(0.55f);
-            if (warn != null) Destroy(warn);
+            // Chiêu 1: Vòng Trảm Hồn Lục — vòng cảnh báo tròn nạp đầy -> 2 lưỡi liềm kiếm khí trăng khuyết xoay tít 720°!
+            StartCoroutine(SpawnBossTelegraphRoutine(transform.position, 6.8f, 0.58f, new Color(0.20f, 1.0f, 0.54f)));
+            yield return new WaitForSeconds(0.58f);
+
+            var spinRoot = new GameObject("SoulWhirlCrescents");
+            spinRoot.transform.position = transform.position + Vector3.up * 1.65f;
+            Material slashMat = CreateBossVfxMat(new Color(0.22f, 1.0f, 0.56f, 0.94f), true);
+            Material coreMat = CreateBossVfxMat(new Color(0.82f, 1.0f, 0.92f, 0.96f), true);
+            MakeMeshPart("Crescent1", spinRoot.transform, _bossCrescentMesh, Vector3.zero, Quaternion.identity, new Vector3(6.6f, 1f, 6.6f), slashMat);
+            MakeMeshPart("Crescent2", spinRoot.transform, _bossCrescentMesh, Vector3.up * 0.35f, Quaternion.Euler(0f, 180f, 0f), new Vector3(5.8f, 1f, 5.8f), coreMat);
 
             float t = 0f;
             bool hit = false;
-            var ring = CreateEmissiveCube("SoulWhirlRing", transform.position + Vector3.up * 1.6f, new Vector3(11.5f, 0.22f, 11.5f),
-                new Color(0.22f, 1.0f, 0.56f), new Color(0.75f, 3.4f, 1.4f));
             while (t < 0.72f)
             {
                 t += Time.deltaTime;
                 if (_bodyRoot != null) _bodyRoot.Rotate(0f, 1000f * Time.deltaTime, 0f, Space.Self);
-                if (ring != null)
+                if (spinRoot != null)
                 {
-                    ring.transform.position = transform.position + Vector3.up * 1.6f;
-                    ring.transform.Rotate(0f, 720f * Time.deltaTime, 0f);
+                    spinRoot.transform.position = transform.position + Vector3.up * 1.65f;
+                    spinRoot.transform.Rotate(0f, 960f * Time.deltaTime, 0f);
                 }
                 if (!hit && _player != null && Vector3.Distance(_player.position, transform.position) <= 6.8f)
                 {
@@ -2166,12 +2211,14 @@ namespace Shaderwing
                 yield return null;
             }
             if (_bodyRoot != null) _bodyRoot.localRotation = Quaternion.identity;
-            if (ring != null) Destroy(ring);
+            if (spinRoot != null) Destroy(spinRoot);
+            Destroy(slashMat);
+            Destroy(coreMat);
         }
 
         private IEnumerator SkeletonBossTripleWaveAttack()
         {
-            // Chiêu 2: Kiếm Khí Xé Đất — bổ đại kiếm phóng 3 luồng sóng xanh lục hình quạt
+            // Chiêu 2: Kiếm Khí Xé Đất — bổ đại kiếm phóng 3 lưỡi kiếm khí trăng khuyết xanh lục hình quạt!
             if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(-135f, 0f, 0f);
             yield return new WaitForSeconds(0.45f);
             if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.Euler(35f, 0f, 0f);
@@ -2180,8 +2227,8 @@ namespace Shaderwing
             for (int i = 0; i < angles.Length; i++)
             {
                 Vector3 dir = Quaternion.Euler(0f, angles[i], 0f) * transform.forward;
-                StartCoroutine(BossWaveProjectileRoutine(transform.position + Vector3.up * 1.1f + dir * 1.5f, dir,
-                    new Color(0.20f, 1.0f, 0.54f), new Color(0.7f, 3.2f, 1.2f), 9f));
+                StartCoroutine(BossWaveProjectileRoutine(transform.position + Vector3.up * 1.45f + dir * 1.8f, dir,
+                    new Color(0.20f, 1.0f, 0.54f), new Color(0.75f, 3.4f, 1.3f), 9f));
             }
             yield return new WaitForSeconds(0.35f);
             if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.identity;
@@ -2189,36 +2236,41 @@ namespace Shaderwing
 
         private IEnumerator SkeletonBossBonePillarAttack()
         {
-            // Chiêu 3: Địa Ngục Cốt Trụ — hiện 4 vòng cảnh báo rồi 4 cột gai xương trồi đất
+            // Chiêu 3: Địa Ngục Cốt Trụ — 4 vòng cảnh báo tròn nạp đầy -> 4 Cột Gai Xương chóp nhọn đâm trồi từ mặt đất + sóng hồn lục!
             Vector3 center = _player != null ? _player.position : (transform.position + transform.forward * 8f);
             Vector3[] pts = new Vector3[4];
-            GameObject[] warns = new GameObject[4];
             for (int i = 0; i < 4; i++)
             {
                 float ang = i * 90f * Mathf.Deg2Rad + Random.Range(-0.25f, 0.25f);
                 Vector3 p = center + new Vector3(Mathf.Cos(ang) * (i == 0 ? 0.5f : 4.2f), 0f, Mathf.Sin(ang) * (i == 0 ? 0.5f : 4.2f));
                 if (Physics.Raycast(p + Vector3.up * 12f, Vector3.down, out RaycastHit h, 28f)) p.y = h.point.y;
                 pts[i] = p;
-                warns[i] = CreateEmissiveCube($"BoneWarn_{i}", p + Vector3.up * 0.15f, new Vector3(3.4f, 0.08f, 3.4f),
-                    new Color(0.22f, 1.0f, 0.55f), new Color(0.6f, 2.6f, 1.0f));
+                StartCoroutine(SpawnBossTelegraphRoutine(p, 2.3f, 0.80f, new Color(0.22f, 1.0f, 0.55f)));
             }
 
             yield return new WaitForSeconds(0.80f);
-            for (int i = 0; i < 4; i++) if (warns[i] != null) Destroy(warns[i]);
 
+            Shader s = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            Material boneSpikeMat = MakeMat(s, new Color(0.92f, 0.94f, 0.86f), new Color(0.35f, 1.6f, 0.78f), 0.1f, 0.35f);
             GameObject[] pillars = new GameObject[4];
             bool hit = false;
             for (int i = 0; i < 4; i++)
             {
-                pillars[i] = CreateEmissiveCube($"BonePillar_{i}", pts[i] + Vector3.up * 2.2f, new Vector3(1.4f, 4.6f, 1.4f),
-                    new Color(0.90f, 0.94f, 0.86f), new Color(0.45f, 1.8f, 0.85f));
+                var pRoot = new GameObject($"BoneSpikePillar_{i}");
+                pRoot.transform.position = pts[i];
+                MakeMeshPart("MainSpike", pRoot.transform, _bossSpikeMesh, Vector3.zero, Quaternion.identity, new Vector3(1.8f, 5.2f, 1.8f), boneSpikeMat);
+                MakeMeshPart("SubSpikeL", pRoot.transform, _bossSpikeMesh, new Vector3(-0.55f, 0f, 0.25f), Quaternion.Euler(14f, 0f, 18f), new Vector3(0.9f, 3.0f, 0.9f), boneSpikeMat);
+                MakeMeshPart("SubSpikeR", pRoot.transform, _bossSpikeMesh, new Vector3(0.55f, 0f, -0.25f), Quaternion.Euler(-14f, 0f, -18f), new Vector3(0.9f, 3.0f, 0.9f), boneSpikeMat);
+                pillars[i] = pRoot;
+                StartCoroutine(SpawnBossShockwaveRoutine(pts[i], 0.5f, 2.8f, 0.36f, new Color(0.22f, 1.0f, 0.55f), new Color(0.85f, 1.0f, 0.90f)));
+
                 if (!hit && _player != null && Vector3.Distance(_player.position, pts[i]) <= 2.4f)
                 {
                     hit = true;
                     if (_playerStats != null) _playerStats.TakeDamage(11f);
                 }
             }
-            yield return new WaitForSeconds(0.65f);
+            yield return new WaitForSeconds(0.70f);
             for (int i = 0; i < 4; i++) if (pillars[i] != null) Destroy(pillars[i]);
         }
 
@@ -2234,10 +2286,9 @@ namespace Shaderwing
 
         private IEnumerator ThunderBossSkyStrikesAttack()
         {
-            // Chiêu 1: Lôi Đình Phán Quyết — giáng 5 cột thiên lôi từ trên trời xuống!
+            // Chiêu 1: Lôi Đình Phán Quyết — 5 vòng cảnh báo tròn -> 5 Tia Thiên Lôi Zigzag 3D giáng từ trời + sóng điện tròn!
             Vector3 center = _player != null ? _player.position : (transform.position + transform.forward * 10f);
             Vector3[] pts = new Vector3[5];
-            GameObject[] warns = new GameObject[5];
             for (int i = 0; i < 5; i++)
             {
                 float ang = i * 72f * Mathf.Deg2Rad;
@@ -2245,36 +2296,35 @@ namespace Shaderwing
                 Vector3 p = center + new Vector3(Mathf.Cos(ang) * rad, 0f, Mathf.Sin(ang) * rad);
                 if (Physics.Raycast(p + Vector3.up * 12f, Vector3.down, out RaycastHit h, 28f)) p.y = h.point.y;
                 pts[i] = p;
-                warns[i] = CreateEmissiveCube($"SkyBoltWarn_{i}", p + Vector3.up * 0.15f, new Vector3(3.2f, 0.08f, 3.2f),
-                    new Color(0.35f, 0.92f, 1.0f), new Color(0.9f, 2.8f, 4.0f));
+                StartCoroutine(SpawnBossTelegraphRoutine(p, 2.3f, 0.80f, new Color(0.35f, 0.94f, 1.0f)));
             }
             yield return new WaitForSeconds(0.80f);
-            for (int i = 0; i < 5; i++) if (warns[i] != null) Destroy(warns[i]);
 
-            GameObject[] bolts = new GameObject[5];
+            var allBoltSegs = new List<GameObject>();
             bool hit = false;
             for (int i = 0; i < 5; i++)
             {
-                bolts[i] = CreateEmissiveCube($"SkyBolt_{i}", pts[i] + Vector3.up * 8.5f, new Vector3(0.85f, 17f, 0.85f),
-                    new Color(0.55f, 0.95f, 1.0f), new Color(1.5f, 3.8f, 5.0f));
-                if (!hit && _player != null && Vector3.Distance(_player.position, pts[i]) <= 2.3f)
+                allBoltSegs.AddRange(SpawnZigzagLightning(pts[i] + Vector3.up * 18f, pts[i] + Vector3.up * 0.2f));
+                StartCoroutine(SpawnBossShockwaveRoutine(pts[i], 0.5f, 3.0f, 0.35f, new Color(0.38f, 0.94f, 1.0f), new Color(0.75f, 0.35f, 1.0f)));
+                if (!hit && _player != null && Vector3.Distance(_player.position, pts[i]) <= 2.4f)
                 {
                     hit = true;
                     if (_playerStats != null) _playerStats.TakeDamage(11f);
                 }
             }
-            yield return new WaitForSeconds(0.38f);
-            for (int i = 0; i < 5; i++) if (bolts[i] != null) Destroy(bolts[i]);
+            yield return new WaitForSeconds(0.36f);
+            for (int i = 0; i < allBoltSegs.Count; i++) if (allBoltSegs[i] != null) Destroy(allBoltSegs[i]);
         }
 
         private IEnumerator ThunderBossChainVolleyAttack()
         {
-            // Chiêu 2: Bão Sét Liên Hoàn — bắn 3 tia sét zigzag lớn liên tiếp
+            // Chiêu 2: Bão Sét Liên Hoàn — bắn 3 tia sét zigzag lớn liên tiếp + nổ vòng điện tại điểm chạm
             for (int s = 0; s < 3; s++)
             {
                 Vector3 startPos = _hornTip != null ? _hornTip.position : (transform.position + Vector3.up * 5.0f);
                 Vector3 targetPos = _player != null ? (_player.position + Vector3.up * 1.1f) : (startPos + transform.forward * 14f);
                 List<GameObject> segs = SpawnZigzagLightning(startPos, targetPos);
+                StartCoroutine(SpawnBossShockwaveRoutine(targetPos, 0.4f, 2.5f, 0.28f, new Color(0.42f, 0.94f, 1.0f), new Color(0.78f, 0.35f, 1.0f)));
                 if (_player != null && Vector3.Distance(_player.position, targetPos) < 2.6f && _playerStats != null)
                     _playerStats.TakeDamage(7f);
                 yield return new WaitForSeconds(0.24f);
@@ -2285,9 +2335,8 @@ namespace Shaderwing
 
         private IEnumerator ThunderBossNovaAttack()
         {
-            // Chiêu 3: Lôi Vực Bộc Phá — lơ lửng tích điện rồi bung sóng xung kích xanh-tím
-            var warn = CreateEmissiveCube("ThunderNovaWarn", transform.position + Vector3.up * 0.2f, new Vector3(18f, 0.08f, 18f),
-                new Color(0.65f, 0.30f, 1.0f), new Color(1.8f, 0.7f, 3.6f));
+            // Chiêu 3: Lôi Vực Bộc Phá — vòng cảnh báo tròn tím-lam nạp đầy -> bung 2 tầng sóng điện tròn + 8 tia sét 360°!
+            StartCoroutine(SpawnBossTelegraphRoutine(transform.position, 9.5f, 0.85f, new Color(0.68f, 0.30f, 1.0f)));
             float t = 0f;
             while (t < 0.85f)
             {
@@ -2296,22 +2345,21 @@ namespace Shaderwing
                 yield return null;
             }
             if (_bodyRoot != null) _bodyRoot.localPosition = Vector3.zero;
-            if (warn != null) Destroy(warn);
 
             if (_player != null && Vector3.Distance(_player.position, transform.position) <= 9.5f && _playerStats != null)
                 _playerStats.TakeDamage(12f);
 
-            var nova = CreateEmissiveCube("ThunderNovaBlast", transform.position + Vector3.up * 0.9f, new Vector3(3f, 1.2f, 3f),
-                new Color(0.40f, 0.92f, 1.0f), new Color(1.2f, 3.5f, 4.8f));
-            float st = 0f;
-            while (st < 0.40f && nova != null)
+            StartCoroutine(SpawnBossShockwaveRoutine(transform.position, 1.5f, 11.0f, 0.48f, new Color(0.40f, 0.94f, 1.0f), new Color(0.72f, 0.28f, 1.0f)));
+            var radialBolts = new List<GameObject>();
+            Vector3 origin = transform.position + Vector3.up * 2.2f;
+            for (int i = 0; i < 8; i++)
             {
-                st += Time.deltaTime;
-                float s = Mathf.Lerp(3f, 20f, st / 0.40f);
-                nova.transform.localScale = new Vector3(s, Mathf.Lerp(1.2f, 0.12f, st / 0.40f), s);
-                yield return null;
+                float ang = i * 45f * Mathf.Deg2Rad;
+                Vector3 endPt = transform.position + new Vector3(Mathf.Cos(ang) * 9.5f, 0.3f, Mathf.Sin(ang) * 9.5f);
+                radialBolts.AddRange(SpawnZigzagLightning(origin, endPt));
             }
-            if (nova != null) Destroy(nova);
+            yield return new WaitForSeconds(0.32f);
+            for (int i = 0; i < radialBolts.Count; i++) if (radialBolts[i] != null) Destroy(radialBolts[i]);
         }
 
         // --- KỸ NĂNG BOSS 3: HỎA HOA NỮ HOÀNG (3 CHIÊU) ---
@@ -2366,10 +2414,9 @@ namespace Shaderwing
 
         private IEnumerator FloraBossPetalRainAttack()
         {
-            // Chiêu 2: Mưa Hạt Bộc Phá — 6 vòng cảnh báo đỏ rồi 6 cầu lửa rơi từ trên cao phát nổ
+            // Chiêu 2: Mưa Hạt Bộc Phá — 6 vòng cảnh báo tròn -> 6 thiên thạch hạt hoa lửa rơi từ trên cao nổ cầu lửa & sóng tròn!
             Vector3 center = _player != null ? _player.position : (transform.position + transform.forward * 9f);
             Vector3[] pts = new Vector3[6];
-            GameObject[] warns = new GameObject[6];
             for (int i = 0; i < 6; i++)
             {
                 float ang = i * 60f * Mathf.Deg2Rad;
@@ -2377,31 +2424,45 @@ namespace Shaderwing
                 Vector3 p = center + new Vector3(Mathf.Cos(ang) * rad, 0f, Mathf.Sin(ang) * rad);
                 if (Physics.Raycast(p + Vector3.up * 12f, Vector3.down, out RaycastHit h, 28f)) p.y = h.point.y;
                 pts[i] = p;
-                warns[i] = CreateEmissiveCube($"PetalWarn_{i}", p + Vector3.up * 0.15f, new Vector3(3.4f, 0.08f, 3.4f),
-                    new Color(1.0f, 0.24f, 0.18f), new Color(2.6f, 0.45f, 0.18f));
+                StartCoroutine(SpawnBossTelegraphRoutine(p, 2.4f, 0.85f, new Color(1.0f, 0.28f, 0.16f)));
             }
-            yield return new WaitForSeconds(0.85f);
-            for (int i = 0; i < 6; i++) if (warns[i] != null) Destroy(warns[i]);
+            yield return new WaitForSeconds(0.55f);
 
-            GameObject[] booms = new GameObject[6];
+            // 6 Hạt lửa rơi lao từ độ cao +14m xuống trong 0.30s
+            Shader s = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            Material seedMat = MakeMat(s, new Color(1.0f, 0.45f, 0.12f), new Color(1.9f, 0.68f, 0.12f));
+            var meteors = new GameObject[6];
+            for (int i = 0; i < 6; i++)
+                meteors[i] = MakePrimitivePart($"FireSeed_{i}", null, PrimitiveType.Sphere, pts[i] + Vector3.up * 14f, Quaternion.identity, Vector3.one * 1.15f, seedMat);
+
+            float ft = 0f;
+            while (ft < 0.30f)
+            {
+                ft += Time.deltaTime;
+                float u = Mathf.Clamp01(ft / 0.30f);
+                for (int i = 0; i < 6; i++)
+                    if (meteors[i] != null) meteors[i].transform.position = pts[i] + Vector3.up * Mathf.Lerp(14f, 0.6f, u * u);
+                yield return null;
+            }
+            for (int i = 0; i < 6; i++) if (meteors[i] != null) Destroy(meteors[i]);
+
             bool hit = false;
             for (int i = 0; i < 6; i++)
             {
-                booms[i] = CreateEmissiveCube($"PetalBoom_{i}", pts[i] + Vector3.up * 1.1f, Vector3.one * 2.6f,
-                    new Color(1.0f, 0.42f, 0.12f), new Color(3.8f, 1.2f, 0.2f));
+                StartCoroutine(SpawnBossShockwaveRoutine(pts[i], 0.5f, 3.2f, 0.38f, new Color(1.0f, 0.32f, 0.14f), new Color(1.0f, 0.86f, 0.26f)));
                 if (!hit && _player != null && Vector3.Distance(_player.position, pts[i]) <= 2.4f)
                 {
                     hit = true;
                     if (_playerStats != null) _playerStats.TakeDamage(10f);
                 }
             }
-            yield return new WaitForSeconds(0.35f);
-            for (int i = 0; i < 6; i++) if (booms[i] != null) Destroy(booms[i]);
+            yield return new WaitForSeconds(0.30f);
         }
 
         private IEnumerator FloraBossVortexAttack()
         {
-            // Chiêu 3: Lốc Xoáy Phấn Lửa — bắn 10 tia hoa lửa tỏa tròn 360°
+            // Chiêu 3: Lốc Xoáy Phấn Lửa — bắn 10 cánh hoa lửa sắc nhọn tỏa tròn 360°!
+            StartCoroutine(SpawnBossTelegraphRoutine(transform.position, 4.2f, 0.40f, new Color(1.0f, 0.38f, 0.18f)));
             yield return new WaitForSeconds(0.40f);
             for (int i = 0; i < 10; i++)
             {
@@ -2415,15 +2476,35 @@ namespace Shaderwing
 
         private IEnumerator BossWaveProjectileRoutine(Vector3 start, Vector3 dir, Color col, Color em, float dmg)
         {
-            var proj = CreateEmissiveCube("BossWaveProj", start, new Vector3(1.1f, 0.75f, 1.35f), col, em);
+            EnsureBossSharedMeshes();
+            var proj = new GameObject("BossWaveProj");
+            proj.transform.position = start;
             proj.transform.rotation = Quaternion.LookRotation(dir);
+
+            Material outerMat = CreateBossVfxMat(new Color(col.r, col.g, col.b, 0.95f), true);
+            Material coreMat = CreateBossVfxMat(new Color(1f, 0.98f, 0.92f, 0.96f), true);
+            if (enemyType == EnemyType.SkeletonLordBoss)
+            {
+                // Lưỡi kiếm khí trăng khuyết đứng dọc sắc lẹm!
+                MakeMeshPart("SlashArcOuter", proj.transform, _bossCrescentMesh, Vector3.zero, Quaternion.Euler(0f, 0f, 90f), new Vector3(2.4f, 1f, 2.4f), outerMat);
+                MakeMeshPart("SlashArcCore", proj.transform, _bossCrescentMesh, Vector3.zero, Quaternion.Euler(0f, 0f, 90f), new Vector3(1.85f, 1f, 1.85f), coreMat);
+            }
+            else
+            {
+                // Cánh hoa lửa / lưỡi năng lượng vát kim cương sắc nhọn!
+                MakeMeshPart("BladeOuter", proj.transform, _bossBladeMesh, new Vector3(0f, 0f, -0.8f), Quaternion.identity, new Vector3(1.25f, 0.35f, 2.35f), outerMat);
+                MakeMeshPart("BladeCore", proj.transform, _bossBladeMesh, new Vector3(0f, 0f, -0.6f), Quaternion.identity, new Vector3(0.60f, 0.22f, 1.85f), coreMat);
+            }
+
             float t = 0f;
             bool hit = false;
+            Vector3 lastPos = start;
             while (t < 1.15f && proj != null)
             {
                 t += Time.deltaTime;
-                proj.transform.position += dir * 16f * Time.deltaTime;
-                if (!hit && _player != null && Vector3.Distance(proj.transform.position, _player.position + Vector3.up * 1.0f) < 1.85f)
+                proj.transform.position += dir * 17f * Time.deltaTime;
+                lastPos = proj.transform.position;
+                if (!hit && _player != null && Vector3.Distance(lastPos, _player.position + Vector3.up * 1.0f) < 1.95f)
                 {
                     hit = true;
                     if (_playerStats != null) _playerStats.TakeDamage(dmg);
@@ -2432,6 +2513,10 @@ namespace Shaderwing
                 yield return null;
             }
             if (proj != null) Destroy(proj);
+            Destroy(outerMat);
+            Destroy(coreMat);
+            if (hit)
+                StartCoroutine(SpawnBossShockwaveRoutine(lastPos, 0.4f, 2.2f, 0.24f, col, Color.white));
         }
 
         private bool IsPrimaryDisplayedBoss()
@@ -2552,6 +2637,425 @@ namespace Shaderwing
             GUI.Label(new Rect(hpRect.x + 1.5f, hpRect.y + 1.5f, hpRect.width, hpRect.height), hpText, _bossHpTextStyle);
             GUI.color = Color.white;
             GUI.Label(hpRect, hpText, _bossHpTextStyle);
+        }
+
+        private static Mesh _bossRingMesh;
+        private static Mesh _bossDiscMesh;
+        private static Mesh _bossSpikeMesh;
+        private static Mesh _bossBladeMesh;
+        private static Mesh _bossCrescentMesh;
+
+        private static void EnsureBossSharedMeshes()
+        {
+            if (_bossRingMesh == null) _bossRingMesh = BuildBossHollowRingMesh(36, 0.80f, 1.0f);
+            if (_bossDiscMesh == null) _bossDiscMesh = BuildBossDiscMesh(32);
+            if (_bossSpikeMesh == null) _bossSpikeMesh = BuildBossSpikeConeMesh(8);
+            if (_bossBladeMesh == null) _bossBladeMesh = BuildBossDiamondBladeMesh();
+            if (_bossCrescentMesh == null) _bossCrescentMesh = BuildBossCrescentMesh(20, 155f);
+        }
+
+        private static void FinalizeSafePbrMesh(Mesh mesh, Vector3[] explicitNormals = null)
+        {
+            var verts = mesh.vertices;
+            int n = verts.Length;
+
+            // 1. Gán UV hợp lệ nếu chưa có (tránh ddx/ddy UV = 0 trong URP Lit Normal Map)
+            if (mesh.uv == null || mesh.uv.Length != n)
+            {
+                var uvs = new Vector2[n];
+                for (int i = 0; i < n; i++)
+                {
+                    Vector3 v = verts[i];
+                    uvs[i] = new Vector2(v.x + v.z * 0.5f, v.y + v.z * 0.5f);
+                }
+                mesh.uv = uvs;
+            }
+
+            // 2. Tính hoặc gán Normals và bảo vệ tuyệt đối không có Normal = (0,0,0) -> chống NaN trong Bloom!
+            if (explicitNormals != null && explicitNormals.Length == n)
+                mesh.normals = explicitNormals;
+            else
+                mesh.RecalculateNormals();
+
+            var norms = mesh.normals;
+            if (norms == null || norms.Length != n)
+                norms = new Vector3[n];
+            for (int i = 0; i < n; i++)
+            {
+                Vector3 nm = norms[i];
+                if (float.IsNaN(nm.x) || float.IsNaN(nm.y) || float.IsNaN(nm.z) || nm.sqrMagnitude < 0.0001f)
+                    norms[i] = Vector3.up;
+                else
+                    norms[i] = nm.normalized;
+            }
+            mesh.normals = norms;
+
+            // 3. Tính Tangents và bảo vệ tuyệt đối không có Tangent = (0,0,0,0) -> chống chia cho 0 trong URP _NORMALMAP!
+            mesh.RecalculateTangents();
+            var tangs = mesh.tangents;
+            if (tangs == null || tangs.Length != n)
+                tangs = new Vector4[n];
+            for (int i = 0; i < n; i++)
+            {
+                Vector4 tg = tangs[i];
+                float lenSq = tg.x * tg.x + tg.y * tg.y + tg.z * tg.z;
+                if (float.IsNaN(lenSq) || float.IsInfinity(lenSq) || lenSq < 0.0001f)
+                {
+                    Vector3 nm = norms[i];
+                    Vector3 refAxis = Mathf.Abs(nm.y) < 0.9f ? Vector3.up : Vector3.right;
+                    Vector3 ortho = Vector3.Cross(refAxis, nm).normalized;
+                    tangs[i] = new Vector4(ortho.x, ortho.y, ortho.z, 1f);
+                }
+                else
+                {
+                    float inv = 1f / Mathf.Sqrt(lenSq);
+                    tangs[i] = new Vector4(tg.x * inv, tg.y * inv, tg.z * inv, tg.w < 0f ? -1f : 1f);
+                }
+            }
+            mesh.tangents = tangs;
+            mesh.RecalculateBounds();
+        }
+
+        private static Mesh BuildBossHollowRingMesh(int segs, float innerR, float outerR)
+        {
+            // Tách riêng vertex mặt trên (+Y) và mặt dưới (-Y) để Normal KHÔNG BAO GIỜ cộng triệt tiêu thành (0,0,0)!
+            var mesh = new Mesh { name = "BossHollowRing" };
+            int topCount = segs * 2;
+            var verts = new Vector3[topCount * 2];
+            var norms = new Vector3[topCount * 2];
+            var uvs = new Vector2[topCount * 2];
+            var tris = new int[segs * 12];
+
+            for (int i = 0; i < segs; i++)
+            {
+                float u = i / (float)segs;
+                float a = u * Mathf.PI * 2f;
+                float c = Mathf.Cos(a), s = Mathf.Sin(a);
+                Vector3 pIn = new Vector3(c * innerR, 0f, s * innerR);
+                Vector3 pOut = new Vector3(c * outerR, 0f, s * outerR);
+
+                int t0 = i * 2;
+                verts[t0] = pIn;      norms[t0] = Vector3.up;   uvs[t0] = new Vector2(u, 0f);
+                verts[t0 + 1] = pOut; norms[t0 + 1] = Vector3.up; uvs[t0 + 1] = new Vector2(u, 1f);
+
+                int b0 = topCount + i * 2;
+                verts[b0] = pIn;      norms[b0] = Vector3.down; uvs[b0] = new Vector2(u, 0f);
+                verts[b0 + 1] = pOut; norms[b0 + 1] = Vector3.down; uvs[b0 + 1] = new Vector2(u, 1f);
+            }
+            int ti = 0;
+            for (int i = 0; i < segs; i++)
+            {
+                int i0 = i * 2, i1 = i0 + 1;
+                int n0 = ((i + 1) % segs) * 2, n1 = n0 + 1;
+                // Mặt trên hướng +Y
+                tris[ti++] = i0; tris[ti++] = n0; tris[ti++] = n1;
+                tris[ti++] = i0; tris[ti++] = n1; tris[ti++] = i1;
+                // Mặt dưới hướng -Y (dùng bộ đỉnh riêng!)
+                int bi0 = topCount + i0, bi1 = topCount + i1;
+                int bn0 = topCount + n0, bn1 = topCount + n1;
+                tris[ti++] = bi0; tris[ti++] = bn1; tris[ti++] = bn0;
+                tris[ti++] = bi0; tris[ti++] = bi1; tris[ti++] = bn1;
+            }
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            FinalizeSafePbrMesh(mesh, norms);
+            return mesh;
+        }
+
+        private static Mesh BuildBossDiscMesh(int segs)
+        {
+            var mesh = new Mesh { name = "BossFlatDisc" };
+            int topCount = segs + 1;
+            var verts = new Vector3[topCount * 2];
+            var norms = new Vector3[topCount * 2];
+            var uvs = new Vector2[topCount * 2];
+            var tris = new int[segs * 6];
+
+            verts[0] = Vector3.zero; norms[0] = Vector3.up; uvs[0] = new Vector2(0.5f, 0.5f);
+            verts[topCount] = Vector3.zero; norms[topCount] = Vector3.down; uvs[topCount] = new Vector2(0.5f, 0.5f);
+            for (int i = 0; i < segs; i++)
+            {
+                float a = (i / (float)segs) * Mathf.PI * 2f;
+                float c = Mathf.Cos(a), s = Mathf.Sin(a);
+                Vector3 p = new Vector3(c, 0f, s);
+                Vector2 uv = new Vector2(c * 0.5f + 0.5f, s * 0.5f + 0.5f);
+                verts[i + 1] = p; norms[i + 1] = Vector3.up; uvs[i + 1] = uv;
+                verts[topCount + i + 1] = p; norms[topCount + i + 1] = Vector3.down; uvs[topCount + i + 1] = uv;
+            }
+            int ti = 0;
+            for (int i = 0; i < segs; i++)
+            {
+                int cur = i + 1;
+                int nxt = (i + 1) % segs + 1;
+                tris[ti++] = 0; tris[ti++] = nxt; tris[ti++] = cur;
+                tris[ti++] = topCount; tris[ti++] = topCount + cur; tris[ti++] = topCount + nxt;
+            }
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            FinalizeSafePbrMesh(mesh, norms);
+            return mesh;
+        }
+
+        private static Mesh BuildBossSpikeConeMesh(int sides)
+        {
+            var mesh = new Mesh { name = "BossSpikeCone" };
+            var verts = new Vector3[sides + 2];
+            var uvs = new Vector2[sides + 2];
+            verts[0] = new Vector3(0f, 1f, 0f); uvs[0] = new Vector2(0.5f, 1f);
+            verts[1] = Vector3.zero;            uvs[1] = new Vector2(0.5f, 0f);
+            for (int i = 0; i < sides; i++)
+            {
+                float u = i / (float)sides;
+                float a = u * Mathf.PI * 2f;
+                verts[i + 2] = new Vector3(Mathf.Cos(a) * 0.5f, 0f, Mathf.Sin(a) * 0.5f);
+                uvs[i + 2] = new Vector2(u, 0f);
+            }
+            var tris = new int[sides * 6];
+            int ti = 0;
+            for (int i = 0; i < sides; i++)
+            {
+                int c = i + 2;
+                int n = (i + 1) % sides + 2;
+                tris[ti++] = 0; tris[ti++] = n; tris[ti++] = c;
+                tris[ti++] = 1; tris[ti++] = c; tris[ti++] = n;
+            }
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            FinalizeSafePbrMesh(mesh);
+            return mesh;
+        }
+
+        private static Mesh BuildBossDiamondBladeMesh()
+        {
+            var mesh = new Mesh { name = "BossDiamondBlade" };
+            Vector3[] v =
+            {
+                new Vector3(0f, 0f, 1.0f),
+                new Vector3(-0.5f, 0f, 0.78f),
+                new Vector3(0.5f, 0f, 0.78f),
+                new Vector3(0f, 0.5f, 0.78f),
+                new Vector3(0f, -0.5f, 0.78f),
+                new Vector3(-0.44f, 0f, 0.0f),
+                new Vector3(0.44f, 0f, 0.0f),
+                new Vector3(0f, 0.5f, 0.0f),
+                new Vector3(0f, -0.5f, 0.0f)
+            };
+            Vector2[] uv =
+            {
+                new Vector2(0.5f, 1.0f),
+                new Vector2(0.0f, 0.78f),
+                new Vector2(1.0f, 0.78f),
+                new Vector2(0.5f, 0.78f),
+                new Vector2(0.5f, 0.78f),
+                new Vector2(0.0f, 0.0f),
+                new Vector2(1.0f, 0.0f),
+                new Vector2(0.5f, 0.0f),
+                new Vector2(0.5f, 0.0f)
+            };
+            int[] t =
+            {
+                0, 3, 1,  0, 2, 3,  0, 1, 4,  0, 4, 2,
+                1, 3, 7,  1, 7, 5,
+                3, 2, 6,  3, 6, 7,
+                4, 1, 5,  4, 5, 8,
+                2, 4, 8,  2, 8, 6,
+                5, 7, 6,  5, 6, 8
+            };
+            mesh.vertices = v;
+            mesh.uv = uv;
+            mesh.triangles = t;
+            FinalizeSafePbrMesh(mesh);
+            return mesh;
+        }
+
+        private static Mesh BuildBossCrescentMesh(int segs, float arcDeg)
+        {
+            var mesh = new Mesh { name = "BossCrescentArc" };
+            int topCount = (segs + 1) * 2;
+            var verts = new Vector3[topCount * 2];
+            var norms = new Vector3[topCount * 2];
+            var uvs = new Vector2[topCount * 2];
+            var tris = new int[segs * 12];
+            float halfRad = arcDeg * 0.5f * Mathf.Deg2Rad;
+            for (int i = 0; i <= segs; i++)
+            {
+                float u = i / (float)segs;
+                float ang = Mathf.Lerp(-halfRad, halfRad, u);
+                float taper = Mathf.Sin(u * Mathf.PI);
+                float outerR = 1.0f;
+                float innerR = Mathf.Lerp(0.98f, 0.54f, taper);
+                float sx = Mathf.Sin(ang), cz = Mathf.Cos(ang);
+                Vector3 pIn = new Vector3(sx * innerR, 0f, cz * innerR);
+                Vector3 pOut = new Vector3(sx * outerR, 0f, cz * outerR);
+
+                int t0 = i * 2;
+                verts[t0] = pIn;      norms[t0] = Vector3.up;   uvs[t0] = new Vector2(u, 0f);
+                verts[t0 + 1] = pOut; norms[t0 + 1] = Vector3.up; uvs[t0 + 1] = new Vector2(u, 1f);
+
+                int b0 = topCount + i * 2;
+                verts[b0] = pIn;      norms[b0] = Vector3.down; uvs[b0] = new Vector2(u, 0f);
+                verts[b0 + 1] = pOut; norms[b0 + 1] = Vector3.down; uvs[b0 + 1] = new Vector2(u, 1f);
+            }
+            int ti = 0;
+            for (int i = 0; i < segs; i++)
+            {
+                int i0 = i * 2, i1 = i0 + 1, n0 = i0 + 2, n1 = i0 + 3;
+                tris[ti++] = i0; tris[ti++] = n0; tris[ti++] = n1;
+                tris[ti++] = i0; tris[ti++] = n1; tris[ti++] = i1;
+
+                int bi0 = topCount + i0, bi1 = topCount + i1, bn0 = topCount + n0, bn1 = topCount + n1;
+                tris[ti++] = bi0; tris[ti++] = bn1; tris[ti++] = bn0;
+                tris[ti++] = bi0; tris[ti++] = bi1; tris[ti++] = bn1;
+            }
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            FinalizeSafePbrMesh(mesh, norms);
+            return mesh;
+        }
+
+        private static readonly Dictionary<Material, Material> _noNormalMapMatCache = new Dictionary<Material, Material>();
+
+        private static Material GetSafeProceduralMeshMat(Material srcMat)
+        {
+            if (srcMat == null) return null;
+            if (!srcMat.IsKeywordEnabled("_NORMALMAP") && (!srcMat.HasProperty("_BumpMap") || srcMat.GetTexture("_BumpMap") == null))
+                return srcMat;
+            if (_noNormalMapMatCache.TryGetValue(srcMat, out Material cached) && cached != null)
+                return cached;
+
+            // Tắt _NORMALMAP trên mesh procedural vát nhọn/seam 360° để tránh nội suy Tangent qua 0 gây NaN Bloom lập lờ trắng!
+            var clean = new Material(srcMat);
+            clean.DisableKeyword("_NORMALMAP");
+            if (clean.HasProperty("_BumpMap")) clean.SetTexture("_BumpMap", null);
+            if (clean.HasProperty("_BumpScale")) clean.SetFloat("_BumpScale", 0f);
+            _noNormalMapMatCache[srcMat] = clean;
+            return clean;
+        }
+
+        private GameObject MakeMeshPart(string name, Transform parent, Mesh mesh, Vector3 localPos, Quaternion localRot, Vector3 scale, Material mat)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = localRot;
+            go.transform.localScale = scale;
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = GetSafeProceduralMeshMat(mat);
+            return go;
+        }
+
+        private GameObject MakePrimitivePart(string name, Transform parent, PrimitiveType type, Vector3 localPos, Quaternion localRot, Vector3 scale, Material mat)
+        {
+            var go = GameObject.CreatePrimitive(type);
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = localRot;
+            go.transform.localScale = scale;
+            var col = go.GetComponent<Collider>();
+            if (col != null)
+            {
+                if (Application.isPlaying) Destroy(col);
+                else DestroyImmediate(col);
+            }
+            go.GetComponent<MeshRenderer>().sharedMaterial = mat;
+            return go;
+        }
+
+        private Material CreateBossVfxMat(Color color, bool additive)
+        {
+            Shader s = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            var mat = new Material(s);
+            mat.SetFloat("_Surface", 1f);
+            mat.SetFloat("_Blend", additive ? 2f : 0f);
+            mat.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            mat.SetInt("_DstBlend", (int)(additive ? UnityEngine.Rendering.BlendMode.One : UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha));
+            mat.SetInt("_ZWrite", 0);
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + (additive ? 120 : 60);
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
+            if (mat.HasProperty("_Color")) mat.SetColor("_Color", color);
+            return mat;
+        }
+
+        private IEnumerator SpawnBossTelegraphRoutine(Vector3 center, float radius, float duration, Color color)
+        {
+            EnsureBossSharedMeshes();
+            var root = new GameObject("BossTelegraphCircle");
+            root.transform.position = center + Vector3.up * 0.14f;
+
+            // Dùng Alpha Blend dịu (không Additive HDR) để vòng cảnh báo tròn rõ màu, không bao giờ lóa trắng!
+            Material ringMat = CreateBossVfxMat(new Color(color.r, color.g, color.b, 0.78f), false);
+            Material fillMat = CreateBossVfxMat(new Color(color.r, color.g, color.b, 0.20f), false);
+
+            var outer = MakeMeshPart("TeleOuterRing", root.transform, _bossRingMesh, Vector3.zero, Quaternion.identity, new Vector3(radius, 1f, radius), ringMat);
+            var innerFill = MakeMeshPart("TeleFillDisc", root.transform, _bossDiscMesh, Vector3.up * 0.02f, Quaternion.identity, new Vector3(0.1f, 1f, 0.1f), fillMat);
+            var innerRing = MakeMeshPart("TeleProgressRing", root.transform, _bossRingMesh, Vector3.up * 0.04f, Quaternion.identity, new Vector3(0.1f, 1f, 0.1f), ringMat);
+            outer.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            innerFill.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            innerRing.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+            float t = 0f;
+            while (t < duration && root != null)
+            {
+                t += Time.deltaTime;
+                float u = Mathf.Clamp01(t / Mathf.Max(0.05f, duration));
+                float curR = Mathf.Lerp(radius * 0.08f, radius, u);
+                outer.transform.Rotate(0f, 85f * Time.deltaTime, 0f, Space.Self);
+                innerFill.transform.localScale = new Vector3(curR, 1f, curR);
+                innerRing.transform.localScale = new Vector3(curR, 1f, curR);
+                innerRing.transform.Rotate(0f, -140f * Time.deltaTime, 0f, Space.Self);
+                yield return null;
+            }
+            if (root != null) Destroy(root);
+            Destroy(ringMat);
+            Destroy(fillMat);
+        }
+
+        private IEnumerator SpawnBossShockwaveRoutine(Vector3 center, float startR, float endR, float duration, Color outerCol, Color innerCol)
+        {
+            EnsureBossSharedMeshes();
+            var root = new GameObject("BossShockwaveRing");
+            root.transform.position = center + Vector3.up * 0.28f;
+
+            Material mat1 = CreateBossVfxMat(new Color(outerCol.r, outerCol.g, outerCol.b, 0.68f), true);
+            Material mat2 = CreateBossVfxMat(new Color(innerCol.r, innerCol.g, innerCol.b, 0.58f), true);
+
+            var r1 = MakeMeshPart("WaveOuter", root.transform, _bossRingMesh, Vector3.zero, Quaternion.identity, new Vector3(startR, 1f, startR), mat1);
+            var r2 = MakeMeshPart("WaveInner", root.transform, _bossRingMesh, Vector3.up * 0.35f, Quaternion.identity, new Vector3(startR * 0.72f, 1f, startR * 0.72f), mat2);
+            r1.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r2.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+            float t = 0f;
+            while (t < duration && root != null)
+            {
+                t += Time.deltaTime;
+                float u = Mathf.Clamp01(t / Mathf.Max(0.05f, duration));
+                float ease = 1f - (1f - u) * (1f - u);
+                float s1 = Mathf.Lerp(startR, endR, ease);
+                float s2 = Mathf.Lerp(startR * 0.72f, endR * 0.85f, ease);
+                r1.transform.localScale = new Vector3(s1, 1f, s1);
+                r2.transform.localScale = new Vector3(s2, 1f, s2);
+                r1.transform.Rotate(0f, 120f * Time.deltaTime, 0f, Space.Self);
+                r2.transform.Rotate(0f, -160f * Time.deltaTime, 0f, Space.Self);
+
+                float a = 1f - u;
+                Color c1 = new Color(outerCol.r, outerCol.g, outerCol.b, 0.68f * a);
+                Color c2 = new Color(innerCol.r, innerCol.g, innerCol.b, 0.58f * a);
+                if (mat1.HasProperty("_BaseColor")) mat1.SetColor("_BaseColor", c1);
+                if (mat2.HasProperty("_BaseColor")) mat2.SetColor("_BaseColor", c2);
+                yield return null;
+            }
+            if (root != null) Destroy(root);
+            Destroy(mat1);
+            Destroy(mat2);
         }
 
         private Transform MakePivot(string name, Transform parent, Vector3 localPos)

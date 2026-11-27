@@ -2511,7 +2511,7 @@ namespace Shaderwing.Procedural
             skyGo.transform.SetParent(parent, false);
 
             int segs = SkyDomeSegs, rings = SkyDomeRings;
-            float radius = 820f;
+            float radius = 580f;
             var verts = new List<Vector3>((rings + 1) * (segs + 1));
             var colors = new Color[(rings + 1) * (segs + 1)];
             var tris = new List<int>(rings * segs * 6);
@@ -3406,7 +3406,7 @@ namespace Shaderwing.Procedural
                 0.52f).normalized;
             Vector3 moonDir = new Vector3(-sunDir.x, -sunDir.y, 0.45f).normalized;
 
-            const float celestialDist = 690f;
+            const float celestialDist = 495f;
             if (_sunVisualTr != null)
             {
                 _sunVisualTr.localPosition = sunDir * celestialDist;
@@ -3458,13 +3458,20 @@ namespace Shaderwing.Procedural
                 _mainDirLight.shadowStrength = Mathf.Lerp(0.80f, 0.52f, nightFactor);
             }
 
-            // 5. Đồng bộ Fog & Ambient Trilight
+            // 5. Đồng bộ Fog, Ambient Trilight & Camera Far Clip / Background (tránh cắt cụt SkyDome lộ dải trắng trên trời!)
             RenderSettings.fogColor = fogCol;
             RenderSettings.fogStartDistance = Mathf.Lerp(175f, 115f, nightFactor);
             RenderSettings.fogEndDistance = Mathf.Lerp(560f, 410f, nightFactor);
             RenderSettings.ambientSkyColor = ambSky;
             RenderSettings.ambientEquatorColor = ambEq;
             RenderSettings.ambientGroundColor = ambGnd;
+            var mainCam = Camera.main;
+            if (mainCam != null)
+            {
+                if (mainCam.farClipPlane < 1300f) mainCam.farClipPlane = 1300f;
+                mainCam.clearFlags = CameraClearFlags.SolidColor;
+                mainCam.backgroundColor = zenith;
+            }
 
             // 6. Đồng bộ Đèn Lồng, Tinh Thể Tím, Mây & Đèn Ấm Quảng Trường (Ban đêm sáng lung linh rực rỡ!)
             if (_sharedMats != null)
