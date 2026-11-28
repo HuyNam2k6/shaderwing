@@ -23,13 +23,23 @@ namespace Shaderwing
             new Vector3(-135f, 4f, -45f)   // 3: Hỏa Hoa Nữ Hoàng (Rừng Xanh Phía Tây)
         };
 
-        public static readonly string[] AllBossDisplayNames =
+        public static readonly string[] AllBossDisplayNamesVi =
         {
-            "XÍCH DIỄM LONG VƯƠNG — GẦN CÂY ANH ĐÀO (25,000 HP)",
+            "XÍCH DIỄM LONG VƯƠNG — BAN ĐÊM (1,000,000 HP)",
             "CỐT VƯƠNG THIẾT GIÁP (14,000 HP)",
             "LÔI ĐẾ ĐỘC GIÁC (18,000 HP)",
             "HỎA HOA NỮ HOÀNG (16,000 HP)"
         };
+
+        public static readonly string[] AllBossDisplayNamesEn =
+        {
+            "CRIMSON DRAGON LORD — NIGHT ONLY (1,000,000 HP)",
+            "IRONCLAD BONE KING (14,000 HP)",
+            "THUNDER HORN EMPEROR (18,000 HP)",
+            "INFERNO FLORA QUEEN (16,000 HP)"
+        };
+
+        public static string[] AllBossDisplayNames => GameSettingsManager.IsEnglish ? AllBossDisplayNamesEn : AllBossDisplayNamesVi;
 
         [Header("Số lượng quái mỗi bãi")]
         public int monstersPerCamp = 6;

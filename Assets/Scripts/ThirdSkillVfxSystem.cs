@@ -318,16 +318,17 @@ namespace Shaderwing
             root.transform.position = center;
             var mats = new List<Material>();
 
-            Color cyanGlow = new Color(0.26f, 0.86f, 1.0f, 0.95f);
-            Color iceWhite = new Color(0.92f, 0.99f, 1.0f, 0.98f);
-            Color royalBlue = new Color(0.24f, 0.48f, 1.0f, 0.92f);
+            bool isRedBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
+            Color cyanGlow = isRedBlade ? new Color(0.98f, 0.14f, 0.08f, 0.96f) : new Color(0.26f, 0.86f, 1.0f, 0.95f);
+            Color iceWhite = isRedBlade ? new Color(1.0f, 0.84f, 0.24f, 0.98f) : new Color(0.92f, 0.99f, 1.0f, 0.98f);
+            Color royalBlue = isRedBlade ? new Color(0.82f, 0.06f, 0.10f, 0.94f) : new Color(0.24f, 0.48f, 1.0f, 0.92f);
 
             var matRing = CreateAdditiveMat(cyanGlow, 3100); mats.Add(matRing);
             var matOcta = CreateAdditiveMat(iceWhite, 3108); mats.Add(matOcta);
-            var matReturnMark = CreateAdditiveMat(new Color(0.42f, 0.94f, 1.0f, 0.90f), 3112); mats.Add(matReturnMark);
-            var matSlashLine = CreateAdditiveMat(new Color(0.55f, 0.95f, 1.0f, 0.96f), 3125); mats.Add(matSlashLine);
+            var matReturnMark = CreateAdditiveMat(isRedBlade ? new Color(1.0f, 0.34f, 0.10f, 0.92f) : new Color(0.42f, 0.94f, 1.0f, 0.90f), 3112); mats.Add(matReturnMark);
+            var matSlashLine = CreateAdditiveMat(isRedBlade ? new Color(1.0f, 0.22f, 0.08f, 0.96f) : new Color(0.55f, 0.95f, 1.0f, 0.96f), 3125); mats.Add(matSlashLine);
             var matSlashCore = CreateAdditiveMat(iceWhite, 3132); mats.Add(matSlashCore);
-            var matShadowBody = CreateAdditiveMat(new Color(0.32f, 0.82f, 1.0f, 0.86f), 3118); mats.Add(matShadowBody);
+            var matShadowBody = CreateAdditiveMat(isRedBlade ? new Color(0.92f, 0.12f, 0.08f, 0.88f) : new Color(0.32f, 0.82f, 1.0f, 0.86f), 3118); mats.Add(matShadowBody);
             var matShadowSword = CreateAdditiveMat(iceWhite, 3122); mats.Add(matShadowSword);
             var matWave1 = CreateAdditiveMat(iceWhite, 3136); mats.Add(matWave1);
             var matWave2 = CreateAdditiveMat(royalBlue, 3138); mats.Add(matWave2);
@@ -340,7 +341,7 @@ namespace Shaderwing
             float radius = 8.4f;
             var outerRing = SpawnMeshPart("StarOuterRing", root.transform, _ringMesh, matRing, new Vector3(0f, 0.16f, 0f), Quaternion.identity, Vector3.one * 0.5f);
             var innerOcta = SpawnMeshPart("StarInnerOcta", root.transform, _octagramMesh, matOcta, new Vector3(0f, 0.20f, 0f), Quaternion.identity, Vector3.one * 0.4f);
-            var light = SpawnTempLight(root.transform, new Vector3(0f, 2.8f, 0f), new Color(0.32f, 0.86f, 1.0f), 18f, 28f);
+            var light = SpawnTempLight(root.transform, new Vector3(0f, 2.8f, 0f), isRedBlade ? new Color(1.0f, 0.24f, 0.08f) : new Color(0.32f, 0.86f, 1.0f), 18f, 28f);
 
             // 5 đỉnh ngôi sao 5 cánh quanh tâm
             Vector3[] starPts = new Vector3[5];
@@ -444,7 +445,7 @@ namespace Shaderwing
                     {
                         e.TakeDamage(28f * dmgMult);
                         e.ApplyStun(0.50f);
-                        e.ApplySwordMark(4.5f, 10f * dmgMult, 1);
+                        e.ApplySwordMark(4.5f, 15f * dmgMult, 1);
                     }
                 }
             }
@@ -521,9 +522,9 @@ namespace Shaderwing
                 if (e == null || e.IsDead) continue;
                 if (Vector3.Distance(e.transform.position, center) <= radius + 2.6f)
                 {
-                    e.TakeDamage(265f * dmgMult, false, true);
-                    e.ApplyStun(1.75f);
-                    e.ApplySwordMark(5.5f, 22f * dmgMult, 3);
+                    e.TakeDamage(215f * dmgMult, false, true);
+                    e.ApplyStun(1.85f);
+                    e.ApplySwordMark(5.5f, 20f * dmgMult, 2);
                 }
             }
 
@@ -1033,7 +1034,7 @@ namespace Shaderwing
                         if (Vector3.Distance(e.transform.position, worldClaw) <= 5.4f)
                         {
                             hitSet.Add(e);
-                            e.TakeDamage(48f * dmgMult);
+                            e.TakeDamage(62f * dmgMult);
                             e.ApplyStun(0.55f);
                             e.ApplyBurn(3.5f, 10f * dmgMult);
                         }
@@ -1154,7 +1155,7 @@ namespace Shaderwing
                 if (e == null || e.IsDead) continue;
                 if (Vector3.Distance(e.transform.position, center) <= 10.2f)
                 {
-                    e.TakeDamage(158f * dmgMult, false, true);
+                    e.TakeDamage(275f * dmgMult, false, true);
                     e.ApplyBurn(4.5f, 18f * dmgMult);
                     e.ApplyStun(1.50f);
                 }
@@ -1396,7 +1397,7 @@ namespace Shaderwing
                     if (Vector3.Distance(e.transform.position, headCenter) <= 4.8f)
                     {
                         hitAlongPath.Add(e);
-                        e.TakeDamage(65f * dmgMult);
+                        e.TakeDamage(95f * dmgMult);
                         e.ApplyBurn(4.0f, 12f * dmgMult);
                         e.transform.position += fwd * 2.2f;
                     }
@@ -1419,7 +1420,7 @@ namespace Shaderwing
                 if (e == null || e.IsDead) continue;
                 if (Vector3.Distance(e.transform.position, impactCenter) <= 10.5f)
                 {
-                    e.TakeDamage(155f * dmgMult, false, true);
+                    e.TakeDamage(280f * dmgMult, false, true);
                     e.ApplyBurn(4.5f, 18f * dmgMult);
                     e.ApplyStun(1.40f);
                     Vector3 push = Vector3.ProjectOnPlane(e.transform.position - impactCenter, Vector3.up).normalized;

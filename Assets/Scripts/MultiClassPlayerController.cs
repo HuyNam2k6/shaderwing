@@ -37,6 +37,11 @@ namespace Shaderwing
 
         private const string BodyContainerName = "__PlayerVisualBody";
         private static readonly string[] JumpBtnLabels = { "NHẢY", "NHẢY\n2/5", "NHẢY\n3/5", "KHÔNG\nBỘ 4/5", "KHÔNG\nBỘ 5/5" };
+        private static readonly string[] JumpBtnLabelsEn = { "JUMP", "JUMP\n2/5", "JUMP\n3/5", "AIR\nSTEP 4/5", "AIR\nSTEP 5/5" };
+        private bool _isSettingsOpen;
+        private bool _isLanguagePickerOpen;
+        private float _fpsSmoothed = 60f;
+        private static string L(string vi, string en) => GameSettingsManager.L(vi, en);
 
         private PlayerStats _stats;
         private SusanooController _susanoo;
@@ -92,7 +97,12 @@ namespace Shaderwing
         private bool _isAimingDragonBarrage;
         private bool _isDragonBarrageLaunching;
         private float _dragonBarrageCooldown;
+        private float _skill1Cooldown;
+        private float _skill1MaxCooldown = 3.5f;
+        private float _skill2Cooldown;
+        private float _skill2MaxCooldown = 6.0f;
         private float _thirdSkillCooldown;
+        private float _thirdSkillMaxCooldown = 4.0f;
         private ThirdSkillVfxSystem _thirdSkillVfx;
         private bool _isAimingThirdSkillKey;
         private Vector3 _thirdSkillAimWorldPos;
@@ -103,7 +113,7 @@ namespace Shaderwing
         private int _kiemThanhAttackSeqCounter;
         private int _lastCountedKiemThanhAttackSeq = -1;
         private float _kiemThanhHiddenReadyTime = -10f;
-        private const float KiemThanhHiddenWindowSec = 5.0f;
+        private const float KiemThanhHiddenWindowSec = 8.0f;
         private bool _bodyGlowActive;
         private Renderer[] _cachedBodyRenderers;
         private Vector3 _dragonBarrageAimPos;
@@ -315,6 +325,13 @@ namespace Shaderwing
             ResetMobileDragInputs();
             if (_bladeMaster != null) _bladeMaster.SetEquippedVisible(false);
             if (_isChannelingVanKiem) CancelVanKiemAiming();
+            if (_stats != null)
+            {
+                _stats.SetSusanooBuff(false);
+                _stats.SetBladeDomainBuff(false);
+                _stats.SetDragonSpiritBuff(false);
+                _stats.hideHud = false;
+            }
             ClearOrbitDragons();
             if (_activeMountDragon != null)
             {
@@ -359,11 +376,28 @@ namespace Shaderwing
         {
             if (!Application.isPlaying) return;
 
+            if (Time.unscaledDeltaTime > 0.0001f)
+            {
+                float curFps = 1f / Time.unscaledDeltaTime;
+                _fpsSmoothed = Mathf.Lerp(_fpsSmoothed, curFps, Mathf.Clamp01(Time.unscaledDeltaTime * 6f));
+            }
+
+            if (_isSettingsOpen)
+            {
+                var kbSet = Keyboard.current;
+                if (kbSet != null && kbSet.escapeKey.wasPressedThisFrame)
+                    ToggleSettingsPanel();
+                return;
+            }
+
             if (_isWardrobeOpen)
             {
                 UpdateWardrobePreviewMode();
+                UpdateRedGearAmbientVfx();
                 return;
             }
+
+            UpdateRedGearAmbientVfx();
 
             if (_switchBannerTimer > 0f)
                 _switchBannerTimer -= Time.deltaTime;
@@ -553,8 +587,14 @@ namespace Shaderwing
                 if (kb.uKey.wasPressedThisFrame)
                     ToggleSkillPanel();
 
-                if (_isSkillPanelOpen && kb.escapeKey.wasPressedThisFrame)
-                    ToggleSkillPanel();
+                if (kb.escapeKey.wasPressedThisFrame)
+                {
+                    if (_isSkillPanelOpen) ToggleSkillPanel();
+                    else if (_isWardrobeOpen) ToggleWardrobe();
+                    else ToggleSettingsPanel();
+                }
+
+                if (_isSettingsOpen) return;
 
                 if (kb.spaceKey.wasPressedThisFrame)
                     TriggerJump();
@@ -603,7 +643,7 @@ namespace Shaderwing
                             BeginKeyboardDragonBarrageAim();
                         else
                         {
-                            _statusBannerText = $"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)";
+                            _statusBannerText = L($"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)", $"TRI-DRAGON CANNON COOLDOWN ({_dragonBarrageCooldown:0.0}s)");
                             _statusBannerTimer = 0.8f;
                         }
                     }
@@ -1039,14 +1079,16 @@ namespace Shaderwing
 
         private void TriggerSusanooLongFlameSlash()
         {
-            if (_isBusyInSkill || Time.time - _lastSusanooFlameTime < 0.60f) return;
-            if (_stats != null && !_stats.TrySpendEnergy(18f))
+            if (_isBusyInSkill || _skill1Cooldown > 0f) return;
+            if (_stats != null && !_stats.TrySpendEnergy(25f))
             {
-                _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 18)";
+                _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 25)", "NOT ENOUGH ENERGY (Need 25)");
                 _statusBannerTimer = 1.1f;
                 return;
             }
 
+            _skill1MaxCooldown = 2.0f;
+            _skill1Cooldown = _skill1MaxCooldown;
             _lastSusanooFlameTime = Time.time;
             _lastAttackTime = Time.time;
             _susanooFlameTriggeredFrame = Time.frameCount;
@@ -1055,16 +1097,17 @@ namespace Shaderwing
 
             _susanoo.SwingLongFlameSlash(transform.position + transform.forward * 1.4f, transform.forward);
             TriggerCameraShake(0.32f, 0.42f);
-            _statusBannerText = "SUSANOO: HỎA LONG TRẢM! (NGỌN LỬA DÀI)";
+            _statusBannerText = L("PHÁP TƯỚNG: HỎA LONG TRẢM!", "SOVEREIGN: FLAME DRAGON CLEAVE!");
             _statusBannerTimer = 1.4f;
         }
 
         private void TriggerJudgementCut()
         {
-            if (_isBusyInSkill || Time.time - _lastJudgementCutTime < 0.75f) return;
-            if (_stats != null && !_stats.TrySpendEnergy(20f))
+            // Chiêu 4 Hệ Kiếm Thánh: KHÔNG CẦN HỒI THỜI GIAN (0s cooldown) — chỉ cần kích hoạt đủ 3 đòn là ra chiêu ngay!
+            if (_isBusyInSkill) return;
+            if (_stats != null && !_stats.TrySpendEnergy(25f))
             {
-                _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 20)";
+                _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 25)", "NOT ENOUGH ENERGY (Need 25)");
                 _statusBannerTimer = 1.1f;
                 return;
             }
@@ -1080,14 +1123,16 @@ namespace Shaderwing
 
         private void TriggerAsuraBurstDash()
         {
-            if (_isBusyInSkill || Time.time - _lastAsuraBurstTime < 0.75f) return;
-            if (_stats != null && !_stats.TrySpendEnergy(18f))
+            if (_isBusyInSkill || _skill1Cooldown > 0f) return;
+            if (_stats != null && !_stats.TrySpendEnergy(22f))
             {
-                _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 18)";
+                _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 22)", "NOT ENOUGH ENERGY (Need 22)");
                 _statusBannerTimer = 1.1f;
                 return;
             }
 
+            _skill1MaxCooldown = 2.0f;
+            _skill1Cooldown = _skill1MaxCooldown;
             _lastAsuraBurstTime = Time.time;
             _lastAttackTime = Time.time;
             _asuraComboTriggeredFrame = Time.frameCount;
@@ -1097,13 +1142,16 @@ namespace Shaderwing
 
         private void TriggerDragonBreath()
         {
-            if (_isBusyInSkill || Time.time - _lastDragonBreathTime < 0.75f) return;
-            if (_stats != null && !_stats.TrySpendEnergy(20f))
+            if (_isBusyInSkill || _skill1Cooldown > 0f) return;
+            if (_stats != null && !_stats.TrySpendEnergy(25f))
             {
-                _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 20)";
+                _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 25)", "NOT ENOUGH ENERGY (Need 25)");
                 _statusBannerTimer = 1.1f;
                 return;
             }
+
+            _skill1MaxCooldown = 2.0f;
+            _skill1Cooldown = _skill1MaxCooldown;
 
             _lastDragonBreathTime = Time.time;
             _lastAttackTime = Time.time;
@@ -1157,7 +1205,8 @@ namespace Shaderwing
                 return;
             }
 
-            if (_isBusyInSkill || Time.time - _lastAttackTime < 0.26f) return;
+            float atkInterval = IsSusanooActive() ? 0.22f : 0.26f;
+            if (_isBusyInSkill || Time.time - _lastAttackTime < atkInterval) return;
             _lastAttackTime = Time.time;
 
             FaceDirectionImmediate(resolvedAim);
@@ -1187,7 +1236,7 @@ namespace Shaderwing
                             _susanooSlashStep = 1;
                             _lastSusanooSlashTime = Time.time;
                             TriggerCameraShake(0.10f, 0.14f);
-                            susHits = DamageEnemiesInRadius(transform.position + transform.forward * 4.2f - transform.right * 0.6f, 4.8f, 48f, 3.0f, 10f);
+                            susHits = DamageEnemiesInRadius(transform.position + transform.forward * 4.2f - transform.right * 0.6f, 5.2f, 82f, 3.5f, 16f);
                         }
                         else if (_susanooSlashStep == 1)
                         {
@@ -1195,14 +1244,14 @@ namespace Shaderwing
                             _susanooSlashStep = 2;
                             _lastSusanooSlashTime = Time.time;
                             TriggerCameraShake(0.12f, 0.16f);
-                            susHits = DamageEnemiesInRadius(transform.position + transform.forward * 4.2f + transform.right * 0.6f, 4.8f, 52f, 3.5f, 12f);
+                            susHits = DamageEnemiesInRadius(transform.position + transform.forward * 4.2f + transform.right * 0.6f, 5.2f, 92f, 3.8f, 18f);
                         }
                         else
                         {
                             _susanoo.PlayTectonicCleave(transform.forward, TriggerCameraShake, heal => { if (_stats != null) _stats.Heal(heal); });
                             _susanooSlashStep = 0;
                             _lastSusanooSlashTime = Time.time;
-                            _statusBannerText = "HẮC HỎA LIỆT ĐỊA!";
+                            _statusBannerText = L("HẮC HỎA LIỆT ĐỊA!", "OBSIDIAN FLAME CLEAVE!");
                             _statusBannerTimer = 1.1f;
                         }
                         if (susHits > 0 && _stats != null)
@@ -1214,20 +1263,26 @@ namespace Shaderwing
                         StartCoroutine(PunchRoutine(_comboStep));
                         if (_comboStep == 1)
                         {
-                            DamageEnemiesInRadius(transform.position + transform.forward * 2.0f, 2.8f, 26f);
+                            ProceduralSfxManager.PlayPunchImpact(false);
+                            if (DamageEnemiesInRadius(transform.position + transform.forward * 2.0f, 2.8f, 40f) > 0)
+                                RegisterRedWeaponPassiveHit(transform.position + transform.forward * 2.0f);
                             EnsureClassVfx().SpawnAsuraPunchVfx(transform.position + transform.forward * 1.4f + Vector3.up * 1.2f, transform.rotation, 1);
                             TriggerCameraShake(0.05f, 0.07f);
                         }
                         else if (_comboStep == 2)
                         {
+                            ProceduralSfxManager.PlayPunchImpact(false);
                             StepForwardSmooth(1.3f);
-                            DamageEnemiesInRadius(transform.position + transform.forward * 2.1f, 3.0f, 32f);
+                            if (DamageEnemiesInRadius(transform.position + transform.forward * 2.1f, 3.0f, 48f) > 0)
+                                RegisterRedWeaponPassiveHit(transform.position + transform.forward * 2.1f);
                             EnsureClassVfx().SpawnAsuraPunchVfx(transform.position + transform.forward * 1.5f + Vector3.up * 1.25f, transform.rotation, 2);
                             TriggerCameraShake(0.07f, 0.10f);
                         }
                         else
                         {
-                            DamageEnemiesInRadius(transform.position + transform.forward * 1.8f, 4.2f, 46f, 3.0f, 10f);
+                            ProceduralSfxManager.PlayPunchImpact(true);
+                            if (DamageEnemiesInRadius(transform.position + transform.forward * 1.8f, 4.2f, 68f, 3.0f, 12f) > 0)
+                                RegisterRedWeaponPassiveHit(transform.position + transform.forward * 1.8f);
                             EnsureClassVfx().SpawnAsuraPunchVfx(transform.position + transform.forward * 1.8f, transform.rotation, 3);
                             TriggerCameraShake(0.14f, 0.18f);
                         }
@@ -1236,6 +1291,7 @@ namespace Shaderwing
 
                 case HeroClass.KiemThanh:
                     _lastBladeSlashTime = Time.time;
+                    ProceduralSfxManager.PlaySwordSlash(RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh));
                     StartCoroutine(SwordSlashRoutine(_comboStep));
                     if (_bladeMaster == null)
                         _bladeMaster = GetComponent<BladeMasterController>() ?? gameObject.AddComponent<BladeMasterController>();
@@ -1246,19 +1302,21 @@ namespace Shaderwing
                     if (_comboStep == 1)
                     {
                         TriggerCameraShake(0.06f, 0.08f);
-                        bladeHits = DamageEnemiesInRadius(transform.position + transform.forward * 2.4f, 3.4f, 30f, 0f, 0f, 1);
+                        bladeHits = DamageEnemiesInRadius(transform.position + transform.forward * 2.4f, 3.4f, 34f, 0f, 0f, 1);
                     }
                     else if (_comboStep == 2)
                     {
                         StepForwardSmooth(1.6f);
                         TriggerCameraShake(0.08f, 0.10f);
-                        bladeHits = DamageEnemiesInRadius(transform.position + transform.forward * 2.5f, 3.6f, 34f, 0f, 0f, 1);
+                        bladeHits = DamageEnemiesInRadius(transform.position + transform.forward * 2.5f, 3.6f, 40f, 0f, 0f, 1);
                     }
                     else
                     {
                         TriggerCameraShake(0.14f, 0.18f);
-                        bladeHits = DamageEnemiesInRadius(transform.position + transform.forward * 1.4f, 4.6f, 42f, 0f, 0f, 1);
+                        bladeHits = DamageEnemiesInRadius(transform.position + transform.forward * 1.4f, 4.6f, 52f, 0f, 0f, 1);
                     }
+                    if (bladeHits > 0)
+                        RegisterRedWeaponPassiveHit(transform.position + transform.forward * 2.4f);
                     if (_bladeMaster.IsDomainActive)
                     {
                         if (bladeHits > 0)
@@ -1319,21 +1377,26 @@ namespace Shaderwing
             }
 
             if (_isBusyInSkill) return;
+            if (_skill1Cooldown > 0f)
+            {
+                _statusBannerText = L($"CHIÊU 1 HỒI CHIÊU ({_skill1Cooldown:0.0}s)", $"SKILL 1 COOLDOWN ({_skill1Cooldown:0.0}s)");
+                _statusBannerTimer = 0.8f;
+                return;
+            }
             FaceDirectionImmediate(ResolveSkillAimDirection(_skillAimInput));
 
             if (currentClass == HeroClass.TuLa)
             {
-                // Chỉ trong trạng thái Susanoo mới được dùng Song Thiên Thạch (Giữ K) & Câu Ngọc (Nhấn nhanh K)!
-                // Dạng Tu La thường nhấn K sẽ tung Tu La Bộc Phá cận chiến.
+                // Chỉ trong trạng thái Pháp Tướng mới được dùng Song Thiên Thạch (Giữ K) & Huyết Châu (Nhấn nhanh K)!
                 if (!IsSusanooActive())
                 {
                     TriggerAsuraBurstDash();
                     return;
                 }
 
-                if (_stats != null && _stats.currentEnergy < 25f)
+                if (_stats != null && _stats.currentEnergy < 22f)
                 {
-                    _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 25)";
+                    _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 22)", "NOT ENOUGH ENERGY (Need 22)");
                     _statusBannerTimer = 1.1f;
                     return;
                 }
@@ -1343,9 +1406,9 @@ namespace Shaderwing
 
             if (currentClass == HeroClass.KiemThanh)
             {
-                if (_stats != null && _stats.currentEnergy < 25f)
+                if (_stats != null && _stats.currentEnergy < 30f)
                 {
-                    _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 25)";
+                    _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 30)", "NOT ENOUGH ENERGY (Need 30)");
                     _statusBannerTimer = 1.1f;
                     return;
                 }
@@ -1353,13 +1416,15 @@ namespace Shaderwing
                 return;
             }
 
-            if (_stats != null && !_stats.TrySpendEnergy(25f))
+            if (_stats != null && !_stats.TrySpendEnergy(30f))
             {
-                _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 25)";
+                _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 30)", "NOT ENOUGH ENERGY (Need 30)");
                 _statusBannerTimer = 1.1f;
                 return;
             }
 
+            _skill1MaxCooldown = 3.5f;
+            _skill1Cooldown = _skill1MaxCooldown;
             if (currentClass == HeroClass.LongToc)
                 StartCoroutine(DragonDiveRoutine());
         }
@@ -1368,14 +1433,22 @@ namespace Shaderwing
         {
             if (_isBusyInSkill) return;
 
-            // Nếu Long Tộc đang có 3 Rồng hoạt động -> thả nút [L] sẽ KHAI HỎA Vụ Nổ Kinh Hồn tại tâm ngắm!
+            // Nếu Long Tộc đang có 3 Rồng hoạt động -> thả nút [L] sẽ KHAI HỎA Tam Long Pháo!
             if (currentClass == HeroClass.LongToc && _guardianDragons.Count > 0)
             {
                 if (_dragonBarrageCooldown > 0f)
                 {
                     HideDragonBarrageReticle();
-                    _statusBannerText = $"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)";
+                    _statusBannerText = L($"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)", $"TRI-DRAGON CANNON COOLDOWN ({_dragonBarrageCooldown:0.0}s)");
                     _statusBannerTimer = 0.9f;
+                    return;
+                }
+
+                if (_stats != null && !_stats.TrySpendEnergy(25f))
+                {
+                    HideDragonBarrageReticle();
+                    _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 25)", "NOT ENOUGH ENERGY (Need 25)");
+                    _statusBannerTimer = 1.0f;
                     return;
                 }
 
@@ -1394,12 +1467,22 @@ namespace Shaderwing
                 return;
             }
 
-            if (_stats != null && !_stats.TrySpendEnergy(50f))
+            if (_skill2Cooldown > 0f)
             {
-                _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 50)";
+                _statusBannerText = L($"CHIÊU 2 HỒI CHIÊU ({_skill2Cooldown:0.0}s)", $"SKILL 2 COOLDOWN ({_skill2Cooldown:0.0}s)");
+                _statusBannerTimer = 0.8f;
+                return;
+            }
+
+            if (_stats != null && !_stats.TrySpendEnergy(45f))
+            {
+                _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 45)", "NOT ENOUGH ENERGY (Need 45)");
                 _statusBannerTimer = 1.1f;
                 return;
             }
+
+            _skill2MaxCooldown = 6.0f;
+            _skill2Cooldown = _skill2MaxCooldown;
 
             Vector3 aimDir;
             if (explicitAimDir.HasValue && explicitAimDir.Value.sqrMagnitude > 0.001f)
@@ -1431,7 +1514,7 @@ namespace Shaderwing
                     _lastSusanooSlashTime = -10f;
                     if (_susanoo != null) _susanoo.Activate(15f);
                     EnsureClassVfx().SpawnSusanooAwakeningWave(transform.position + Vector3.up * 0.2f, aimDir, TriggerCameraShake);
-                    _statusBannerText = "CHIẾN THẦN SUSANOO THỨC TỈNH! (+HP • +GIÁP • +CHỊU ĐỰNG • +DAME)";
+                    _statusBannerText = L("TU LA PHÁP TƯỚNG THỨC TỈNH! (+HP • +GIÁP • +CHỊU ĐỰNG • +CÔNG)", "ASURA SOVEREIGN AWAKENED! (+HP • +DEF • +TENACITY • +ATK)");
                     _statusBannerTimer = 1.8f;
                     break;
                 case HeroClass.KiemThanh:
@@ -1442,7 +1525,7 @@ namespace Shaderwing
                     _kiemThanhHiddenReadyTime = -10f;
                     _bladeMaster.ActivateSwordDomain(15f + (_stats != null ? _stats.skill2Level * 1.2f : 0f), aimDir);
                     TriggerCameraShake(0.22f, 0.30f);
-                    _statusBannerText = "KIẾM VỰC KHAI MỞ! (+155% TỐC CHẠY • TRÚNG 3 ĐÒN MỞ THỨ NGUYÊN TRẢM)";
+                    _statusBannerText = L("KIẾM VỰC KHAI MỞ! (+155% TỐC CHẠY • TRÚNG 3 ĐÒN MỞ THỨ NGUYÊN TRẢM)", "BLADE DOMAIN ACTIVE! (+155% SPEED • 3 HITS UNLOCK RIFT SEVER)");
                     _statusBannerTimer = 1.9f;
                     break;
                 case HeroClass.LongToc:
@@ -1568,10 +1651,10 @@ namespace Shaderwing
 
             Vector3 dashEnd = transform.position;
             Vector3 slamCenter = dashEnd + dashDir * 1.1f;
-            DamageEnemiesInRadius(slamCenter, 4.8f, 95f, 3.5f, 13f);
-            EnsureClassVfx().SpawnAsuraBurstDashVfx(dashStart, dashEnd, slamCenter, 4.8f, TriggerCameraShake);
+            DamageEnemiesInRadius(slamCenter, 5.2f, 195f, 3.8f, 18f, 0, 0.70f);
+            EnsureClassVfx().SpawnAsuraBurstDashVfx(dashStart, dashEnd, slamCenter, 5.2f, TriggerCameraShake);
 
-            _statusBannerText = "TU LA BỘC PHÁ! (95 DAME)";
+            _statusBannerText = L("TU LA BỘC PHÁ! (195 DAME)", "ASURA BURST! (195 DMG)");
             _statusBannerTimer = 1.4f;
 
             if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.identity;
@@ -1590,7 +1673,7 @@ namespace Shaderwing
             Vector3 fallbackOrigin = transform.position + transform.forward * 1.3f + Vector3.up * 1.35f;
             EnsureClassVfx().LaunchDragonBreathBeam(transform, fallbackOrigin, transform.forward, TriggerCameraShake);
 
-            _statusBannerText = "LONG TỨC QUÉT NGANG! (120 DAME)";
+            _statusBannerText = L("LONG TỨC QUÉT NGANG! (120 DAME)", "DRAGON BREATH SWEEP! (120 DMG)");
             _statusBannerTimer = 1.5f;
 
             yield return new WaitForSeconds(0.28f);
@@ -1975,20 +2058,24 @@ namespace Shaderwing
                 _meteorChargeOrb = null;
                 _meteorRedZone = null;
                 _isChannelingMeteor = false;
-                if (_stats != null) _stats.TrySpendEnergy(15f);
+                if (_stats != null) _stats.TrySpendEnergy(22f);
+                _skill1MaxCooldown = 2.0f;
+                _skill1Cooldown = _skill1MaxCooldown;
                 if (_leftArmPivot != null) _leftArmPivot.localRotation = Quaternion.identity;
                 if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.identity;
                 _isBusyInSkill = false;
                 _meteorCoroutine = null;
 
                 _susanoo.PlayYasakaMagatama(transform.forward, TriggerCameraShake, heal => { if (_stats != null) _stats.Heal(heal); });
-                _statusBannerText = "BÁT XÍCH QUỲNH CÂU NGỌC!";
+                _statusBannerText = L("HUYẾT CHÂU TU LA!", "CRIMSON ASURA ORBS!");
                 _statusBannerTimer = 1.5f;
                 yield break;
             }
 
             // Giữ [K] (>= 0.30s) trong Susanoo -> SONG THIÊN THẠCH (Tengai Shinsei — 2 quả rơi nối đuôi nhau đều gây CHOÁNG)!
-            if (_stats != null) _stats.TrySpendEnergy(25f);
+            if (_stats != null) _stats.TrySpendEnergy(30f);
+            _skill1MaxCooldown = 3.5f;
+            _skill1Cooldown = _skill1MaxCooldown;
             if (chargeOrb != null) Destroy(chargeOrb);
             _meteorChargeOrb = null;
             _isChannelingMeteor = false;
@@ -2022,7 +2109,7 @@ namespace Shaderwing
             TriggerCameraShake(0.42f, Mathf.Lerp(0.45f, 0.95f, finalRatio));
             SpawnExplosionVFX(aimPos + Vector3.up * 0.6f, new Color(1f, 0.32f, 0.05f), finalRadius * 1.25f);
             DamageEnemiesInRadius(aimPos, finalRadius, finalDamage, 3.5f, 14f, 0, 1.1f);
-            _statusBannerText = "THIÊN THẠCH 1 — CHOÁNG! QUẢ 2 ĐANG GIÁNG XUỐNG!";
+            _statusBannerText = L("THIÊN THẠCH 1 — CHOÁNG! QUẢ 2 ĐANG GIÁNG XUỐNG!", "METEOR 1 — STUNNED! METEOR 2 INCOMING!");
             _statusBannerTimer = 1.4f;
 
             // Cho phép nhân vật tự do di chuyển trong lúc Quả 2 đang rơi xuống bồi!
@@ -2060,7 +2147,7 @@ namespace Shaderwing
             TriggerCameraShake(0.55f, Mathf.Lerp(0.60f, 1.30f, ratio));
             SpawnExplosionVFX(aimPos + Vector3.up * 0.7f, new Color(0.85f, 0.14f, 0.55f), radius2 * 1.32f);
             DamageEnemiesInRadius(aimPos, radius2, dmg2, 4.5f, 18f, 0, 1.3f);
-            _statusBannerText = "SONG THIÊN THẠCH — HỦY DIỆT & CHOÁNG!";
+            _statusBannerText = L("SONG THIÊN THẠCH — HỦY DIỆT & CHOÁNG!", "TWIN METEORS — ANNIHILATION & STUN!");
             _statusBannerTimer = 1.6f;
         }
 
@@ -2284,9 +2371,9 @@ namespace Shaderwing
             // Vụ nổ cực lớn + Rung màn hình mạnh + Gây sát thương diện rộng + Thiêu đốt + 6 ảo ảnh Rồng Phương Đông!
             TriggerCameraShake(0.50f, 0.95f);
             SpawnExplosionVFX(land + Vector3.up * 0.7f, new Color(1f, 0.45f, 0.08f), 11.0f);
-            DamageEnemiesInRadius(land, 10.5f, 120f, 4.0f, 14f);
+            DamageEnemiesInRadius(land, 10.5f, 225f, 4.5f, 20f, 0, 0.70f);
 
-            _statusBannerText = "LONG THẦN XUNG KÍCH! (120 DAME)";
+            _statusBannerText = L("LONG THẦN XUNG KÍCH! (225 DAME)", "DRAGON CHARGE! (225 DMG)");
             _statusBannerTimer = 1.6f;
 
             for (int i = 0; i < 6; i++)
@@ -3261,7 +3348,7 @@ namespace Shaderwing
                 _bladeMaster = GetComponent<BladeMasterController>() ?? gameObject.AddComponent<BladeMasterController>();
             _bladeMaster.ExecuteJudgementCut(dashStart, dashEnd, dashDir, TriggerCameraShake);
 
-            _statusBannerText = "THỨ NGUYÊN TRẢM!";
+            _statusBannerText = L("THỨ NGUYÊN TRẢM!", "RIFT SEVER!");
             _statusBannerTimer = 1.4f;
 
             if (_rightArmPivot != null) _rightArmPivot.localRotation = Quaternion.identity;
@@ -3339,7 +3426,9 @@ namespace Shaderwing
                 yield return null;
             }
 
-            if (_stats != null) _stats.TrySpendEnergy(25f);
+            if (_stats != null) _stats.TrySpendEnergy(30f);
+            _skill1MaxCooldown = 3.5f;
+            _skill1Cooldown = _skill1MaxCooldown;
             if (_vanKiemTargetZone != null)
             {
                 Destroy(_vanKiemTargetZone);
@@ -3367,7 +3456,7 @@ namespace Shaderwing
             _vanKiemAimCoroutine = null;
 
             _bladeMaster.LaunchVanKiemQuyTong2(aimPos, TriggerCameraShake);
-            _statusBannerText = "VẠN KIẾM QUY TÔNG — CỰ KIẾM GIÁNG THẾ!";
+            _statusBannerText = L("VẠN KIẾM QUY TÔNG — CỰ KIẾM GIÁNG THẾ!", "MYRIAD SWORDS — TITAN BLADE DESCENT!");
             _statusBannerTimer = 2.0f;
         }
 
@@ -3399,14 +3488,20 @@ namespace Shaderwing
                         e.ApplyStun(stunDuration);
                 }
             }
+            if (hitCount > 0 && !_isBusyInSkill && _stats != null)
+                _stats.GainEnergy(3f);
             return hitCount;
         }
 
+        private int _lastTimeToggleFrame = -1;
+
         private void CycleSkyTimeOfDay()
         {
+            if (Time.frameCount == _lastTimeToggleFrame) return;
+            _lastTimeToggleFrame = Time.frameCount;
             if (ProceduralSkyIslandMap.ActiveInstance == null) return;
             string label = ProceduralSkyIslandMap.ActiveInstance.CycleTimeOfDayPreset();
-            _statusBannerText = $"THỜI KHẮC: {label}";
+            _statusBannerText = L($"THỜI KHẮC: {label}", $"TIME: {label}");
             _statusBannerTimer = 2.0f;
         }
 
@@ -3505,7 +3600,7 @@ namespace Shaderwing
 
             TriggerCameraShake(0.24f, 0.34f);
             _dragonBarrageCooldown = 0f;
-            _statusBannerText = "PHÁO ĐÀI 3 RỒNG! KÉO NÚT [L] CHỌN TÂM BẮN NỔ KINH HỒN!";
+            _statusBannerText = L("PHÁO ĐÀI 3 RỒNG! KÉO NÚT [L] CHỌN TÂM BẮN!", "TRI-DRAGON FORTRESS! DRAG [L] TO AIM CANNON!");
             _statusBannerTimer = 2.4f;
         }
 
@@ -3513,6 +3608,10 @@ namespace Shaderwing
         {
             if (_dragonBarrageCooldown > 0f)
                 _dragonBarrageCooldown = Mathf.Max(0f, _dragonBarrageCooldown - Time.deltaTime);
+            if (_skill1Cooldown > 0f)
+                _skill1Cooldown = Mathf.Max(0f, _skill1Cooldown - Time.deltaTime);
+            if (_skill2Cooldown > 0f)
+                _skill2Cooldown = Mathf.Max(0f, _skill2Cooldown - Time.deltaTime);
             if (_thirdSkillCooldown > 0f)
                 _thirdSkillCooldown = Mathf.Max(0f, _thirdSkillCooldown - Time.deltaTime);
 
@@ -3694,7 +3793,7 @@ namespace Shaderwing
             _dragonBarrageAimPos = ComputeDragonBarrageDefaultTarget(transform.forward);
             EnsureDragonBarrageReticle();
             _dragonBarrageReticle.transform.position = _dragonBarrageAimPos + Vector3.up * 0.12f;
-            _statusBannerText = "CHỌN TÂM PHÁO 3 RỒNG (WASD/Cam chọn tâm, bấm [L] để BẮN!)";
+            _statusBannerText = L("CHỌN TÂM PHÁO 3 RỒNG (WASD/Cam chọn tâm, bấm [L] để BẮN!)", "AIM TRI-DRAGON CANNON (WASD/Cam to aim, press [L] to FIRE!)");
             _statusBannerTimer = 2.0f;
         }
 
@@ -3777,14 +3876,14 @@ namespace Shaderwing
         {
             if (_isDragonBarrageLaunching) yield break;
             _isDragonBarrageLaunching = true;
-            _dragonBarrageCooldown = 1.5f;
+            _dragonBarrageCooldown = 2.0f;
 
             Vector3 toTarget = targetPos - transform.position;
             toTarget.y = 0f;
             if (toTarget.sqrMagnitude > 0.05f)
                 FaceDirectionImmediate(toTarget.normalized);
 
-            _statusBannerText = "TAM LONG THĂNG THIÊN — VỤ NỔ KINH HỒN!";
+            _statusBannerText = L("TAM LONG THĂNG THIÊN — VỤ NỔ HỦY DIỆT!", "TRI-DRAGON ASCENSION — CATACLYSM BLAST!");
             _statusBannerTimer = 2.2f;
 
             // === PHA 1: Cả 3 con Rồng bay vút lên tầm cao vừa đủ trọn khung hình camera (+9.5m) xếp hình tam giác rộng hướng đầu xuống tâm ngắm ===
@@ -3939,11 +4038,11 @@ namespace Shaderwing
                 float dist = diff.magnitude;
                 float bossPad = e.IsBoss ? e.HitRadius : 0f;
 
-                float barrageMult = _stats != null ? _stats.Skill2DamageMultiplier : 1f;
+                float barrageMult = _stats != null ? _stats.Skill4DamageMultiplier : 1f;
                 if (dist <= 5.0f + bossPad)
                 {
                     // ĂN TRỰC DIỆN: Dame siêu to + 100% Chí Mạng + Choáng 1.0s + Thiêu đốt cực mạnh!
-                    e.TakeDamage(260f * barrageMult, false, true);
+                    e.TakeDamage(275f * barrageMult, false, true);
                     if (!e.IsDead)
                     {
                         e.ApplyBurn(5.0f, 22f * barrageMult);
@@ -4224,49 +4323,72 @@ namespace Shaderwing
             _bodyGlowActive = false;
 
             Shader urpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
-            Material skinMat = MakeMat(urpLit, new Color(0.92f, 0.76f, 0.64f));
+            Color skinCol = new Color(0.94f, 0.78f, 0.66f);
+            Material skinMat = MakeMat(urpLit, skinCol, skinCol * 0.10f, 0f, 0.22f);
 
-            Color armorColor, accentColor, hairColor, glowColor;
+            Color armorColor, pantsColor, accentColor, hairColor, glowColor;
             switch (heroClass)
             {
                 case HeroClass.KiemThanh:
-                    armorColor = new Color(0.92f, 0.94f, 0.98f);
-                    accentColor = new Color(0.22f, 0.36f, 0.78f);
-                    hairColor = new Color(0.88f, 0.90f, 0.96f);
-                    glowColor = new Color(0.70f, 0.25f, 1.0f);
+                    armorColor = new Color(0.92f, 0.95f, 1.00f);   // Áo trường bào trắng bạch kim
+                    pantsColor = new Color(0.16f, 0.24f, 0.48f);   // Quần xanh lam đậm tách biệt rõ với áo
+                    accentColor = new Color(0.24f, 0.56f, 0.96f);  // Giáp vai & đai xanh thiên thanh
+                    hairColor = new Color(0.88f, 0.92f, 0.98f);
+                    glowColor = new Color(0.45f, 0.85f, 1.00f);
                     break;
                 case HeroClass.LongToc:
-                    armorColor = new Color(0.82f, 0.22f, 0.12f);
-                    accentColor = new Color(0.98f, 0.74f, 0.20f);
-                    hairColor = new Color(0.25f, 0.12f, 0.08f);
-                    glowColor = new Color(1.0f, 0.55f, 0.10f);
+                    armorColor = new Color(0.86f, 0.22f, 0.12f);   // Áo giáp đỏ rực Long Tộc
+                    pantsColor = new Color(0.18f, 0.14f, 0.16f);   // Quần đen vảy rồng tương phản
+                    accentColor = new Color(0.98f, 0.76f, 0.20f);  // Viền vàng kim rực rỡ
+                    hairColor = new Color(0.26f, 0.12f, 0.08f);
+                    glowColor = new Color(1.00f, 0.55f, 0.10f);
                     break;
                 default: // TuLa
-                    armorColor = new Color(0.14f, 0.14f, 0.18f);
-                    accentColor = new Color(0.75f, 0.10f, 0.12f);
-                    hairColor = new Color(0.10f, 0.08f, 0.12f);
-                    glowColor = new Color(1.0f, 0.15f, 0.12f);
+                    armorColor = new Color(0.20f, 0.18f, 0.26f);   // Giáp hắc thiết ánh tím than
+                    pantsColor = new Color(0.38f, 0.12f, 0.16f);   // Quần đỏ huyết thẫm tách biệt rõ với áo
+                    accentColor = new Color(0.86f, 0.16f, 0.18f);  // Giáp vai & khăn choàng đỏ rực
+                    hairColor = new Color(0.12f, 0.10f, 0.16f);
+                    glowColor = new Color(1.00f, 0.20f, 0.16f);
                     break;
             }
 
             // Áp dụng màu Trang Phục & Màu Tóc tùy chỉnh từ Tủ Đồ (nếu người chơi đã chọn)
             _wardrobe.ApplyColorOverrides(ref armorColor, ref accentColor, ref hairColor);
+            if (_wardrobe.OutfitColorIndex > 0)
+                pantsColor = Color.Lerp(armorColor * 0.45f, new Color(0.12f, 0.12f, 0.16f), 0.35f);
 
-            Material armorMat = MakeMat(urpLit, armorColor, null, 0.55f, 0.58f);
-            Material accentMat = MakeMat(urpLit, accentColor, null, 0.72f, 0.68f);
-            Material hairMat = MakeMat(urpLit, hairColor, null, 0.05f, 0.28f);
-            Material glowMat = MakeMat(urpLit, glowColor, glowColor * 2.8f, 0.2f, 0.7f);
+            // Nếu đang mặc Long Giáp / Long Khố Xích Diễm (Đồ Đỏ) -> đổi ngoại hình 3D áo & quần sang giáp vảy rồng đỏ viền vàng!
+            bool wearingRedArmor = RedLootInventory.HasEquippedRedArmor();
+            if (wearingRedArmor)
+            {
+                armorColor = new Color(0.76f, 0.08f, 0.10f);
+                accentColor = new Color(0.98f, 0.78f, 0.22f);
+            }
+            if (RedLootInventory.HasEquippedRedPants())
+            {
+                pantsColor = new Color(0.46f, 0.06f, 0.08f);
+            }
 
-            // Chân trái & phải
+            // Dùng metallic vừa phải + tự phát sáng nền rất nhẹ (0.12f) để ngoài map & trong Tủ Đồ luôn giữ ĐÚNG 1 MÀU SẮC NÉT, không bị xỉn đen ngược nắng!
+            Material armorMat = MakeMat(urpLit, armorColor, armorColor * 0.12f, 0.18f, 0.38f);
+            Material pantsMat = MakeMat(urpLit, pantsColor, pantsColor * 0.10f, 0.10f, 0.28f);
+            Material bootMat = MakeMat(urpLit, new Color(0.16f, 0.16f, 0.20f), new Color(0.03f, 0.03f, 0.04f), 0.35f, 0.45f);
+            Material accentMat = MakeMat(urpLit, accentColor, accentColor * 0.16f, 0.32f, 0.52f);
+            Material hairMat = MakeMat(urpLit, hairColor, hairColor * 0.10f, 0.04f, 0.28f);
+            Material glowMat = MakeMat(urpLit, glowColor, glowColor * 2.4f, 0.18f, 0.68f);
+
+            // Chân trái & phải (tách màu Quần + Ủng chiến đấu rõ ràng!)
             _leftLegPivot = new GameObject("LegPivot_L").transform;
             _leftLegPivot.SetParent(_bodyRoot, false);
             _leftLegPivot.localPosition = new Vector3(-0.18f, 0.80f, 0f);
-            MakePart("Leg_L", _leftLegPivot, new Vector3(0f, -0.40f, 0f), new Vector3(0.26f, 0.80f, 0.28f), armorMat);
+            MakePart("Leg_L", _leftLegPivot, new Vector3(0f, -0.28f, 0f), new Vector3(0.26f, 0.56f, 0.28f), pantsMat);
+            MakePart("Boot_L", _leftLegPivot, new Vector3(0f, -0.68f, 0.02f), new Vector3(0.28f, 0.26f, 0.32f), bootMat);
 
             _rightLegPivot = new GameObject("LegPivot_R").transform;
             _rightLegPivot.SetParent(_bodyRoot, false);
             _rightLegPivot.localPosition = new Vector3(0.18f, 0.80f, 0f);
-            MakePart("Leg_R", _rightLegPivot, new Vector3(0f, -0.40f, 0f), new Vector3(0.26f, 0.80f, 0.28f), armorMat);
+            MakePart("Leg_R", _rightLegPivot, new Vector3(0f, -0.28f, 0f), new Vector3(0.26f, 0.56f, 0.28f), pantsMat);
+            MakePart("Boot_R", _rightLegPivot, new Vector3(0f, -0.68f, 0.02f), new Vector3(0.28f, 0.26f, 0.32f), bootMat);
 
             // Pivot thân trên để xoay cả thân, vai, cổ/đầu mượt mà khi chém
             _upperBodyPivot = new GameObject("UpperBodyPivot").transform;
@@ -4274,6 +4396,8 @@ namespace Shaderwing
             _upperBodyPivot.localPosition = new Vector3(0f, 0.85f, 0f);
 
             MakePart("Torso", _upperBodyPivot, new Vector3(0f, 0.33f, 0f), new Vector3(0.66f, 0.76f, 0.36f), armorMat);
+            MakePart("ChestEmblem", _upperBodyPivot, new Vector3(0f, 0.42f, 0.19f), new Vector3(0.28f, 0.22f, 0.04f), accentMat);
+            MakePart("BackTrim", _upperBodyPivot, new Vector3(0f, 0.44f, -0.19f), new Vector3(0.36f, 0.14f, 0.04f), accentMat);
             MakePart("Belt", _upperBodyPivot, new Vector3(0f, 0.03f, 0f), new Vector3(0.70f, 0.14f, 0.40f), accentMat);
 
             // Pivot cổ/đầu riêng gắn vào thân trên (tất cả chi tiết khuôn mặt gắn vào headRoot có tỷ lệ 1:1 để KHÔNG bị lún vào trong đầu)
@@ -4351,33 +4475,44 @@ namespace Shaderwing
             MakePart("Shoulder_R", _rightArmPivot, new Vector3(0f, 0.04f, 0f), new Vector3(0.28f, 0.22f, 0.32f), accentMat);
             MakePart("Arm_R", _rightArmPivot, new Vector3(0f, -0.26f, 0f), new Vector3(0.22f, 0.52f, 0.22f), skinMat);
 
-            // Trang bị & Ngoại hình đặc trưng từng Hệ
+            bool hasRedWeapon = RedLootInventory.HasEquippedRedWeapon(heroClass);
+            bool hasRedWings = RedLootInventory.HasEquippedRedWings();
+
+            // Trang bị & Ngoại hình đặc trưng từng Hệ (tự tháo bỏ vũ khí/cánh thường cũ khi mặc Đồ Đỏ!)
             if (heroClass == HeroClass.TuLa)
             {
-                MakePart("Fist_L", _leftArmPivot, new Vector3(0f, -0.58f, 0f), new Vector3(0.30f, 0.28f, 0.30f), glowMat);
-                MakePart("Fist_R", _rightArmPivot, new Vector3(0f, -0.58f, 0f), new Vector3(0.30f, 0.28f, 0.30f), glowMat);
-                MakePart("Scarf", _upperBodyPivot, new Vector3(0f, 0.67f, -0.24f), new Vector3(0.42f, 0.14f, 0.28f), accentMat);
+                if (!hasRedWeapon)
+                {
+                    MakePart("Fist_L", _leftArmPivot, new Vector3(0f, -0.58f, 0f), new Vector3(0.30f, 0.28f, 0.30f), glowMat);
+                    MakePart("Fist_R", _rightArmPivot, new Vector3(0f, -0.58f, 0f), new Vector3(0.30f, 0.28f, 0.30f), glowMat);
+                }
+                if (!hasRedWings)
+                    MakePart("Scarf", _upperBodyPivot, new Vector3(0f, 0.67f, -0.24f), new Vector3(0.42f, 0.14f, 0.28f), accentMat);
             }
             else if (heroClass == HeroClass.KiemThanh)
             {
-                // Hệ Kiếm Thánh: Bình thường cầm Thiên Lam Kiếm trên tay phải; khi bật [L] Kiếm Vực sẽ bỏ kiếm khỏi tay và mở 6 Phi Kiếm sau lưng!
+                // Hệ Kiếm Thánh: Bình thường cầm Thiên Lam Kiếm; nếu đeo Huyết Long Kiếm (Đỏ) sẽ THÁO bỏ kiếm cũ và cầm Huyết Long Kiếm bốc lửa đỏ!
                 MakePart("WristAura_L", _leftArmPivot, new Vector3(0f, -0.50f, 0f), new Vector3(0.27f, 0.08f, 0.27f), glowMat);
                 MakePart("WristAura_R", _rightArmPivot, new Vector3(0f, -0.50f, 0f), new Vector3(0.27f, 0.08f, 0.27f), glowMat);
-                MakePart("Cape", _upperBodyPivot, new Vector3(0f, 0.20f, -0.24f), new Vector3(0.56f, 0.95f, 0.06f), accentMat);
+                if (!hasRedWings)
+                    MakePart("Cape", _upperBodyPivot, new Vector3(0f, 0.20f, -0.24f), new Vector3(0.56f, 0.95f, 0.06f), accentMat);
 
                 _handSwordRoot = new GameObject("HandSword_KiemThanh");
                 _handSwordRoot.transform.SetParent(_rightArmPivot, false);
                 _handSwordRoot.transform.localPosition = new Vector3(0f, -0.58f, 0.08f);
                 _handSwordRoot.transform.localRotation = Quaternion.Euler(82f, 0f, 0f);
 
-                Material hiltMat = MakeMat(urpLit, new Color(0.14f, 0.16f, 0.22f), null, 0.5f, 0.45f);
-                Material guardMat = MakeMat(urpLit, new Color(0.85f, 0.92f, 1.0f), new Color(0.35f, 0.65f, 1.0f), 0.85f, 0.80f);
-                MakePart("SwordPommel", _handSwordRoot.transform, new Vector3(0f, -0.20f, 0f), new Vector3(0.11f, 0.10f, 0.11f), guardMat);
-                MakePart("SwordHilt", _handSwordRoot.transform, new Vector3(0f, -0.05f, 0f), new Vector3(0.08f, 0.28f, 0.08f), hiltMat);
-                MakePart("SwordGuard", _handSwordRoot.transform, new Vector3(0f, 0.10f, 0f), new Vector3(0.34f, 0.07f, 0.10f), guardMat);
-                MakePart("SwordBladeCore", _handSwordRoot.transform, new Vector3(0f, 0.82f, 0f), new Vector3(0.09f, 1.38f, 0.045f), glowMat);
-                MakePart("SwordBladeEdge", _handSwordRoot.transform, new Vector3(0f, 0.84f, 0f), new Vector3(0.14f, 1.32f, 0.025f), accentMat);
-                MakePart("SwordTip", _handSwordRoot.transform, new Vector3(0f, 1.56f, 0f), new Vector3(0.06f, 0.18f, 0.03f), glowMat);
+                if (!hasRedWeapon)
+                {
+                    Material hiltMat = MakeMat(urpLit, new Color(0.14f, 0.16f, 0.22f), null, 0.5f, 0.45f);
+                    Material guardMat = MakeMat(urpLit, new Color(0.85f, 0.92f, 1.0f), new Color(0.35f, 0.65f, 1.0f), 0.85f, 0.80f);
+                    MakePart("SwordPommel", _handSwordRoot.transform, new Vector3(0f, -0.20f, 0f), new Vector3(0.11f, 0.10f, 0.11f), guardMat);
+                    MakePart("SwordHilt", _handSwordRoot.transform, new Vector3(0f, -0.05f, 0f), new Vector3(0.08f, 0.28f, 0.08f), hiltMat);
+                    MakePart("SwordGuard", _handSwordRoot.transform, new Vector3(0f, 0.10f, 0f), new Vector3(0.34f, 0.07f, 0.10f), guardMat);
+                    MakePart("SwordBladeCore", _handSwordRoot.transform, new Vector3(0f, 0.82f, 0f), new Vector3(0.09f, 1.38f, 0.045f), glowMat);
+                    MakePart("SwordBladeEdge", _handSwordRoot.transform, new Vector3(0f, 0.84f, 0f), new Vector3(0.14f, 1.32f, 0.025f), accentMat);
+                    MakePart("SwordTip", _handSwordRoot.transform, new Vector3(0f, 1.56f, 0f), new Vector3(0.06f, 0.18f, 0.03f), glowMat);
+                }
 
                 bool showHandSword = _bladeMaster == null || !_bladeMaster.IsDomainActive;
                 _handSwordRoot.SetActive(showHandSword);
@@ -4388,15 +4523,893 @@ namespace Shaderwing
                 hornL.transform.localRotation = Quaternion.Euler(12f, 0f, 18f);
                 var hornR = MakePart("DragonHorn_R", headRoot, new Vector3(0.17f, 0.34f, -0.02f), new Vector3(0.085f, 0.30f, 0.085f), accentMat);
                 hornR.transform.localRotation = Quaternion.Euler(12f, 0f, -18f);
-                var wL = MakePart("Wing_L", _upperBodyPivot, new Vector3(-0.55f, 0.50f, -0.28f), new Vector3(0.95f, 0.55f, 0.08f), glowMat);
-                wL.transform.localRotation = Quaternion.Euler(0, 28, 18);
-                var wR = MakePart("Wing_R", _upperBodyPivot, new Vector3(0.55f, 0.50f, -0.28f), new Vector3(0.95f, 0.55f, 0.08f), glowMat);
-                wR.transform.localRotation = Quaternion.Euler(0, -28, -18);
-                MakePart("FireOrb", _rightArmPivot, new Vector3(0f, -0.62f, 0.12f), new Vector3(0.32f, 0.32f, 0.32f), glowMat);
+                if (!hasRedWings)
+                {
+                    var wL = MakePart("Wing_L", _upperBodyPivot, new Vector3(-0.55f, 0.50f, -0.28f), new Vector3(0.95f, 0.55f, 0.08f), glowMat);
+                    wL.transform.localRotation = Quaternion.Euler(0, 28, 18);
+                    var wR = MakePart("Wing_R", _upperBodyPivot, new Vector3(0.55f, 0.50f, -0.28f), new Vector3(0.95f, 0.55f, 0.08f), glowMat);
+                    wR.transform.localRotation = Quaternion.Euler(0, -28, -18);
+                }
+                if (!hasRedWeapon)
+                    MakePart("FireOrb", _rightArmPivot, new Vector3(0f, -0.62f, 0.12f), new Vector3(0.32f, 0.32f, 0.32f), glowMat);
             }
 
             // Gắn toàn bộ phụ kiện Tủ Đồ 3D (Mũ, Băng Đô, Kính/Khăn Ninja, Áo Choàng/Cánh/Vòng Hào Quang)
             _wardrobe.BuildAccessories(headRoot, _upperBodyPivot, urpLit, MakePart, MakeMat);
+
+            // Gắn ngoại hình 3D + Hiệu ứng Lửa Đỏ rực rỡ cho Bộ Đồ Đỏ đang mặc!
+            BuildEquippedRedGearVisuals(urpLit, heroClass);
+            if (_stats != null) _stats.SetActiveHeroClass(heroClass);
+        }
+
+        private Transform _gauntletDemonHeadRoot;
+        private float _demonHeadNextFlashTime;
+        private float _demonHeadFlashTimer;
+        private Transform _redOrbRingH;
+        private Transform _redOrbRingV;
+        private Transform _redWingLeftPivot;
+        private Transform _redWingRightPivot;
+        private float _redWingFlapPhase;
+        private float _redWingAirBlend;
+        private float _redWingMoveBlend;
+        private Vector3 _redWingLastWorldPos;
+        private bool _redWingPosInit;
+        private bool _redWingWasGrounded = true;
+        private int _redWeaponHitCounter;
+        private float _redOrbAutoBoltTimer;
+
+        private void TriggerDemonHeadFlash(float duration = 1.35f)
+        {
+            _demonHeadFlashTimer = Mathf.Max(_demonHeadFlashTimer, duration);
+        }
+
+        private void UpdateRedGearAmbientVfx()
+        {
+            // 1. Đôi Cánh Xích Diễm Long đập theo kiểu rồng đang bay thật sự (Đứng yên thở nhẹ -> Chạy đập cánh lướt gió -> Nhảy/Bay đập cánh sải rộng cực mạnh!)
+            if (_redWingLeftPivot != null && _redWingRightPivot != null)
+            {
+                float dt = Mathf.Max(0.0001f, Time.deltaTime);
+                if (!_redWingPosInit)
+                {
+                    _redWingLastWorldPos = transform.position;
+                    _redWingPosInit = true;
+                }
+
+                Vector3 delta = transform.position - _redWingLastWorldPos;
+                _redWingLastWorldPos = transform.position;
+                float horizSpeed = new Vector2(delta.x, delta.z).magnitude / dt;
+
+                bool isAirborne = !_isGrounded || _isRidingDragon || _skyWalkKickTimer > 0f;
+                bool isMoving = horizSpeed > 0.45f || _joystickInput.sqrMagnitude > 0.08f;
+
+                // Vừa nhấn Nhảy rời đất -> tạo 1 cú đập cánh cất cánh bùng lực ngay lập tức!
+                if (_redWingWasGrounded && isAirborne && _verticalVelocity > 3.5f)
+                    _redWingFlapPhase = Mathf.PI * 0.15f;
+                _redWingWasGrounded = !isAirborne;
+
+                float targetAir = isAirborne ? 1f : 0f;
+                float targetMove = (!isAirborne && isMoving) ? Mathf.Clamp01(horizSpeed / 9.5f) : 0f;
+                _redWingAirBlend = Mathf.MoveTowards(_redWingAirBlend, targetAir, (isAirborne ? 11f : 5.5f) * dt);
+                _redWingMoveBlend = Mathf.MoveTowards(_redWingMoveBlend, targetMove, 7.5f * dt);
+
+                // Tần số đập cánh tăng mạnh khi chạy nhanh và đập dồn dập khi đang nhảy/bay lên!
+                float airFreq = _verticalVelocity > 0.8f ? 14.5f : 11.2f;
+                float moveFreq = Mathf.Lerp(8.8f, 11.8f, _redWingMoveBlend);
+                float idleFreq = 2.3f;
+                float freq = Mathf.Lerp(Mathf.Lerp(idleFreq, moveFreq, _redWingMoveBlend), airFreq, _redWingAirBlend);
+                _redWingFlapPhase += dt * freq;
+
+                // Sóng đập cánh bất đối xứng chuẩn khí động học (đập xuống đẩy gió dứt khoát, thu lên mềm mại) + pha phụ cho trục nghiêng chém gió
+                float powerStroke = Mathf.Sin(_redWingFlapPhase) + 0.30f * Mathf.Sin(2f * _redWingFlapPhase);
+                float pitchWave = Mathf.Cos(_redWingFlapPhase);
+
+                // Trạng thái 1: Đứng yên thở nhẹ
+                float idleYaw = 24f + powerStroke * 5.0f;
+                float idleRoll = powerStroke * 3.5f;
+                float idlePitch = 6f + pitchWave * 2.5f;
+
+                // Trạng thái 2: Di chuyển / Chạy — đập cánh sải rộng kiểu bay lướt gió!
+                float moveYaw = 26f + powerStroke * 24f;
+                float moveRoll = 6f + powerStroke * 24f;
+                float movePitch = 14f + pitchWave * 12f;
+
+                // Trạng thái 3: Nhảy / Trên không — đập cánh bay toàn lực (mở căng về trước rồi quật mạnh xuống-sau!)
+                float airYaw = 22f + powerStroke * 34f;
+                float airRoll = 4f + powerStroke * 36f;
+                float airPitch = 10f + pitchWave * 18f;
+
+                float yawDeg = Mathf.Lerp(Mathf.Lerp(idleYaw, moveYaw, _redWingMoveBlend), airYaw, _redWingAirBlend);
+                float rollDeg = Mathf.Lerp(Mathf.Lerp(idleRoll, moveRoll, _redWingMoveBlend), airRoll, _redWingAirBlend);
+                float pitchDeg = Mathf.Lerp(Mathf.Lerp(idlePitch, movePitch, _redWingMoveBlend), airPitch, _redWingAirBlend);
+
+                // Cánh Trái (side = -1): -yaw gập về sau, -roll nâng cánh lên trên; Cánh Phải (side = +1): +yaw gập về sau, +roll nâng cánh lên trên!
+                _redWingLeftPivot.localRotation = Quaternion.Euler(pitchDeg, -yawDeg, -rollDeg);
+                _redWingRightPivot.localRotation = Quaternion.Euler(pitchDeg, yawDeg, rollDeg);
+            }
+
+            // 2. Xích Long Pháp Châu: 2 vòng cổ ngữ xoay tròn + Nội tại tự bắn tia Lửa Rồng mỗi 2.5s!
+            if (_redOrbRingH != null)
+                _redOrbRingH.Rotate(0f, 95f * Time.deltaTime, 0f, Space.Self);
+            if (_redOrbRingV != null)
+                _redOrbRingV.Rotate(75f * Time.deltaTime, -60f * Time.deltaTime, 0f, Space.Self);
+
+            if (Application.isPlaying && !_isWardrobeOpen && currentClass == HeroClass.LongToc && RedLootInventory.HasEquippedRedWeapon(HeroClass.LongToc))
+            {
+                _redOrbAutoBoltTimer -= Time.deltaTime;
+                if (_redOrbAutoBoltTimer <= 0f)
+                {
+                    ProceduralEnemy nearest = FindNearestActiveEnemy(transform.position, 18f);
+                    if (nearest != null)
+                    {
+                        _redOrbAutoBoltTimer = 2.5f;
+                        StartCoroutine(SpawnCrimsonOrbAutoBoltRoutine(nearest));
+                    }
+                    else
+                    {
+                        _redOrbAutoBoltTimer = 0.5f;
+                    }
+                }
+            }
+        }
+
+        private ProceduralEnemy FindNearestActiveEnemy(Vector3 origin, float maxRange)
+        {
+            ProceduralEnemy best = null;
+            float bestSq = maxRange * maxRange;
+            var list = ProceduralEnemy.ActiveEnemies;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var e = list[i];
+                if (e == null || e.IsDead) continue;
+                float sq = (e.transform.position - origin).sqrMagnitude;
+                if (sq < bestSq)
+                {
+                    bestSq = sq;
+                    best = e;
+                }
+            }
+            return best;
+        }
+
+        private void RegisterRedWeaponPassiveHit(Vector3 impactCenter)
+        {
+            if (!RedLootInventory.HasEquippedRedWeapon(currentClass)) return;
+            _redWeaponHitCounter++;
+            if (_redWeaponHitCounter < 5) return;
+            _redWeaponHitCounter = 0;
+
+            if (currentClass == HeroClass.KiemThanh)
+            {
+                // Nội tại Huyết Long Kiếm: Mỗi 5 đòn gọi 1 thanh Huyết Kiếm giáng từ trời xuống + Hút 8% Máu!
+                ProceduralEnemy target = FindNearestActiveEnemy(impactCenter, 12f);
+                Vector3 strikePos = target != null ? target.transform.position : impactCenter;
+                StartCoroutine(SpawnCrimsonSkySwordProcRoutine(strikePos));
+                if (_stats != null) _stats.Heal(_stats.maxHp * 0.08f);
+            }
+            else if (currentClass == HeroClass.TuLa)
+            {
+                // Nội tại Huyết Long Quyền Giáp: Đấm đủ 5 đòn nổ Sóng Lửa Địa Ngục 360° + Choáng 1.2s + Hồi 8% Máu!
+                StartCoroutine(SpawnCrimsonGauntletNovaProcRoutine(transform.position));
+                if (_stats != null) _stats.Heal(_stats.maxHp * 0.08f);
+            }
+        }
+
+        private IEnumerator SpawnCrimsonSkySwordProcRoutine(Vector3 strikePos)
+        {
+            ProceduralSfxManager.PlayPassiveProc();
+            Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            var root = new GameObject("CrimsonSkySwordProc");
+            root.hideFlags = HideFlags.DontSave;
+            Vector3 skyStart = strikePos + Vector3.up * 14f;
+            root.transform.position = skyStart;
+
+            var mBlade = new Material(unlit);
+            mBlade.color = new Color(1.0f, 0.14f, 0.08f, 0.96f);
+            var mGold = new Material(unlit);
+            mGold.color = new Color(1.0f, 0.84f, 0.22f, 0.98f);
+
+            var blade = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Destroy(blade.GetComponent<Collider>());
+            blade.transform.SetParent(root.transform, false);
+            blade.transform.localScale = new Vector3(0.42f, 5.2f, 0.18f);
+            blade.GetComponent<Renderer>().sharedMaterial = mBlade;
+
+            var guard = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Destroy(guard.GetComponent<Collider>());
+            guard.transform.SetParent(root.transform, false);
+            guard.transform.localPosition = new Vector3(0f, 2.2f, 0f);
+            guard.transform.localScale = new Vector3(1.65f, 0.28f, 0.30f);
+            guard.GetComponent<Renderer>().sharedMaterial = mGold;
+
+            float t = 0f;
+            const float dropDur = 0.18f;
+            while (t < dropDur)
+            {
+                t += Time.deltaTime;
+                float u = Mathf.Clamp01(t / dropDur);
+                root.transform.position = Vector3.Lerp(skyStart, strikePos + Vector3.up * 2.2f, u * u);
+                yield return null;
+            }
+
+            // Chạm đất nổ dame Chí Mạng Đỏ!
+            float atkMult = _stats != null ? _stats.BasicAttackMultiplier : 1f;
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = enemies.Count - 1; i >= 0; i--)
+            {
+                var e = enemies[i];
+                if (e == null || e.IsDead) continue;
+                if ((e.transform.position - strikePos).sqrMagnitude <= 5.5f * 5.5f)
+                    e.TakeDamage(240f * atkMult, false, true);
+            }
+            TriggerCameraShake(0.18f, 0.22f);
+
+            yield return new WaitForSeconds(0.32f);
+            Destroy(root);
+            Destroy(mBlade);
+            Destroy(mGold);
+        }
+
+        private IEnumerator SpawnCrimsonGauntletNovaProcRoutine(Vector3 center)
+        {
+            ProceduralSfxManager.PlayPassiveProc();
+            Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Destroy(ring.GetComponent<Collider>());
+            ring.name = "CrimsonGauntletNova";
+            ring.hideFlags = HideFlags.DontSave;
+            ring.transform.position = center + Vector3.up * 0.35f;
+
+            var m = new Material(unlit);
+            m.color = new Color(1.0f, 0.20f, 0.06f, 0.92f);
+            ring.GetComponent<Renderer>().sharedMaterial = m;
+
+            float atkMult = _stats != null ? _stats.BasicAttackMultiplier : 1f;
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = enemies.Count - 1; i >= 0; i--)
+            {
+                var e = enemies[i];
+                if (e == null || e.IsDead) continue;
+                if ((e.transform.position - center).sqrMagnitude <= 6.5f * 6.5f)
+                {
+                    e.TakeDamage(240f * atkMult, false, true);
+                    e.ApplyStun(1.2f);
+                }
+            }
+            TriggerCameraShake(0.20f, 0.24f);
+
+            float t = 0f;
+            const float dur = 0.36f;
+            while (t < dur)
+            {
+                t += Time.deltaTime;
+                float u = Mathf.Clamp01(t / dur);
+                float r = Mathf.Lerp(1.2f, 13.0f, 1f - Mathf.Pow(1f - u, 2.5f));
+                ring.transform.localScale = new Vector3(r, Mathf.Lerp(0.45f, 0.05f, u), r);
+                yield return null;
+            }
+            Destroy(ring);
+            Destroy(m);
+        }
+
+        private IEnumerator SpawnCrimsonOrbAutoBoltRoutine(ProceduralEnemy target)
+        {
+            ProceduralSfxManager.PlayPassiveProc();
+            Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            var bolt = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            Destroy(bolt.GetComponent<Collider>());
+            bolt.name = "CrimsonOrbAutoBolt";
+            bolt.hideFlags = HideFlags.DontSave;
+            Vector3 start = transform.position + Vector3.up * 1.85f + transform.right * 0.55f;
+            bolt.transform.position = start;
+            bolt.transform.localScale = Vector3.one * 0.42f;
+            var m = new Material(unlit);
+            m.color = new Color(1.0f, 0.32f, 0.08f, 1f);
+            bolt.GetComponent<Renderer>().sharedMaterial = m;
+
+            float t = 0f;
+            const float dur = 0.35f;
+            while (t < dur && target != null && !target.IsDead)
+            {
+                t += Time.deltaTime;
+                float u = Mathf.Clamp01(t / dur);
+                Vector3 end = target.transform.position + Vector3.up * 1.25f;
+                Vector3 pos = Vector3.Lerp(start, end, u);
+                pos.y += Mathf.Sin(u * Mathf.PI) * 1.4f;
+                bolt.transform.position = pos;
+                yield return null;
+            }
+
+            if (target != null && !target.IsDead)
+            {
+                float atkMult = _stats != null ? _stats.BasicAttackMultiplier : 1f;
+                target.TakeDamage(115f * atkMult, false, false);
+                target.ApplyBurn(3.5f, 22f * atkMult);
+                if (_stats != null) _stats.Heal(_stats.maxHp * 0.03f);
+            }
+            Destroy(bolt);
+            Destroy(m);
+        }
+
+        private void AttachCrimsonFlameVfx(Transform parent, Vector3 localPos, float radius, float rateOverTime, float startSize)
+        {
+            var vfxGo = new GameObject("CrimsonFlameVfx");
+            vfxGo.hideFlags = HideFlags.DontSave;
+            vfxGo.transform.SetParent(parent, false);
+            vfxGo.transform.localPosition = localPos;
+
+            var ps = vfxGo.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = true;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.28f, 0.58f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.45f, 1.25f);
+            main.startSize = new ParticleSystem.MinMaxCurve(startSize * 0.55f, startSize * 1.25f);
+            main.startColor = new ParticleSystem.MinMaxGradient(new Color(1.0f, 0.22f, 0.04f, 0.96f), new Color(1.0f, 0.88f, 0.18f, 0.96f));
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.gravityModifier = -0.45f; // Ngọn lửa bốc rực mạnh lên trên
+            main.maxParticles = 64;
+
+            var emission = ps.emission;
+            emission.rateOverTime = rateOverTime;
+
+            var shape = ps.shape;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = radius;
+
+            var sizeOverLife = ps.sizeOverLifetime;
+            sizeOverLife.enabled = true;
+            AnimationCurve curve = new AnimationCurve();
+            curve.AddKey(0f, 0.65f);
+            curve.AddKey(0.25f, 1.15f);
+            curve.AddKey(1f, 0.02f);
+            sizeOverLife.size = new ParticleSystem.MinMaxCurve(1f, curve);
+
+            var psr = vfxGo.GetComponent<ParticleSystemRenderer>();
+            Shader unlit = Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default");
+            var pMat = new Material(unlit);
+            pMat.SetFloat("_Surface", 1f);
+            pMat.SetFloat("_Blend", 2f); // Additive glow rực lửa
+            pMat.SetColor("_BaseColor", new Color(1.0f, 0.48f, 0.12f, 1.0f));
+            pMat.color = new Color(1.0f, 0.48f, 0.12f, 1.0f);
+            psr.sharedMaterial = pMat;
+        }
+
+        private static Mesh _cachedCrimsonWingBoneL;
+        private static Mesh _cachedCrimsonWingBoneR;
+        private static Mesh _cachedCrimsonWingMembraneL;
+        private static Mesh _cachedCrimsonWingMembraneR;
+        private static Mesh _cachedCrimsonWingVeinsL;
+        private static Mesh _cachedCrimsonWingVeinsR;
+        private static Mesh _cachedCrimsonWingRimL;
+        private static Mesh _cachedCrimsonWingRimR;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ClearCrimsonWingMeshCaches()
+        {
+            _cachedCrimsonWingBoneL = null;
+            _cachedCrimsonWingBoneR = null;
+            _cachedCrimsonWingMembraneL = null;
+            _cachedCrimsonWingMembraneR = null;
+            _cachedCrimsonWingVeinsL = null;
+            _cachedCrimsonWingVeinsR = null;
+            _cachedCrimsonWingRimL = null;
+            _cachedCrimsonWingRimR = null;
+        }
+
+        private static void EnsureCrimsonWingMeshes()
+        {
+            if (_cachedCrimsonWingBoneR != null && _cachedCrimsonWingMembraneR != null
+                && _cachedCrimsonWingVeinsR != null && _cachedCrimsonWingRimR != null
+                && _cachedCrimsonWingBoneL != null && _cachedCrimsonWingMembraneL != null
+                && _cachedCrimsonWingVeinsL != null && _cachedCrimsonWingRimL != null)
+                return;
+
+            BuildCrimsonWingSideMeshes(1f, out _cachedCrimsonWingBoneR, out _cachedCrimsonWingMembraneR, out _cachedCrimsonWingVeinsR, out _cachedCrimsonWingRimR);
+            BuildCrimsonWingSideMeshes(-1f, out _cachedCrimsonWingBoneL, out _cachedCrimsonWingMembraneL, out _cachedCrimsonWingVeinsL, out _cachedCrimsonWingRimL);
+        }
+
+        private static void BuildCrimsonWingSideMeshes(float side, out Mesh boneMesh, out Mesh membraneMesh, out Mesh veinsMesh, out Mesh rimMesh)
+        {
+            Vector3 P(float x, float y, float z) => new Vector3(x * side, y, z);
+
+            // === 1. KHUNG XƯƠNG HẮC DIỆU THẠCH CHUẨN GIẢI PHẪU CÁNH RỒNG ẢNH MẪU ===
+            Vector3 pRoot = P(0.02f, -0.02f, 0.00f);
+            Vector3 pElbow = P(0.27f, 0.16f, -0.06f);
+            Vector3 pMidArm = P(0.28f, 0.52f, -0.08f);
+            Vector3 pShoulder = P(0.19f, 0.86f, -0.09f);
+
+            // Nan 1 (Cạnh trên ngoài cùng -> vuốt cong rủ nhọn)
+            Vector3[] bone1 =
+            {
+                pShoulder,
+                P(0.54f, 0.72f, -0.13f),
+                P(0.86f, 0.50f, -0.17f),
+                P(1.16f, 0.24f, -0.22f),
+                P(1.29f, -0.04f, -0.25f)
+            };
+
+            // Nan 2 (Nan ngoài thứ hai -> vuốt cong hướng xuống-vào)
+            Vector3[] bone2 =
+            {
+                pShoulder,
+                P(0.54f, 0.50f, -0.12f),
+                P(0.80f, 0.18f, -0.15f),
+                P(1.02f, -0.28f, -0.19f),
+                P(1.03f, -0.60f, -0.20f)
+            };
+
+            // Nan 3 (Nan dài nhất — vuốt lưỡi liềm cong dài vào trong phía dưới y hệt ảnh!)
+            Vector3[] bone3 =
+            {
+                pShoulder,
+                P(0.42f, 0.44f, -0.10f),
+                P(0.55f, 0.02f, -0.12f),
+                P(0.50f, -0.58f, -0.13f),
+                P(0.16f, -1.06f, -0.10f)
+            };
+
+            // Nan 4 (Mép trong nối từ khớp khuỷu xuống mũi nhọn cạnh lưng)
+            Vector3[] bone4 =
+            {
+                pElbow,
+                P(0.18f, -0.04f, -0.06f),
+                P(0.06f, -0.32f, -0.05f)
+            };
+
+            var bVerts = new List<Vector3>(1024);
+            var bTris = new List<int>(2048);
+
+            // Xương cánh tay trong (từ gốc lưng -> khuỷu -> khớp vai đỉnh cao)
+            AppendWingTubeChain(bVerts, bTris, new[] { pRoot, pElbow, pMidArm, pShoulder }, new[] { 0.048f, 0.058f, 0.052f, 0.072f }, 6, true);
+            // Gai xương kép ở gốc lưng hướng vào trong giống ảnh
+            AppendWingTubeChain(bVerts, bTris, new[] { pRoot, P(-0.04f, 0.09f, 0.01f), P(-0.08f, 0.16f, 0.02f) }, new[] { 0.040f, 0.024f, 0.004f }, 5, false);
+            AppendWingTubeChain(bVerts, bTris, new[] { pRoot, P(0.03f, -0.12f, -0.01f), P(0.01f, -0.21f, -0.02f) }, new[] { 0.036f, 0.022f, 0.004f }, 5, false);
+
+            // Móng vuốt lớn trên đỉnh khớp vai cong sắc vào trong!
+            AppendWingTubeChain(bVerts, bTris,
+                new[] { pShoulder, P(0.12f, 0.96f, -0.08f), P(0.02f, 1.02f, -0.06f), P(-0.12f, 1.00f, -0.04f) },
+                new[] { 0.054f, 0.044f, 0.028f, 0.004f }, 6, false);
+            // 2 gai sống lưng sắc trên đỉnh vai hướng ra sau
+            AppendWingTubeChain(bVerts, bTris, new[] { P(0.28f, 0.84f, -0.10f), P(0.39f, 0.91f, -0.11f), P(0.46f, 0.93f, -0.12f) }, new[] { 0.032f, 0.018f, 0.003f }, 5, false);
+            AppendWingTubeChain(bVerts, bTris, new[] { P(0.40f, 0.78f, -0.11f), P(0.51f, 0.83f, -0.13f), P(0.57f, 0.84f, -0.14f) }, new[] { 0.026f, 0.015f, 0.003f }, 5, false);
+
+            // 4 nan xương dài có khớp phình và mũi vuốt nhọn ở đầu
+            AppendWingTubeChain(bVerts, bTris, bone1, new[] { 0.056f, 0.046f, 0.042f, 0.034f, 0.004f }, 6, true);
+            AppendWingTubeChain(bVerts, bTris, bone2, new[] { 0.048f, 0.040f, 0.036f, 0.030f, 0.004f }, 6, true);
+            AppendWingTubeChain(bVerts, bTris, bone3, new[] { 0.052f, 0.044f, 0.040f, 0.034f, 0.004f }, 6, true);
+            AppendWingTubeChain(bVerts, bTris, bone4, new[] { 0.038f, 0.028f, 0.004f }, 5, false);
+
+            // Đốt khớp nổi tại các điểm gập nan (tạo cảm giác xương rồng sắc cạnh)
+            AppendWingKnuckle(bVerts, bTris, pShoulder, 0.078f);
+            AppendWingKnuckle(bVerts, bTris, pElbow, 0.064f);
+            AppendWingKnuckle(bVerts, bTris, bone1[2], 0.052f);
+            AppendWingKnuckle(bVerts, bTris, bone2[2], 0.046f);
+            AppendWingKnuckle(bVerts, bTris, bone3[2], 0.050f);
+            AppendWingKnuckle(bVerts, bTris, bone3[3], 0.044f);
+
+            boneMesh = FinalizeWingMesh(side > 0 ? "CrimsonWingBones_R" : "CrimsonWingBones_L", bVerts, bTris);
+
+            // === 2. MÀNG CÁNH ĐỎ RUBY CẮT KHUYẾT VÒM RỒNG + GÂN DUNG NHAM + VIỀN LỬA ===
+            var mVerts = new List<Vector3>(1024);
+            var mTris = new List<int>(2048);
+            var vVerts = new List<Vector3>(512);
+            var vTris = new List<int>(1024);
+            var rVerts = new List<Vector3>(512);
+            var rTris = new List<int>(1024);
+
+            // Khoang 1 (Giữa Nan 1 & Nan 2 — cắt khuyết sâu hình vòm có răng cưa nhẹ)
+            Vector3[] bay1EdgeA = { pShoulder, bone1[1], bone1[2], bone1[3], P(1.23f, 0.08f, -0.23f) };
+            Vector3[] bay1EdgeB = { pShoulder, bone2[1], bone2[2], bone2[3], P(1.01f, -0.45f, -0.19f) };
+            AppendScallopedWingBay(mVerts, mTris, vVerts, vTris, rVerts, rTris, bay1EdgeA, bay1EdgeB, 0.24f, 0.05f, -0.04f, side);
+
+            // Khoang 2 (Giữa Nan 2 & Nan 3 — khoang rộng nhất, vòm lửa cong rực rỡ)
+            Vector3[] bay2EdgeA = { pShoulder, bone2[1], bone2[2], bone2[3], P(1.00f, -0.45f, -0.19f) };
+            Vector3[] bay2EdgeB = { pShoulder, bone3[1], bone3[2], bone3[3], P(0.32f, -0.86f, -0.11f) };
+            AppendScallopedWingBay(mVerts, mTris, vVerts, vTris, rVerts, rTris, bay2EdgeA, bay2EdgeB, 0.30f, 0.06f, -0.05f, side);
+
+            // Khoang 3 (Giữa Nan 3 & Xương Cánh Tay Trong + Nan 4 — vòm cong sâu sát lưng!)
+            Vector3[] bay3EdgeA = { pShoulder, bone3[1], bone3[2], P(0.51f, -0.42f, -0.12f), P(0.36f, -0.74f, -0.11f) };
+            Vector3[] bay3EdgeB = { pShoulder, pMidArm, pElbow, bone4[1], bone4[2] };
+            AppendScallopedWingBay(mVerts, mTris, vVerts, vTris, rVerts, rTris, bay3EdgeA, bay3EdgeB, 0.28f, 0.04f, -0.03f, side);
+
+            // Viền lửa cam-vàng chạy mảnh sát mép trên cánh (cạnh Nan 1 & Đỉnh vai) giống hào quang lửa bao quanh ảnh mẫu!
+            AppendWingTubeChain(rVerts, rTris,
+                new[] { P(-0.08f, 1.03f, -0.04f), P(0.16f, 0.94f, -0.09f), P(0.56f, 0.77f, -0.13f), P(0.90f, 0.54f, -0.17f), P(1.20f, 0.26f, -0.22f) },
+                new[] { 0.012f, 0.018f, 0.020f, 0.018f, 0.010f }, 4, false);
+
+            membraneMesh = FinalizeWingMesh(side > 0 ? "CrimsonWingMembrane_R" : "CrimsonWingMembrane_L", mVerts, mTris);
+            veinsMesh = FinalizeWingMesh(side > 0 ? "CrimsonWingVeins_R" : "CrimsonWingVeins_L", vVerts, vTris);
+            rimMesh = FinalizeWingMesh(side > 0 ? "CrimsonWingRim_R" : "CrimsonWingRim_L", rVerts, rTris);
+        }
+
+        private static Vector3 EvalPolyline(Vector3[] pts, float t)
+        {
+            t = Mathf.Clamp01(t);
+            float scaled = t * (pts.Length - 1);
+            int idx = Mathf.Min(pts.Length - 2, Mathf.FloorToInt(scaled));
+            float frac = scaled - idx;
+            return Vector3.Lerp(pts[idx], pts[idx + 1], frac);
+        }
+
+        private static void AppendScallopedWingBay(
+            List<Vector3> mVerts, List<int> mTris,
+            List<Vector3> vVerts, List<int> vTris,
+            List<Vector3> rVerts, List<int> rTris,
+            Vector3[] edgeA, Vector3[] edgeB,
+            float archLift, float toothAmp, float zBulge, float side)
+        {
+            const int uSteps = 8; // Chạy từ nan A sang nan B
+            const int vSteps = 7; // Chạy từ gốc khớp vai xuống mép cắt khuyết dưới
+
+            Vector3[,] grid = new Vector3[uSteps + 1, vSteps + 1];
+            Vector3[] bottomEdge = new Vector3[uSteps + 1];
+
+            Vector3 rootPt = edgeA[0];
+            Vector3 tipA = edgeA[edgeA.Length - 1];
+            Vector3 tipB = edgeB[edgeB.Length - 1];
+
+            for (int iu = 0; iu <= uSteps; iu++)
+            {
+                float u = iu / (float)uSteps;
+                // Đường cắt khuyết vòm cánh rồng ở mép dưới (v = 1): lõm cao ở giữa + khía răng cưa nhỏ
+                float arch = Mathf.Sin(u * Mathf.PI);
+                float notch = Mathf.Abs(u - 0.55f) < 0.14f ? toothAmp * (1f - Mathf.Abs(u - 0.55f) / 0.14f) : 0f;
+                Vector3 rawBottom = Vector3.Lerp(tipA, tipB, u);
+                Vector3 pullDir = (rootPt - rawBottom).normalized;
+                bottomEdge[iu] = rawBottom + pullDir * (arch * archLift - notch);
+
+                for (int iv = 0; iv <= vSteps; iv++)
+                {
+                    float v = iv / (float)vSteps;
+                    Vector3 pA = EvalPolyline(edgeA, v);
+                    Vector3 pB = EvalPolyline(edgeB, v);
+                    Vector3 pLerp = Vector3.Lerp(pA, pB, u);
+
+                    // Kéo lưới cong dần về đường mép cắt khuyết ở đáy
+                    float scallopPull = v * v * (arch * archLift - notch);
+                    Vector3 pos = pLerp + pullDir * scallopPull;
+                    // Phồng nhẹ 3D theo trục Z để màng cánh có độ cong khí động học
+                    pos.z += Mathf.Sin(u * Mathf.PI) * Mathf.Sin(v * Mathf.PI) * zBulge;
+                    grid[iu, iv] = pos;
+                }
+            }
+
+            // Tạo 2 mặt màng cánh dày nhẹ (mặt trước & mặt sau tách ±0.012m để bắt sáng cả 2 phía tuyệt đẹp, không bao giờ mất mặt!)
+            const float halfThick = 0.012f;
+            int frontBase = mVerts.Count;
+            for (int iu = 0; iu <= uSteps; iu++)
+                for (int iv = 0; iv <= vSteps; iv++)
+                    mVerts.Add(grid[iu, iv] + new Vector3(0f, 0f, halfThick));
+
+            int backBase = mVerts.Count;
+            for (int iu = 0; iu <= uSteps; iu++)
+                for (int iv = 0; iv <= vSteps; iv++)
+                    mVerts.Add(grid[iu, iv] + new Vector3(0f, 0f, -halfThick));
+
+            int stride = vSteps + 1;
+            for (int iu = 0; iu < uSteps; iu++)
+            {
+                for (int iv = 0; iv < vSteps; iv++)
+                {
+                    int f00 = frontBase + iu * stride + iv;
+                    int f10 = frontBase + (iu + 1) * stride + iv;
+                    int f01 = frontBase + iu * stride + (iv + 1);
+                    int f11 = frontBase + (iu + 1) * stride + (iv + 1);
+
+                    int b00 = backBase + iu * stride + iv;
+                    int b10 = backBase + (iu + 1) * stride + iv;
+                    int b01 = backBase + iu * stride + (iv + 1);
+                    int b11 = backBase + (iu + 1) * stride + (iv + 1);
+
+                    if (side > 0f)
+                    {
+                        mTris.Add(f00); mTris.Add(f11); mTris.Add(f01);
+                        mTris.Add(f00); mTris.Add(f10); mTris.Add(f11);
+
+                        mTris.Add(b00); mTris.Add(b01); mTris.Add(b11);
+                        mTris.Add(b00); mTris.Add(b11); mTris.Add(b10);
+                    }
+                    else
+                    {
+                        mTris.Add(f00); mTris.Add(f01); mTris.Add(f11);
+                        mTris.Add(f00); mTris.Add(f11); mTris.Add(f10);
+
+                        mTris.Add(b00); mTris.Add(b11); mTris.Add(b01);
+                        mTris.Add(b00); mTris.Add(b10); mTris.Add(b11);
+                    }
+                }
+            }
+
+            // Viền lửa vàng-cam rực sáng ôm khít mép cắt khuyết hình vòm ở đáy khoang cánh!
+            float[] rimRad = new float[uSteps + 1];
+            for (int iu = 0; iu <= uSteps; iu++)
+            {
+                float u = iu / (float)uSteps;
+                rimRad[iu] = Mathf.Lerp(0.014f, 0.024f, Mathf.Sin(u * Mathf.PI));
+            }
+            AppendWingTubeChain(rVerts, rTris, bottomEdge, rimRad, 5, false);
+
+            // 2 mạch gân dung nham vàng-cam rực sáng phân nhánh dọc bên trong màng cánh (hiện rõ cả mặt trước & mặt sau!)
+            Vector3[] mainVein = new Vector3[vSteps];
+            float[] mainVeinRad = new float[vSteps];
+            for (int iv = 0; iv < vSteps; iv++)
+            {
+                float frac = (iv + 1) / (float)vSteps;
+                int iu = Mathf.Clamp(Mathf.RoundToInt((0.46f + Mathf.Sin(frac * 4.2f) * 0.14f) * uSteps), 1, uSteps - 1);
+                mainVein[iv] = grid[iu, iv + 1];
+                mainVeinRad[iv] = Mathf.Lerp(0.022f, 0.008f, frac);
+            }
+            AppendWingTubeChain(vVerts, vTris, mainVein, mainVeinRad, 4, false);
+
+            Vector3[] branchVein =
+            {
+                grid[uSteps / 2, 2],
+                grid[Mathf.Max(1, uSteps / 4), 4],
+                grid[Mathf.Max(1, uSteps / 5), 6]
+            };
+            AppendWingTubeChain(vVerts, vTris, branchVein, new[] { 0.017f, 0.012f, 0.006f }, 4, false);
+
+            Vector3[] branchVein2 =
+            {
+                grid[uSteps / 2, 3],
+                grid[Mathf.Min(uSteps - 1, (uSteps * 3) / 4), 5],
+                grid[Mathf.Min(uSteps - 1, (uSteps * 4) / 5), 6]
+            };
+            AppendWingTubeChain(vVerts, vTris, branchVein2, new[] { 0.016f, 0.011f, 0.006f }, 4, false);
+        }
+
+        private static void AppendWingTubeChain(List<Vector3> verts, List<int> tris, Vector3[] pts, float[] radii, int sides, bool capStart)
+        {
+            if (pts == null || pts.Length < 2) return;
+            int ringStart = verts.Count;
+
+            for (int i = 0; i < pts.Length; i++)
+            {
+                Vector3 fwd;
+                if (i == 0) fwd = (pts[1] - pts[0]).normalized;
+                else if (i == pts.Length - 1) fwd = (pts[i] - pts[i - 1]).normalized;
+                else fwd = (pts[i + 1] - pts[i - 1]).normalized;
+                if (fwd.sqrMagnitude < 1e-5f) fwd = Vector3.up;
+
+                Vector3 refUp = Mathf.Abs(Vector3.Dot(fwd, Vector3.forward)) > 0.9f ? Vector3.up : Vector3.forward;
+                Vector3 right = Vector3.Cross(fwd, refUp).normalized;
+                Vector3 up = Vector3.Cross(right, fwd).normalized;
+                float r = radii[Mathf.Min(i, radii.Length - 1)];
+
+                for (int s = 0; s < sides; s++)
+                {
+                    float ang = (s / (float)sides) * Mathf.PI * 2f;
+                    verts.Add(pts[i] + (right * Mathf.Cos(ang) + up * Mathf.Sin(ang)) * r);
+                }
+            }
+
+            for (int i = 0; i < pts.Length - 1; i++)
+            {
+                int r0 = ringStart + i * sides;
+                int r1 = ringStart + (i + 1) * sides;
+                for (int s = 0; s < sides; s++)
+                {
+                    int sn = (s + 1) % sides;
+                    tris.Add(r0 + s); tris.Add(r1 + s); tris.Add(r1 + sn);
+                    tris.Add(r0 + s); tris.Add(r1 + sn); tris.Add(r0 + sn);
+                }
+            }
+
+            if (capStart)
+            {
+                int centerIdx = verts.Count;
+                verts.Add(pts[0]);
+                for (int s = 0; s < sides; s++)
+                {
+                    int sn = (s + 1) % sides;
+                    tris.Add(centerIdx); tris.Add(ringStart + s); tris.Add(ringStart + sn);
+                }
+            }
+            int tipCenter = verts.Count;
+            int lastRing = ringStart + (pts.Length - 1) * sides;
+            verts.Add(pts[pts.Length - 1]);
+            for (int s = 0; s < sides; s++)
+            {
+                int sn = (s + 1) % sides;
+                tris.Add(tipCenter); tris.Add(lastRing + sn); tris.Add(lastRing + s);
+            }
+        }
+
+        private static void AppendWingKnuckle(List<Vector3> verts, List<int> tris, Vector3 center, float radius)
+        {
+            // Khối bát diện khớp xương sắc cạnh
+            int b = verts.Count;
+            verts.Add(center + Vector3.up * radius);
+            verts.Add(center + Vector3.down * radius);
+            verts.Add(center + Vector3.right * radius);
+            verts.Add(center + Vector3.left * radius);
+            verts.Add(center + Vector3.forward * radius * 0.85f);
+            verts.Add(center + Vector3.back * radius * 0.85f);
+
+            int[] idx =
+            {
+                0, 4, 2,  0, 2, 5,  0, 5, 3,  0, 3, 4,
+                1, 2, 4,  1, 5, 2,  1, 3, 5,  1, 4, 3
+            };
+            for (int i = 0; i < idx.Length; i++) tris.Add(b + idx[i]);
+        }
+
+        private static Mesh FinalizeWingMesh(string name, List<Vector3> verts, List<int> tris)
+        {
+            var mesh = new Mesh { name = name };
+            mesh.SetVertices(verts);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        private static GameObject CreateWingMeshChild(string name, Transform parent, Mesh mesh, Material mat)
+        {
+            var go = new GameObject(name);
+            go.hideFlags = HideFlags.DontSave;
+            go.transform.SetParent(parent, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            return go;
+        }
+
+        private void BuildDetailedCrimsonDragonWings(Transform upperBody, Material obsidianMat, Material membraneMat, Material lavaVeinMat, Material fireEdgeMat)
+        {
+            EnsureCrimsonWingMeshes();
+
+            var wingsRoot = new GameObject("RedDragonWings3D").transform;
+            wingsRoot.gameObject.hideFlags = HideFlags.DontSave;
+            wingsRoot.SetParent(upperBody, false);
+            wingsRoot.localPosition = new Vector3(0f, 0.44f, -0.22f);
+            wingsRoot.localScale = Vector3.one * 1.18f;
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                bool isRight = side > 0;
+                var wPivot = new GameObject(isRight ? "RightRedWing" : "LeftRedWing").transform;
+                wPivot.gameObject.hideFlags = HideFlags.DontSave;
+                wPivot.SetParent(wingsRoot, false);
+                wPivot.localPosition = new Vector3(side * 0.14f, 0f, 0f);
+                wPivot.localRotation = Quaternion.Euler(6f, side * 24f, 0f);
+
+                CreateWingMeshChild("ObsidianBoneFrame", wPivot, isRight ? _cachedCrimsonWingBoneR : _cachedCrimsonWingBoneL, obsidianMat);
+                CreateWingMeshChild("CrimsonMembrane", wPivot, isRight ? _cachedCrimsonWingMembraneR : _cachedCrimsonWingMembraneL, membraneMat);
+                CreateWingMeshChild("MoltenLavaVeins", wPivot, isRight ? _cachedCrimsonWingVeinsR : _cachedCrimsonWingVeinsL, lavaVeinMat);
+                CreateWingMeshChild("FieryScallopRim", wPivot, isRight ? _cachedCrimsonWingRimR : _cachedCrimsonWingRimL, fireEdgeMat);
+
+                // Tàn lửa bay quanh viền cánh ngoài & mũi lưỡi liềm dưới giống hào quang ảnh mẫu
+                AttachCrimsonFlameVfx(wPivot, new Vector3(side * 0.88f, 0.34f, -0.16f), 0.16f, 6f, 0.08f);
+                AttachCrimsonFlameVfx(wPivot, new Vector3(side * 0.56f, -0.58f, -0.13f), 0.14f, 5f, 0.07f);
+
+                if (side < 0) _redWingLeftPivot = wPivot;
+                else _redWingRightPivot = wPivot;
+            }
+        }
+
+        private void BuildEquippedRedGearVisuals(Shader urpLit, HeroClass heroClass)
+        {
+            _gauntletDemonHeadRoot = null;
+            _redOrbRingH = null;
+            _redOrbRingV = null;
+            _redWingLeftPivot = null;
+            _redWingRightPivot = null;
+
+            Material obsidianMat = MakeMat(urpLit, new Color(0.10f, 0.08f, 0.12f), new Color(0.24f, 0.03f, 0.04f), 0.85f, 0.80f, PbrSurfaceKind.ForgedMetal);
+            Material redScaleMat = MakeMat(urpLit, new Color(0.88f, 0.08f, 0.10f), new Color(1.0f, 0.18f, 0.10f) * 1.85f, 0.72f, 0.88f, PbrSurfaceKind.ForgedMetal);
+            Material goldTrimMat = MakeMat(urpLit, new Color(0.98f, 0.78f, 0.20f), new Color(1.0f, 0.68f, 0.12f) * 1.10f, 0.92f, 0.90f, PbrSurfaceKind.ForgedMetal);
+            Material flameCoreMat = MakeMat(urpLit, new Color(1.0f, 0.28f, 0.10f), new Color(1.0f, 0.32f, 0.08f) * 2.8f, 0.2f, 0.95f, PbrSurfaceKind.ForgedMetal);
+            Material demonSkullMat = MakeMat(urpLit, new Color(0.16f, 0.04f, 0.06f), new Color(0.75f, 0.08f, 0.06f) * 1.2f, 0.55f, 0.75f, PbrSurfaceKind.ForgedMetal);
+            Material demonEyeMat = MakeMat(urpLit, new Color(1.0f, 0.14f, 0.08f), new Color(1.0f, 0.22f, 0.06f) * 4.0f, 0.1f, 0.95f, PbrSurfaceKind.ForgedMetal);
+
+            // 0. Long Giáp Xích Diễm (Áo Đỏ — Lõi lửa ngực phát sáng + Cầu vai sừng rồng vàng!)
+            if (RedLootInventory.HasEquippedRedArmor() && _upperBodyPivot != null)
+            {
+                MakePart("RedArmorChestCore", _upperBodyPivot, new Vector3(0f, 0.42f, 0.185f), new Vector3(0.20f, 0.20f, 0.06f), flameCoreMat);
+                MakePart("RedArmorChestTrim", _upperBodyPivot, new Vector3(0f, 0.42f, 0.175f), new Vector3(0.32f, 0.28f, 0.04f), goldTrimMat);
+                if (_leftArmPivot != null)
+                    MakePart("RedPauldronHorn_L", _leftArmPivot, new Vector3(-0.14f, 0.16f, 0f), new Vector3(0.14f, 0.22f, 0.10f), goldTrimMat);
+                if (_rightArmPivot != null)
+                    MakePart("RedPauldronHorn_R", _rightArmPivot, new Vector3(0.14f, 0.16f, 0f), new Vector3(0.14f, 0.22f, 0.10f), goldTrimMat);
+            }
+
+            // 0b. Long Ngoa Xích Diễm (Giày Đỏ — Ủng chiến thần rồng đỏ viền vàng + tàn lửa dưới gót chân!)
+            if (RedLootInventory.HasEquippedRedBoots())
+            {
+                if (_leftLegPivot != null)
+                {
+                    MakePart("RedBoot_L", _leftLegPivot, new Vector3(0f, -0.66f, 0.04f), new Vector3(0.30f, 0.26f, 0.36f), redScaleMat);
+                    MakePart("RedBootTrim_L", _leftLegPivot, new Vector3(0f, -0.54f, 0.04f), new Vector3(0.32f, 0.07f, 0.34f), goldTrimMat);
+                }
+                if (_rightLegPivot != null)
+                {
+                    MakePart("RedBoot_R", _rightLegPivot, new Vector3(0f, -0.66f, 0.04f), new Vector3(0.30f, 0.26f, 0.36f), redScaleMat);
+                    MakePart("RedBootTrim_R", _rightLegPivot, new Vector3(0f, -0.54f, 0.04f), new Vector3(0.32f, 0.07f, 0.34f), goldTrimMat);
+                }
+            }
+
+            // 1. Cánh Xích Diễm Long (Dựng đúng dáng Cánh Rồng Lửa ảnh mẫu: khung xương Hắc Diệu Thạch sắc nhọn có vuốt cong, màng đỏ ruby cắt khuyết vòm rồng, gân dung nham cam-vàng & viền lửa cháy!)
+            if (RedLootInventory.HasEquippedRedWings() && _upperBodyPivot != null)
+            {
+                Material wingObsidianMat = MakeMat(urpLit, new Color(0.09f, 0.08f, 0.12f), new Color(0.20f, 0.04f, 0.02f), 0.90f, 0.88f, PbrSurfaceKind.ForgedMetal);
+                Material wingMembraneMat = MakeMat(urpLit, new Color(0.68f, 0.05f, 0.05f), new Color(0.95f, 0.14f, 0.04f) * 1.15f, 0.22f, 0.62f, PbrSurfaceKind.ForgedMetal);
+                Material wingLavaVeinMat = MakeMat(urpLit, new Color(1.0f, 0.62f, 0.08f), new Color(1.0f, 0.56f, 0.06f) * 3.1f, 0.10f, 0.95f, PbrSurfaceKind.ForgedMetal);
+                Material wingFireEdgeMat = MakeMat(urpLit, new Color(1.0f, 0.34f, 0.05f), new Color(1.0f, 0.42f, 0.06f) * 2.5f, 0.15f, 0.92f, PbrSurfaceKind.ForgedMetal);
+                BuildDetailedCrimsonDragonWings(_upperBodyPivot, wingObsidianMat, wingMembraneMat, wingLavaVeinMat, wingFireEdgeMat);
+            }
+
+            // 2. Huyết Long Quyền Giáp (Tu La — Đôi găng giáp rồng đỏ rực lửa cháy mạnh + ánh sáng lửa quanh 2 nắm đấm!)
+            if (heroClass == HeroClass.TuLa && RedLootInventory.HasEquippedRedWeapon(HeroClass.TuLa))
+            {
+                if (_leftArmPivot != null)
+                {
+                    MakePart("RedGauntlet_L", _leftArmPivot, new Vector3(0f, -0.54f, 0.02f), new Vector3(0.34f, 0.32f, 0.34f), redScaleMat);
+                    MakePart("RedClaws_L", _leftArmPivot, new Vector3(0f, -0.68f, 0.16f), new Vector3(0.28f, 0.08f, 0.16f), goldTrimMat);
+                    AttachCrimsonFlameVfx(_leftArmPivot, new Vector3(0f, -0.56f, 0.04f), 0.16f, 26f, 0.16f);
+                }
+                if (_rightArmPivot != null)
+                {
+                    MakePart("RedGauntlet_R", _rightArmPivot, new Vector3(0f, -0.54f, 0.02f), new Vector3(0.34f, 0.32f, 0.34f), redScaleMat);
+                    MakePart("RedClaws_R", _rightArmPivot, new Vector3(0f, -0.68f, 0.16f), new Vector3(0.28f, 0.08f, 0.16f), goldTrimMat);
+                    AttachCrimsonFlameVfx(_rightArmPivot, new Vector3(0f, -0.56f, 0.04f), 0.16f, 26f, 0.16f);
+
+                    var fistLightObj = new GameObject("CrimsonGauntletLight");
+                    fistLightObj.hideFlags = HideFlags.DontSave;
+                    fistLightObj.transform.SetParent(_rightArmPivot, false);
+                    fistLightObj.transform.localPosition = new Vector3(0f, -0.56f, 0.12f);
+                    var fl = fistLightObj.AddComponent<Light>();
+                    fl.type = LightType.Point;
+                    fl.color = new Color(1.0f, 0.32f, 0.08f);
+                    fl.range = 4.2f;
+                    fl.intensity = 2.4f;
+                    fl.shadows = LightShadows.None;
+                }
+            }
+
+            // 3. Xích Long Pháp Châu (Long Tộc — Cầu rồng lửa có 2 vòng cổ ngữ xoay tròn + tàn lửa tinh tế!)
+            if (heroClass == HeroClass.LongToc && RedLootInventory.HasEquippedRedWeapon(HeroClass.LongToc) && _upperBodyPivot != null)
+            {
+                var orbRoot = new GameObject("CrimsonDragonOrb3D").transform;
+                orbRoot.SetParent(_upperBodyPivot, false);
+                orbRoot.localPosition = new Vector3(0.58f, 0.80f, -0.06f);
+                var orbGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                Destroy(orbGo.GetComponent<Collider>());
+                orbGo.transform.SetParent(orbRoot, false);
+                orbGo.transform.localScale = Vector3.one * 0.34f;
+                orbGo.GetComponent<Renderer>().sharedMaterial = flameCoreMat;
+                _redOrbRingH = MakePart("OrbRingH", orbRoot, Vector3.zero, new Vector3(0.54f, 0.04f, 0.54f), goldTrimMat).transform;
+                var ringV = MakePart("OrbRingV", orbRoot, Vector3.zero, new Vector3(0.50f, 0.04f, 0.50f), redScaleMat);
+                ringV.transform.localRotation = Quaternion.Euler(65f, 25f, 0f);
+                _redOrbRingV = ringV.transform;
+                AttachCrimsonFlameVfx(orbRoot, Vector3.zero, 0.16f, 10f, 0.10f);
+            }
+
+            // 4. Huyết Long Kiếm (Kiếm Thánh — Lưỡi hắc diệu thạch rực lửa đỏ + tàn lửa mảnh dọc sống kiếm!)
+            if (heroClass == HeroClass.KiemThanh && RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh) && _handSwordRoot != null)
+            {
+                MakePart("RedSwordPommel", _handSwordRoot.transform, new Vector3(0f, -0.22f, 0f), new Vector3(0.14f, 0.12f, 0.14f), goldTrimMat);
+                MakePart("RedSwordHilt", _handSwordRoot.transform, new Vector3(0f, -0.05f, 0f), new Vector3(0.09f, 0.30f, 0.09f), obsidianMat);
+                MakePart("RedSwordGuard", _handSwordRoot.transform, new Vector3(0f, 0.12f, 0f), new Vector3(0.42f, 0.10f, 0.14f), goldTrimMat);
+                MakePart("RedSwordBladeCore", _handSwordRoot.transform, new Vector3(0f, 0.90f, 0f), new Vector3(0.14f, 1.54f, 0.055f), obsidianMat);
+                MakePart("RedSwordMoltenEdge", _handSwordRoot.transform, new Vector3(0f, 0.92f, 0f), new Vector3(0.19f, 1.48f, 0.030f), flameCoreMat);
+                MakePart("RedSwordTip", _handSwordRoot.transform, new Vector3(0f, 1.72f, 0f), new Vector3(0.09f, 0.24f, 0.04f), redScaleMat);
+
+                // Tàn lửa đỏ mảnh chạy dọc thân kiếm (gọn sang, không thô) + ánh sáng đỏ kim
+                AttachCrimsonFlameVfx(_handSwordRoot.transform, new Vector3(0f, 0.72f, 0f), 0.08f, 10f, 0.09f);
+                AttachCrimsonFlameVfx(_handSwordRoot.transform, new Vector3(0f, 1.38f, 0f), 0.07f, 10f, 0.08f);
+
+                var bladeLightObj = new GameObject("CrimsonBladeLight");
+                bladeLightObj.hideFlags = HideFlags.DontSave;
+                bladeLightObj.transform.SetParent(_handSwordRoot.transform, false);
+                bladeLightObj.transform.localPosition = new Vector3(0f, 1.0f, 0f);
+                var bl = bladeLightObj.AddComponent<Light>();
+                bl.type = LightType.Point;
+                bl.color = new Color(1.0f, 0.26f, 0.10f);
+                bl.range = 4.2f;
+                bl.intensity = 2.0f;
+                bl.shadows = LightShadows.None;
+            }
         }
 
         private GameObject MakePart(string name, Transform parent, Vector3 localPos, Vector3 scale, Material mat)
@@ -4769,13 +5782,13 @@ namespace Shaderwing
             if (_isBusyInSkill) return;
             if (_thirdSkillCooldown > 0f)
             {
-                _statusBannerText = $"CHIÊU 3 HỒI CHIÊU ({_thirdSkillCooldown:0.0}s)";
+                _statusBannerText = L($"CHIÊU 3 HỒI CHIÊU ({_thirdSkillCooldown:0.0}s)", $"SKILL 3 COOLDOWN ({_thirdSkillCooldown:0.0}s)");
                 _statusBannerTimer = 0.8f;
                 return;
             }
-            if (_stats != null && !_stats.TrySpendEnergy(28f))
+            if (_stats != null && !_stats.TrySpendEnergy(35f))
             {
-                _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 28)";
+                _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 35)", "NOT ENOUGH ENERGY (Need 35)");
                 _statusBannerTimer = 1.0f;
                 return;
             }
@@ -4784,7 +5797,8 @@ namespace Shaderwing
             Vector3 dir = toTarget.sqrMagnitude > 0.01f ? toTarget.normalized : transform.forward;
             FaceDirectionImmediate(dir);
 
-            _thirdSkillCooldown = 5.5f;
+            _thirdSkillMaxCooldown = 4.0f;
+            _thirdSkillCooldown = _thirdSkillMaxCooldown;
             float dmgMult = _stats != null ? _stats.Skill3DamageMultiplier : 1f;
             EnsureThirdSkillVfx().UpdateTargetReticle(false, Vector3.zero, Color.white);
 
@@ -4799,7 +5813,7 @@ namespace Shaderwing
             if (currentClass == HeroClass.KiemThanh)
             {
                 // 1B nâng cấp: Tách 5 ảo ảnh từ chỗ đứng -> chạy chém quanh 5 đỉnh -> MIỄN CHỌN LÀM MỤC TIÊU -> trở về đúng chỗ bắt đầu!
-                _statusBannerText = "NGŨ ẢNH TRẢM TRẬN! (MIỄN CHỌN)";
+                _statusBannerText = L("NGŨ ẢNH TRẢM TRẬN! (MIỄN CHỌN)", "FIVE-SHADOW PENTAGRAM SLASH! (UNTARGETABLE)");
                 _statusBannerTimer = 1.8f;
                 GameObject visRoot = _bodyRoot != null ? _bodyRoot.gameObject : null;
                 bool done = false;
@@ -4812,14 +5826,14 @@ namespace Shaderwing
             else if (currentClass == HeroClass.LongToc)
             {
                 // 2C: LONG TRẢO XÉ ĐẤT (Vuốt Rồng khổng lồ cào 3 vết nứt dung nham 16m + phun trào 15 cột lửa)
-                _statusBannerText = "LONG TRẢO XÉ ĐẤT!";
+                _statusBannerText = L("LONG TRẢO XÉ ĐẤT!", "DRAGON CLAW RIFT!");
                 _statusBannerTimer = 1.6f;
                 vfx.CastDragonClawGroundRend(targetPos, dir, dmgMult);
             }
             else
             {
                 // 3A: TU LA ĐỊA NGỤC TRẢO
-                _statusBannerText = "TU LA ĐỊA NGỤC TRẢO!";
+                _statusBannerText = L("TU LA ĐỊA NGỤC TRẢO!", "ASURA ABYSSAL GRASP!");
                 _statusBannerTimer = 1.6f;
                 vfx.CastAsuraInfernalClaws(targetPos, dir, dmgMult);
             }
@@ -4873,13 +5887,13 @@ namespace Shaderwing
             _kiemThanhDomainHitStacks = Mathf.Min(3, _kiemThanhDomainHitStacks + 1);
             if (_kiemThanhDomainHitStacks < 3)
             {
-                _statusBannerText = $"KIẾM VỰC TÍCH Ý: {_kiemThanhDomainHitStacks}/3 ĐÒN TRÚNG";
+                _statusBannerText = L($"KIẾM VỰC TÍCH Ý: {_kiemThanhDomainHitStacks}/3 ĐÒN TRÚNG", $"BLADE DOMAIN CHARGE: {_kiemThanhDomainHitStacks}/3 HITS");
                 _statusBannerTimer = 1.0f;
             }
             else
             {
                 _kiemThanhHiddenReadyTime = Time.time;
-                _statusBannerText = "ĐỦ 3 ĐÒN TRÚNG — MỞ KHÓA THỨ NGUYÊN TRẢM [K]!";
+                _statusBannerText = L("ĐỦ 3 ĐÒN TRÚNG — MỞ KHÓA THỨ NGUYÊN TRẢM [K]!", "3 HITS REACHED — RIFT SEVER [K] UNLOCKED!");
                 _statusBannerTimer = 1.8f;
                 TriggerCameraShake(0.10f, 0.14f);
             }
@@ -4892,6 +5906,13 @@ namespace Shaderwing
                 _stats.SetSusanooBuff(false);
 
             bool domainOn = currentClass == HeroClass.KiemThanh && _bladeMaster != null && _bladeMaster.IsDomainActive;
+            if (_stats != null && _stats.isBladeDomainBuffActive != domainOn)
+                _stats.SetBladeDomainBuff(domainOn);
+
+            bool dragonOn = currentClass == HeroClass.LongToc && _guardianDragons.Count > 0;
+            if (_stats != null && _stats.isDragonSpiritBuffActive != dragonOn)
+                _stats.SetDragonSpiritBuff(dragonOn);
+
             if (!domainOn)
             {
                 _kiemThanhDomainHitStacks = 0;
@@ -5184,12 +6205,12 @@ namespace Shaderwing
                             bool dragonBarrageMode = currentClass == HeroClass.LongToc && _guardianDragons.Count > 0;
                             if (!dragonBarrageMode && _stats != null && _stats.currentEnergy < 50f)
                             {
-                                _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 50)";
+                                _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 50)", "NOT ENOUGH ENERGY (Need 50)");
                                 _statusBannerTimer = 1.1f;
                             }
                             else if (dragonBarrageMode && _dragonBarrageCooldown > 0f)
                             {
-                                _statusBannerText = $"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)";
+                                _statusBannerText = L($"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)", $"TRI-DRAGON CANNON COOLDOWN ({_dragonBarrageCooldown:0.0}s)");
                                 _statusBannerTimer = 0.8f;
                             }
                             else
@@ -5458,12 +6479,12 @@ namespace Shaderwing
                         bool dragonBarrageMode = currentClass == HeroClass.LongToc && _guardianDragons.Count > 0;
                         if (!dragonBarrageMode && _stats != null && _stats.currentEnergy < 50f)
                         {
-                            _statusBannerText = "KHÔNG ĐỦ NỘI NĂNG (Cần 50)";
+                            _statusBannerText = L("KHÔNG ĐỦ NỘI NĂNG (Cần 50)", "NOT ENOUGH ENERGY (Need 50)");
                             _statusBannerTimer = 1.1f;
                         }
                         else if (dragonBarrageMode && _dragonBarrageCooldown > 0f)
                         {
-                            _statusBannerText = $"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)";
+                            _statusBannerText = L($"TAM LONG PHÁO HỒI CHIÊU ({_dragonBarrageCooldown:0.0}s)", $"TRI-DRAGON CANNON COOLDOWN ({_dragonBarrageCooldown:0.0}s)");
                             _statusBannerTimer = 0.8f;
                         }
                         else
@@ -5642,7 +6663,9 @@ namespace Shaderwing
 
             // 2. Nút Chạy nhanh phía trên Joystick
             Color sprintFill = _sprintToggle ? new Color(1f, 0.68f, 0.12f, 0.82f) : new Color(0.12f, 0.14f, 0.20f, 0.58f);
-            DrawActionCircleButton(sprintCenter, sprintR, sprintFill, new Color(1f, 0.85f, 0.4f, 0.9f), _sprintToggle ? "NHANH\nON" : "CHẠY\nNHANH", Mathf.RoundToInt(10 * uiScale));
+            DrawActionCircleButton(sprintCenter, sprintR, sprintFill, new Color(1f, 0.85f, 0.4f, 0.9f),
+                _sprintToggle ? L("NHANH\nON", "SPRINT\nON") : L("CHẠY\nNHANH", "SPRINT"),
+                Mathf.RoundToInt(10 * uiScale));
 
             // 3. Các nút chiến đấu & Skill Joystick góc dưới phải
             bool susanooActive = IsSusanooActive();
@@ -5655,25 +6678,25 @@ namespace Shaderwing
 
             string atkLabel;
             if (susanooActive)
-                atkLabel = (Time.time - _lastSusanooSlashTime > 1.8f || _susanooSlashStep == 0) ? "CHÉM\nTRÁI"
-                         : (_susanooSlashStep == 1 ? "CHÉM\nPHẢI" : "XÉ ĐẤT\nHẮC HỎA");
+                atkLabel = (Time.time - _lastSusanooSlashTime > 1.8f || _susanooSlashStep == 0) ? L("CHÉM\nTRÁI", "LEFT\nSLASH")
+                         : (_susanooSlashStep == 1 ? L("CHÉM\nPHẢI", "RIGHT\nSLASH") : L("XÉ ĐẤT\nHẮC HỎA", "OBSIDIAN\nCLEAVE"));
             else if (domainActive)
-                atkLabel = "PHI\nKIẾM";
+                atkLabel = L("PHI\nKIẾM", "SPIRIT\nBLADE");
             else if (dragonUltActive)
-                atkLabel = "LONG\nHỎA";
+                atkLabel = L("LONG\nHỎA", "DRAGON\nFIRE");
             else
-                atkLabel = currentClass == HeroClass.TuLa ? "ĐẤM" : (currentClass == HeroClass.KiemThanh ? "CHÉM" : "CẦU\nLỬA");
+                atkLabel = currentClass == HeroClass.TuLa ? L("ĐẤM", "PUNCH") : (currentClass == HeroClass.KiemThanh ? L("CHÉM", "SLASH") : L("CẦU\nLỬA", "FIRE\nORB"));
 
             string skillLabel = currentClass == HeroClass.TuLa
-                ? (susanooActive ? (flameComboReady ? "THẬP TỰ\nCHOÁNG!" : "CÂU NGỌC\nTHIÊN THẠCH") : "BỘC\nPHÁ")
+                ? (susanooActive ? (flameComboReady ? L("THẬP TỰ\nCHOÁNG!", "CROSS\nSTUN!") : L("HUYẾT CHÂU\nTHIÊN THẠCH", "CRIMSON\nMETEOR")) : L("BỘC\nPHÁ", "BURST"))
                 : currentClass == HeroClass.KiemThanh
-                ? (judgementComboReady ? "THỨ\nNGUYÊN!" : "VẠN\nKIẾM")
-                : (dragonComboReady ? "LONG\nTỨC!" : "CƯỠI\nRỒNG");
-            string ultLabel = currentClass == HeroClass.TuLa ? "SUSANOO"
-                            : currentClass == HeroClass.KiemThanh ? "KIẾM\nVỰC"
+                ? (judgementComboReady ? L("THỨ\nNGUYÊN!", "RIFT\nSEVER!") : L("VẠN\nKIẾM", "MYRIAD\nSWORDS"))
+                : (dragonComboReady ? L("LONG\nTỨC!", "DRAGON\nBREATH!") : L("CƯỠI\nRỒNG", "DRAGON\nRIDE"));
+            string ultLabel = currentClass == HeroClass.TuLa ? L("PHÁP\nTƯỚNG", "ASURA\nTITAN")
+                            : currentClass == HeroClass.KiemThanh ? L("KIẾM\nVỰC", "BLADE\nDOMAIN")
                             : (dragonUltActive
-                                ? (_dragonBarrageCooldown > 0f ? $"PHÁO\n{_dragonBarrageCooldown:0.0}s" : "BẮN\nPHÁO!")
-                                : "3 RỒNG");
+                                ? (_dragonBarrageCooldown > 0f ? $"{L("PHÁO", "CANNON")}\n{_dragonBarrageCooldown:0.0}s" : L("BẮN\nPHÁO!", "FIRE\nCANNON!"))
+                                : L("3 RỒNG", "3 DRAGONS"));
 
             bool anyComboReady = flameComboReady || asuraComboReady || judgementComboReady || dragonComboReady;
             Color skillFillCol = (flameComboReady || asuraComboReady || dragonComboReady) ? new Color(1.0f, 0.28f, 0.08f, 0.88f)
@@ -5685,7 +6708,7 @@ namespace Shaderwing
 
             int nextJumpIdx = _isGrounded ? 0 : (_jumpCount <= 0 ? 1 : Mathf.Min(_jumpCount, JumpBtnLabels.Length - 1));
             bool airExhausted = !_isGrounded && _jumpCount >= Mathf.Max(1, maxJumps);
-            string jumpLabel = JumpBtnLabels[nextJumpIdx];
+            string jumpLabel = GameSettingsManager.IsEnglish ? JumpBtnLabelsEn[nextJumpIdx] : JumpBtnLabels[nextJumpIdx];
             Color jumpFillCol = airExhausted ? new Color(0.14f, 0.24f, 0.34f, 0.45f)
                               : (nextJumpIdx >= 3) ? new Color(0.26f, 0.78f, 0.96f, 0.88f)
                               : new Color(0.18f, 0.62f, 0.78f, 0.74f);
@@ -5707,9 +6730,9 @@ namespace Shaderwing
 
             string comboLabel = _thirdSkillCooldown > 0f
                 ? $"{_thirdSkillCooldown:0.0}s"
-                : (currentClass == HeroClass.TuLa ? "ĐỊA NGỤC\nTRẢO"
-                : currentClass == HeroClass.KiemThanh ? "NGŨ ẢNH\nTRẢM"
-                : "LONG\nTRẢO");
+                : (currentClass == HeroClass.TuLa ? L("ĐỊA NGỤC\nTRẢO", "ABYSSAL\nGRASP")
+                : currentClass == HeroClass.KiemThanh ? L("NGŨ ẢNH\nTRẢM", "5-SHADOW\nSLASH")
+                : L("LONG\nTRẢO", "DRAGON\nCLAW"));
             Color comboFillCol = currentClass == HeroClass.TuLa ? new Color(0.68f, 0.20f, 0.92f, 0.88f)
                                : currentClass == HeroClass.KiemThanh ? new Color(0.16f, 0.62f, 0.96f, 0.90f)
                                : new Color(0.95f, 0.36f, 0.12f, 0.90f);
@@ -5731,6 +6754,10 @@ namespace Shaderwing
             DrawSkillJoystickButton(skillCenter, skillR, _skillAimInput, skillDragging, true, 1.45f,
                 skillFillCol, hiddenReady ? new Color(0.20f, 0.96f, 0.72f, 1.0f) : skillRimCol,
                 skillLabel, Mathf.RoundToInt(10 * uiScale), uiScale, skillKIcon);
+
+            // Vẽ lớp phủ đếm ngược hồi chiêu nút [K] (trừ Thứ Nguyên Trảm Kiếm Thánh vì 0s hồi chiêu!)
+            if (_skill1Cooldown > 0f && !(currentClass == HeroClass.KiemThanh && hiddenReady))
+                DrawSkillCooldownOverlay(skillCenter, skillR, _skill1Cooldown, _skill1MaxCooldown, uiScale);
 
             if (hiddenReady)
             {
@@ -5754,36 +6781,63 @@ namespace Shaderwing
 
             DrawSkillJoystickButton(ultCenter, ultR, _ultAimInput, ultDragging, true, 1.55f,
                 ultFillCol, ultRimCol, ultLabel, Mathf.RoundToInt(10 * uiScale), uiScale, GetClassSkillIcon("s2"));
+            float ultCd = dragonUltActive ? _dragonBarrageCooldown : _skill2Cooldown;
+            float ultMaxCd = dragonUltActive ? 2.0f : _skill2MaxCooldown;
+            if (ultCd > 0f)
+                DrawSkillCooldownOverlay(ultCenter, ultR, ultCd, ultMaxCd, uiScale);
 
             DrawSkillJoystickButton(comboCenter, comboR, _comboAimInput, comboDragging, true, 1.48f,
                 comboFillCol, comboRimCol, comboLabel, Mathf.RoundToInt(10 * uiScale), uiScale, GetClassSkillIcon("s3"));
+            if (_thirdSkillCooldown > 0f)
+                DrawSkillCooldownOverlay(comboCenter, comboR, _thirdSkillCooldown, _thirdSkillMaxCooldown, uiScale);
 
             // 4. Nút Đổi Hệ gọn gàng phía trên phải
             GUI.color = new Color(0.15f, 0.12f, 0.25f, 0.82f);
             GUI.Box(switchRect, "");
             _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(13 * uiScale));
             GUI.color = new Color(1f, 0.88f, 0.35f);
-            GUI.Label(switchRect, "ĐỔI HỆ (R)", _guiSwitchStyle);
+            GUI.Label(switchRect, L("ĐỔI HỆ (R)", "CLASS (R)"), _guiSwitchStyle);
 
             // 5. Nút Dịch Chuyển Nhanh tới Đấu Trường Boss ngay bên dưới nút Đổi Hệ
             Rect bossTpRect = new Rect(switchRect.x, switchRect.yMax + 8f * uiScale, switchRect.width, switchRect.height);
             GUI.color = new Color(0.55f, 0.10f, 0.08f, 0.88f);
             GUI.Box(bossTpRect, "");
             GUI.color = new Color(1f, 0.82f, 0.28f);
-            GUI.Label(bossTpRect, "TỚI BOSS (B)", _guiSwitchStyle);
+            GUI.Label(bossTpRect, L("TỚI BOSS (B)", "TO BOSS (B)"), _guiSwitchStyle);
 
-            // 6. Nút Đổi Trời Sáng / Tối (Ngày / Hoàng Hôn / Đêm Trăng Sao) ngay dưới nút Tới Boss
+            // 6. Nút Đổi Trời Sáng / Tối ngay dưới nút Tới Boss
             Rect timeBtnRect = new Rect(switchRect.x, bossTpRect.yMax + 8f * uiScale, switchRect.width, switchRect.height);
             string skyState = ProceduralSkyIslandMap.ActiveInstance != null
                 ? ProceduralSkyIslandMap.ActiveInstance.GetTimeOfDayShortLabel()
-                : "TRỜI";
-            bool isNightNow = skyState == "BAN ĐÊM";
+                : L("TRỜI", "SKY");
+            bool isNightNow = skyState == "BAN ĐÊM" || skyState == "NIGHT";
             GUI.color = isNightNow ? new Color(0.08f, 0.14f, 0.36f, 0.90f) : new Color(0.14f, 0.28f, 0.44f, 0.88f);
             GUI.Box(timeBtnRect, "");
             GUI.color = isNightNow ? new Color(0.68f, 0.86f, 1.0f) : new Color(1.0f, 0.90f, 0.48f);
             GUI.Label(timeBtnRect, $"{skyState} (T)", _guiSwitchStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(timeBtnRect, ""))
+            {
+                _pointerUsedByUI = true;
+                CycleSkyTimeOfDay();
+            }
+            GUI.color = Color.white;
 
-            // 7. Nút Tròn Mở TỦ ĐỒ (C) đặt ở góc trên bên TRÁI ngay dưới thanh Nội Năng — chuẩn vị trí nút Trang Bị trong Liên Quân!
+            // 6b. Nút CÀI ĐẶT (Ngôn ngữ / Đồ họa / FPS / Âm thanh) ngay dưới nút Thời Khắc
+            Rect settingsBtnRect = new Rect(switchRect.x, timeBtnRect.yMax + 8f * uiScale, switchRect.width, switchRect.height);
+            GUI.color = new Color(0.10f, 0.20f, 0.34f, 0.92f);
+            GUI.Box(settingsBtnRect, "");
+            GUI.color = new Color(0.75f, 0.95f, 1.0f);
+            GUI.Label(settingsBtnRect, L("⚙ CÀI ĐẶT", "⚙ SETTINGS"), _guiSwitchStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(settingsBtnRect, ""))
+            {
+                _pointerUsedByUI = true;
+                ToggleSettingsPanel();
+            }
+            GUI.color = Color.white;
+
+            // 7. Nút Tròn Mở TỦ ĐỒ (C) đặt ở góc trên bên TRÁI ngay dưới thanh Nội Năng
             Vector2 wardrobeBtnCenter = new Vector2(58f * uiScale, 118f * uiScale);
             float wardrobeBtnR = 34f * uiScale;
             DrawActionCircleButton(
@@ -5791,8 +6845,14 @@ namespace Shaderwing
                 wardrobeBtnR,
                 new Color(0.28f, 0.12f, 0.48f, 0.88f),
                 new Color(1.0f, 0.84f, 0.30f, 0.96f),
-                "TỦ ĐỒ\n(C)",
+                L("TỦ ĐỒ\n(C)", "BAG\n(C)"),
                 Mathf.RoundToInt(11 * uiScale));
+
+            if (_stats != null && _stats.HasUnreadWardrobeItems)
+            {
+                Vector2 wBadgeCenter = wardrobeBtnCenter + new Vector2(wardrobeBtnR * 0.72f, -wardrobeBtnR * 0.72f);
+                DrawRedNotificationDot(wBadgeCenter, 9.5f * uiScale, _stats.unreadWardrobeItems, uiScale);
+            }
 
             Rect wardrobeHitRect = new Rect(wardrobeBtnCenter.x - wardrobeBtnR, wardrobeBtnCenter.y - wardrobeBtnR, wardrobeBtnR * 2f, wardrobeBtnR * 2f);
             GUI.color = new Color(1f, 1f, 1f, 0f);
@@ -5810,19 +6870,13 @@ namespace Shaderwing
                 skillPanelBtnR,
                 new Color(0.10f, 0.28f, 0.56f, 0.90f),
                 new Color(0.42f, 0.88f, 1.0f, 0.98f),
-                "KỸ NĂNG\n(U)",
+                L("KỸ NĂNG\n(U)", "SKILLS\n(U)"),
                 Mathf.RoundToInt(10.5f * uiScale));
 
-            if (_stats != null && _stats.skillPoints > 0)
+            if (_stats != null && _stats.CanAffordAnyUpgrade())
             {
                 Vector2 badgeCenter = skillPanelBtnCenter + new Vector2(skillPanelBtnR * 0.72f, -skillPanelBtnR * 0.72f);
-                float badgeR = 11.5f * uiScale;
-                DrawCircle(badgeCenter, badgeR, new Color(1.0f, 0.78f, 0.14f, 0.98f));
-                DrawRing(badgeCenter, badgeR, new Color(1f, 0.96f, 0.75f, 1f));
-                GUI.color = new Color(0.10f, 0.08f, 0.04f);
-                _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11 * uiScale));
-                GUI.Label(new Rect(badgeCenter.x - badgeR, badgeCenter.y - badgeR, badgeR * 2f, badgeR * 2f),
-                    _stats.skillPoints.ToString(), _guiHintStyle);
+                DrawRedNotificationDot(badgeCenter, 9.5f * uiScale, 0, uiScale);
             }
 
             Rect skillPanelHitRect = new Rect(skillPanelBtnCenter.x - skillPanelBtnR, skillPanelBtnCenter.y - skillPanelBtnR, skillPanelBtnR * 2f, skillPanelBtnR * 2f);
@@ -5832,6 +6886,23 @@ namespace Shaderwing
                 _pointerUsedByUI = true;
                 ToggleSkillPanel();
             }
+            GUI.color = Color.white;
+        }
+
+        private void DrawSkillCooldownOverlay(Vector2 center, float radius, float cd, float maxCd, float uiScale)
+        {
+            if (cd <= 0.01f) return;
+            float ratio = maxCd > 0.01f ? Mathf.Clamp01(cd / maxCd) : 0f;
+            DrawCircle(center, radius * 0.94f, new Color(0.02f, 0.04f, 0.09f, 0.68f));
+            DrawRadialCountdownRing(center, radius * 0.96f, ratio, new Color(1.0f, 0.84f, 0.28f, 0.96f), 3.6f * uiScale);
+
+            string cdTxt = cd >= 1f ? $"{cd:0.0}s" : $"{cd:0.0}s";
+            _guiActionBtnStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(16f * uiScale));
+            Rect r = new Rect(center.x - radius, center.y - radius, radius * 2f, radius * 2f);
+            GUI.color = new Color(0f, 0f, 0f, 0.92f);
+            GUI.Label(new Rect(r.x + 1.5f, r.y + 1.5f, r.width, r.height), cdTxt, _guiActionBtnStyle);
+            GUI.color = new Color(1.0f, 0.95f, 0.78f, 1f);
+            GUI.Label(r, cdTxt, _guiActionBtnStyle);
             GUI.color = Color.white;
         }
 
@@ -5898,14 +6969,15 @@ namespace Shaderwing
         {
             if (_guiBoxStyle == null)
             {
-                _guiBoxStyle = new GUIStyle(GUI.skin.box) { fontSize = 14, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                _guiHintStyle = new GUIStyle(GUI.skin.label) { fontSize = 12, alignment = TextAnchor.MiddleCenter };
-                _guiZoneStyle = new GUIStyle(GUI.skin.box) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                _guiChargeStyle = new GUIStyle(GUI.skin.label) { fontSize = 19, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                _guiStatusStyle = new GUIStyle(GUI.skin.label) { fontSize = 22, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                _guiBannerStyle = new GUIStyle(GUI.skin.label) { fontSize = 24, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                _guiSwitchStyle = new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                _guiActionBtnStyle = new GUIStyle(GUI.skin.label) { fontSize = 12, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+                Font uniFont = GameSettingsManager.GetUnicodeUiFont();
+                _guiBoxStyle = new GUIStyle(GUI.skin.box) { fontSize = 14, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, font = uniFont };
+                _guiHintStyle = new GUIStyle(GUI.skin.label) { fontSize = 12, alignment = TextAnchor.MiddleCenter, font = uniFont };
+                _guiZoneStyle = new GUIStyle(GUI.skin.box) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, font = uniFont };
+                _guiChargeStyle = new GUIStyle(GUI.skin.label) { fontSize = 19, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, font = uniFont };
+                _guiStatusStyle = new GUIStyle(GUI.skin.label) { fontSize = 22, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, font = uniFont };
+                _guiBannerStyle = new GUIStyle(GUI.skin.label) { fontSize = 24, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, font = uniFont };
+                _guiSwitchStyle = new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, font = uniFont };
+                _guiActionBtnStyle = new GUIStyle(GUI.skin.label) { fontSize = 12, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, font = uniFont };
             }
         }
 
@@ -5922,6 +6994,23 @@ namespace Shaderwing
             if (_ringTex == null) return;
             GUI.color = col;
             GUI.DrawTexture(new Rect(center.x - radius, center.y - radius, radius * 2f, radius * 2f), _ringTex);
+            GUI.color = Color.white;
+        }
+
+        private void DrawRedNotificationDot(Vector2 center, float radius, int count, float uiScale)
+        {
+            float pulse = 1f + Mathf.Sin(Time.unscaledTime * 6.5f) * 0.12f;
+            float outerR = radius * (1.28f * pulse);
+            DrawCircle(center, outerR, new Color(1.0f, 0.16f, 0.16f, 0.34f));
+            DrawCircle(center, radius, new Color(0.96f, 0.12f, 0.14f, 0.98f));
+            DrawRing(center, radius, new Color(1.0f, 0.95f, 0.95f, 0.96f));
+            if (count > 1)
+            {
+                string txt = count > 9 ? "9+" : count.ToString();
+                GUI.color = Color.white;
+                _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10f * uiScale));
+                GUI.Label(new Rect(center.x - radius, center.y - radius, radius * 2f, radius * 2f), txt, _guiHintStyle);
+            }
             GUI.color = Color.white;
         }
 
@@ -5988,15 +7077,15 @@ namespace Shaderwing
         private string GetCurrentZoneLabel(Vector3 pos)
         {
             float dist = Mathf.Sqrt(pos.x * pos.x + pos.z * pos.z);
-            if (dist <= 44f) return "KHU TRUNG TÂM — Quảng trường Anh Đào (80×80m)";
-            if (pos.x < -55f && pos.z < 55f) return "RỪNG QUÁI — Bãi Bông Hoa Phun Lửa (120×120m)";
-            if (pos.z < -40f && pos.x > -50f && pos.x < 30f && pos.z > -125f) return "KHU HỒ & SÔNG (80×100m)";
-            if (pos.z < -40f && pos.x >= 20f) return "BÃI QUÁI CẤP THẤP — Đất Đỏ & Skeleton (100×120m)";
-            if (pos.z >= 55f && pos.x < 25f) return "KHU NÚI & HANG TUYẾT — Hang Rồng (100×100m)";
+            if (dist <= 44f) return L("KHU TRUNG TÂM — Quảng trường Anh Đào (80×80m)", "CENTER — Sakura Plaza (80×80m)");
+            if (pos.x < -55f && pos.z < 55f) return L("RỪNG QUÁI — Bãi Bông Hoa Phun Lửa (120×120m)", "WEST FOREST — Flame Flora Camp (120×120m)");
+            if (pos.z < -40f && pos.x > -50f && pos.x < 30f && pos.z > -125f) return L("KHU HỒ & SÔNG (80×100m)", "LAKE & RIVERS (80×100m)");
+            if (pos.z < -40f && pos.x >= 20f) return L("BÃI QUÁI CẤP THẤP — Đất Đỏ & Skeleton (100×120m)", "RED MESA — Skeleton Camp (100×120m)");
+            if (pos.z >= 55f && pos.x < 25f) return L("KHU NÚI & HANG TUYẾT — Hang Rồng (100×100m)", "SNOW PEAKS — Dragon Cavern (100×100m)");
             if (Vector2.Distance(new Vector2(pos.x, pos.z), new Vector2(92f, 116f)) <= 32f)
-                return "ĐẤU TRƯỜNG TINH THỂ TÍM — WORLD BOSS: XÍCH DIỄM LONG VƯƠNG";
-            if (pos.z >= 45f && pos.x >= 25f) return "KHU QUÁI MẠNH / BOSS — Vòm Đá & Cao Nguyên Đông Bắc (100×100m)";
-            return "ĐẠI LỤC SHADERWING (512×512m)";
+                return L("ĐẤU TRƯỜNG TINH THỂ TÍM — KHU BOSS", "AMETHYST ARENA — BOSS ZONE");
+            if (pos.z >= 45f && pos.x >= 25f) return L("CAO NGUYÊN ĐÔNG BẮC — Vòm Đá & Lôi Đế (100×100m)", "NORTHEAST HIGHLAND — Thunder Emperor (100×100m)");
+            return L("ĐẠI LỤC SHADERWING (512×512m)", "SHADERWING CONTINENT (512×512m)");
         }
 
         private void ToggleWardrobe()
@@ -6006,6 +7095,7 @@ namespace Shaderwing
             _lastWardrobeToggleFrame = Time.frameCount;
 
             _isWardrobeOpen = !_isWardrobeOpen;
+            if (_stats != null) _stats.hideHud = _isWardrobeOpen;
             ResetMobileDragInputs();
             _isDraggingWardrobeRotate = false;
             _isDraggingWardrobeJoyMouse = false;
@@ -6015,6 +7105,7 @@ namespace Shaderwing
 
             if (_isWardrobeOpen)
             {
+                if (_stats != null) _stats.MarkWardrobeSeen();
                 _wardrobeSavedRot = transform.rotation;
                 _wardrobeYawOffset = 0f;
                 // Đặt tư thế đứng thẳng đẹp mắt để ngắm đồ
@@ -6031,9 +7122,9 @@ namespace Shaderwing
                     _wardrobePreviewLight.hideFlags = HideFlags.DontSave;
                     var l = _wardrobePreviewLight.AddComponent<Light>();
                     l.type = LightType.Point;
-                    l.color = new Color(1.0f, 0.96f, 0.90f);
-                    l.range = 10f;
-                    l.intensity = 10f;
+                    l.color = new Color(1.0f, 0.97f, 0.94f);
+                    l.range = 8f;
+                    l.intensity = 2.8f; // Ánh sáng phụ dịu tự nhiên để giữ đúng màu nhân vật như ngoài map!
                     l.shadows = LightShadows.None;
                 }
                 _wardrobePreviewLight.SetActive(true);
@@ -6247,6 +7338,7 @@ namespace Shaderwing
         }
 
         private static readonly string[] InventoryTabNames = { "Tất Cả", "Quần", "Áo", "Vật Phẩm", "Vũ Khí", "Khác" };
+        private static readonly string[] InventoryTabNamesEn = { "All", "Pants", "Armor", "Items", "Weapons", "Other" };
 
         private enum InventoryIconKind { Shirt, Pants, Sword, Dragon }
 
@@ -6254,10 +7346,18 @@ namespace Shaderwing
         {
             public string Name;
             public string StatusLabel;
+            public string StatShort;
+            public string StatDetail;
             public int CategoryTab; // 1=Quần, 2=Áo, 3=Vật Phẩm, 4=Vũ Khí, 5=Khác
             public InventoryIconKind IconKind;
             public Color PrimaryCol;
             public Color AccentCol;
+            public Texture2D CustomIcon;
+            public bool IsRedMythic;
+            public bool IsRedDiamondStack;
+            public string RedItemUid;
+            public RedItemKind RedKind;
+            public int RedStars;
         }
 
         private void DrawWardrobeUI()
@@ -6339,7 +7439,62 @@ namespace Shaderwing
             GUI.color = new Color(0.86f, 0.94f, 1f);
             _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11 * uiScale));
             GUI.Label(new Rect(wJoyCenter.x - 75f * uiScale, wJoyCenter.y + wJoyR + 2f, 150f * uiScale, 18f * uiScale),
-                "XOAY 360° / ZOOM", _guiHintStyle);
+                L("XOAY 360° / ZOOM", "ROTATE 360° / ZOOM"), _guiHintStyle);
+
+            // 1b. BẢNG 5 CHỈ SỐ NHÂN VẬT NGAY TRONG TỦ ĐỒ (Góc trên trái — gọn đẹp không che nhân vật 3D!)
+            if (_stats != null)
+            {
+                float statBoxW = Mathf.Min(sw * 0.34f, 305f * uiScale);
+                float statBoxH = 166f * uiScale;
+                float statBoxX = 20f * uiScale;
+                float statBoxY = 18f * uiScale;
+
+                DrawRoundedBox(new Rect(statBoxX - 2f, statBoxY - 2f, statBoxW + 4f, statBoxH + 4f), new Color(0.32f, 0.68f, 1.0f, 0.78f));
+                DrawRoundedBox(new Rect(statBoxX, statBoxY, statBoxW, statBoxH), new Color(0.05f, 0.08f, 0.18f, 0.90f));
+
+                GUI.color = new Color(1.0f, 0.88f, 0.36f);
+                _guiSwitchStyle.alignment = TextAnchor.MiddleLeft;
+                _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.5f * uiScale));
+                GUI.Label(new Rect(statBoxX + 12f * uiScale, statBoxY + 6f * uiScale, statBoxW - 24f * uiScale, 22f * uiScale),
+                    $"✦  {L("CHỈ SỐ NHÂN VẬT", "CHARACTER STATS")}", _guiSwitchStyle);
+
+                GUI.color = new Color(0.32f, 0.62f, 1.0f, 0.35f);
+                GUI.DrawTexture(new Rect(statBoxX + 10f * uiScale, statBoxY + 30f * uiScale, statBoxW - 20f * uiScale, 1.2f), Texture2D.whiteTexture);
+
+                float lineY = statBoxY + 36f * uiScale;
+                float lineH = 24f * uiScale;
+                _guiHintStyle.alignment = TextAnchor.MiddleLeft;
+                _guiHintStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12f * uiScale));
+
+                // 1. Sức Đánh (Dame)
+                GUI.color = new Color(1.0f, 0.66f, 0.28f);
+                GUI.Label(new Rect(statBoxX + 12f * uiScale, lineY, statBoxW - 24f * uiScale, lineH),
+                    $"⚔  {L("Sức Đánh", "ATK")}: {Mathf.RoundToInt(_stats.currentAttack)}  ({L("Gốc", "Base")} {Mathf.RoundToInt(_stats.baseAttack)} + {Mathf.RoundToInt(_stats.equipBonusAttack)})", _guiHintStyle);
+
+                // 2. HP
+                GUI.color = new Color(1.0f, 0.42f, 0.46f);
+                GUI.Label(new Rect(statBoxX + 12f * uiScale, lineY + lineH, statBoxW - 24f * uiScale, lineH),
+                    $"❤  HP: {Mathf.RoundToInt(_stats.maxHp)}  ({L("Gốc", "Base")} {Mathf.RoundToInt(_stats.baseMaxHp)} + {Mathf.RoundToInt(_stats.equipBonusHp)})", _guiHintStyle);
+
+                // 3. Giáp
+                GUI.color = new Color(0.98f, 0.84f, 0.34f);
+                GUI.Label(new Rect(statBoxX + 12f * uiScale, lineY + lineH * 2f, statBoxW - 24f * uiScale, lineH),
+                    $"🛡  {L("Giáp", "DEF")}: {Mathf.RoundToInt(_stats.currentArmor)}  ({L("Áo", "Armor")} +{Mathf.RoundToInt(_stats.equipBonusArmor)} • -{_stats.ArmorDamageReductionPercent:0.0}%)", _guiHintStyle);
+
+                // 4. Tỉ Lệ Chí Mạng
+                GUI.color = new Color(0.45f, 0.94f, 1.0f);
+                GUI.Label(new Rect(statBoxX + 12f * uiScale, lineY + lineH * 3f, statBoxW - 24f * uiScale, lineH),
+                    $"✦  {L("Tỉ Lệ Chí Mạng", "Crit Rate")}: {Mathf.RoundToInt(_stats.CurrentCritChance * 100f)}%", _guiHintStyle);
+
+                // 5. Sát Thương Chí Mạng
+                GUI.color = new Color(0.95f, 0.56f, 1.0f);
+                GUI.Label(new Rect(statBoxX + 12f * uiScale, lineY + lineH * 4f, statBoxW - 24f * uiScale, lineH),
+                    $"✹  {L("ST Chí Mạng", "Crit DMG")}: {Mathf.RoundToInt(_stats.CurrentCritDamageMultiplier * 100f)}%", _guiHintStyle);
+
+                _guiSwitchStyle.alignment = TextAnchor.MiddleCenter;
+                _guiHintStyle.alignment = TextAnchor.MiddleCenter;
+                GUI.color = Color.white;
+            }
 
             // 2. NỬA PHẢI: BẢNG TÚI ĐỒ CHUẨN GIAO DIỆN MẪU (Nền xanh đêm sâu + viền xanh lam phát sáng)
             float panelW = Mathf.Min(sw * 0.54f, 700f * uiScale);
@@ -6359,7 +7514,7 @@ namespace Shaderwing
             GUI.color = new Color(0.95f, 0.97f, 1.0f);
             _guiBannerStyle.fontSize = Mathf.Max(16, Mathf.RoundToInt(22 * uiScale));
             _guiBannerStyle.alignment = TextAnchor.MiddleLeft;
-            GUI.Label(new Rect(panelX + pad, headerY, 160f * uiScale, headerH), "Túi Đồ", _guiBannerStyle);
+            GUI.Label(new Rect(panelX + pad, headerY, 160f * uiScale, headerH), L("Túi Đồ", "Inventory"), _guiBannerStyle);
             _guiBannerStyle.alignment = TextAnchor.MiddleCenter;
 
             float closeSize = 32f * uiScale;
@@ -6383,7 +7538,7 @@ namespace Shaderwing
             {
                 GUI.color = new Color(0.55f, 0.64f, 0.78f, 0.85f);
                 _guiHintStyle.alignment = TextAnchor.MiddleLeft;
-                GUI.Label(new Rect(searchX + 12f, headerY + 2f, searchW - 20f, headerH - 4f), "Tìm kiếm vật phẩm...", _guiHintStyle);
+                GUI.Label(new Rect(searchX + 12f, headerY + 2f, searchW - 20f, headerH - 4f), L("Tìm kiếm vật phẩm...", "Search items..."), _guiHintStyle);
                 _guiHintStyle.alignment = TextAnchor.MiddleCenter;
             }
             GUI.color = Color.white;
@@ -6402,7 +7557,7 @@ namespace Shaderwing
                 DrawRoundedBox(tRect, active ? new Color(1.0f, 0.78f, 0.18f, 0.98f) : new Color(0.11f, 0.16f, 0.28f, 0.92f));
                 GUI.color = active ? new Color(0.08f, 0.08f, 0.12f) : new Color(0.86f, 0.90f, 0.98f);
                 _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12 * uiScale));
-                GUI.Label(tRect, InventoryTabNames[i], _guiSwitchStyle);
+                GUI.Label(tRect, GameSettingsManager.IsEnglish ? InventoryTabNamesEn[i] : InventoryTabNames[i], _guiSwitchStyle);
 
                 GUI.color = new Color(1f, 1f, 1f, 0f);
                 if (GUI.Button(tRect, ""))
@@ -6413,35 +7568,76 @@ namespace Shaderwing
             }
             GUI.color = Color.white;
 
-            // === CHUẨN BỊ ĐÚNG 2 MÓN QUẦN & ÁO HIỆN TẠI ĐANG MẶC (KHÔNG THÊM ĐỒ ẢO KHÁC!) ===
-            Color curArmor = currentClass == HeroClass.KiemThanh ? new Color(0.92f, 0.94f, 0.98f)
-                           : currentClass == HeroClass.LongToc ? new Color(0.82f, 0.22f, 0.12f)
-                           : new Color(0.14f, 0.14f, 0.18f);
-            Color curAccent = currentClass == HeroClass.KiemThanh ? new Color(0.22f, 0.36f, 0.78f)
-                            : currentClass == HeroClass.LongToc ? new Color(0.98f, 0.74f, 0.20f)
-                            : new Color(0.75f, 0.10f, 0.12f);
+            // === CHUẨN BỊ ĐÚNG 2 MÓN QUẦN & ÁO HIỆN TẠI ĐANG MẶC (KHỚP 100% MÀU 3D NHÂN VẬT!) ===
+            Color curArmor = currentClass == HeroClass.KiemThanh ? new Color(0.92f, 0.95f, 1.00f)
+                           : currentClass == HeroClass.LongToc ? new Color(0.86f, 0.22f, 0.12f)
+                           : new Color(0.20f, 0.18f, 0.26f);
+            Color curPants = currentClass == HeroClass.KiemThanh ? new Color(0.16f, 0.24f, 0.48f)
+                           : currentClass == HeroClass.LongToc ? new Color(0.18f, 0.14f, 0.16f)
+                           : new Color(0.38f, 0.12f, 0.16f);
+            Color curAccent = currentClass == HeroClass.KiemThanh ? new Color(0.24f, 0.56f, 0.96f)
+                            : currentClass == HeroClass.LongToc ? new Color(0.98f, 0.76f, 0.20f)
+                            : new Color(0.86f, 0.16f, 0.18f);
             Color dummyHair = Color.black;
             _wardrobe.ApplyColorOverrides(ref curArmor, ref curAccent, ref dummyHair);
+            if (_wardrobe.OutfitColorIndex > 0)
+                curPants = Color.Lerp(curArmor * 0.45f, new Color(0.12f, 0.12f, 0.16f), 0.35f);
 
-            string heroTag = currentClass == HeroClass.KiemThanh ? "Kiếm Thánh"
-                           : currentClass == HeroClass.LongToc ? "Long Tộc"
-                           : "Tu La";
+            string heroTag = currentClass == HeroClass.KiemThanh ? L("Kiếm Thánh", "Blade Saint")
+                           : currentClass == HeroClass.LongToc ? L("Long Tộc", "Dragonkin")
+                           : L("Tu La", "Asura");
 
-            var allOwned = new List<InventorySlotItem>(3)
+            bool wearingRedArmorNow = RedLootInventory.HasEquippedRedArmor();
+            bool wearingRedWeaponNow = RedLootInventory.HasEquippedRedWeapon(currentClass);
+            bool wearingRedPantsNow = RedLootInventory.HasEquippedRedPants();
+            bool wearingRedBootsNow = RedLootInventory.HasEquippedRedBoots();
+
+            var allOwned = new List<InventorySlotItem>(4)
             {
-                new InventorySlotItem { Name = $"Áo {heroTag}", StatusLabel = "Đang mặc", CategoryTab = 2, IconKind = InventoryIconKind.Shirt, PrimaryCol = curArmor, AccentCol = curAccent },
-                new InventorySlotItem { Name = $"Quần {heroTag}", StatusLabel = "Đang mặc", CategoryTab = 1, IconKind = InventoryIconKind.Pants, PrimaryCol = curArmor * 0.78f, AccentCol = curAccent }
+                new InventorySlotItem
+                {
+                    Name = L($"Áo {heroTag}", $"{heroTag} Armor"),
+                    StatusLabel = wearingRedArmorNow ? L("Đã tháo", "Unequipped") : L("Đang mặc", "Equipped"),
+                    StatShort = wearingRedArmorNow ? L("Trong kho", "In Bag") : L("+50 Giáp", "+50 DEF"),
+                    StatDetail = L("🛡 +50 Giáp  (Cộng thẳng vào Giáp nhân vật)", "🛡 +50 DEF  (Added directly to character DEF)"),
+                    CategoryTab = 2,
+                    IconKind = InventoryIconKind.Shirt,
+                    PrimaryCol = curArmor,
+                    AccentCol = curAccent
+                },
+                new InventorySlotItem
+                {
+                    Name = L($"Quần {heroTag}", $"{heroTag} Greaves"),
+                    StatusLabel = wearingRedPantsNow ? L("Đã tháo", "Unequipped") : L("Đang mặc", "Equipped"),
+                    StatShort = wearingRedPantsNow ? L("Trong kho", "In Bag") : "+40 HP",
+                    StatDetail = L("❤ +40 HP  (Cộng thẳng vào Máu tối đa)", "❤ +40 HP  (Added directly to Max HP)"),
+                    CategoryTab = 1,
+                    IconKind = InventoryIconKind.Pants,
+                    PrimaryCol = curPants,
+                    AccentCol = curAccent
+                },
+                new InventorySlotItem
+                {
+                    Name = L($"Ủng {heroTag}", $"{heroTag} Boots"),
+                    StatusLabel = wearingRedBootsNow ? L("Đã tháo", "Unequipped") : L("Đang mặc", "Equipped"),
+                    StatShort = wearingRedBootsNow ? L("Trong kho", "In Bag") : L("+10 Giáp", "+10 DEF"),
+                    StatDetail = L("🥾 +10 Giáp  •  ⚡ +5% Tốc chạy", "🥾 +10 DEF  •  ⚡ +5% Move Speed"),
+                    CategoryTab = 5,
+                    IconKind = InventoryIconKind.Pants,
+                    PrimaryCol = new Color(0.16f, 0.14f, 0.18f),
+                    AccentCol = curAccent
+                }
             };
 
-            // Mục Vũ Khí theo đúng hệ hiện tại:
-            // - Hệ Kiếm: chỉ xem được vũ khí Kiếm đang cầm
-            // - Hệ Rồng: vũ khí là Con Rồng (đổi skill là đổi con rồng)
+            // Vũ khí thường (tự động THÁO ra cất vào kho khi đã đeo Vũ Khí Đỏ!)
             if (currentClass == HeroClass.KiemThanh)
             {
                 allOwned.Add(new InventorySlotItem
                 {
-                    Name = "Thánh Kiếm",
-                    StatusLabel = "Đang cầm",
+                    Name = L("Thánh Kiếm", "Sacred Blade"),
+                    StatusLabel = wearingRedWeaponNow ? L("Đã tháo", "Unequipped") : L("Đang cầm", "Equipped"),
+                    StatShort = wearingRedWeaponNow ? L("Trong kho", "In Bag") : L("+10 Công", "+10 ATK"),
+                    StatDetail = L("⚔ +10 Sức Đánh  •  ✦ +5% Tỉ Lệ Chí Mạng", "⚔ +10 ATK  •  ✦ +5% Crit Rate"),
                     CategoryTab = 4,
                     IconKind = InventoryIconKind.Sword,
                     PrimaryCol = new Color(0.55f, 0.85f, 1.0f),
@@ -6452,12 +7648,81 @@ namespace Shaderwing
             {
                 allOwned.Add(new InventorySlotItem
                 {
-                    Name = "Hỏa Long",
-                    StatusLabel = "Đang dùng",
+                    Name = L("Hỏa Long", "Flame Dragon"),
+                    StatusLabel = wearingRedWeaponNow ? L("Đã tháo", "Unequipped") : L("Đang dùng", "Active"),
+                    StatShort = wearingRedWeaponNow ? L("Trong kho", "In Bag") : L("+10 Công", "+10 ATK"),
+                    StatDetail = L("⚔ +10 Sức Đánh  •  ✦ +5% Tỉ Lệ Chí Mạng", "⚔ +10 ATK  •  ✦ +5% Crit Rate"),
                     CategoryTab = 4,
                     IconKind = InventoryIconKind.Dragon,
                     PrimaryCol = new Color(0.88f, 0.20f, 0.12f),
                     AccentCol = new Color(1.0f, 0.80f, 0.22f)
+                });
+            }
+            else
+            {
+                allOwned.Add(new InventorySlotItem
+                {
+                    Name = L("Hộ Thủ Tu La", "Asura Gauntlets"),
+                    StatusLabel = wearingRedWeaponNow ? L("Đã tháo", "Unequipped") : L("Đang đeo", "Equipped"),
+                    StatShort = wearingRedWeaponNow ? L("Trong kho", "In Bag") : L("+10 Công", "+10 ATK"),
+                    StatDetail = L("⚔ +10 Sức Đánh  •  ✦ +5% Tỉ Lệ Chí Mạng", "⚔ +10 ATK  •  ✦ +5% Crit Rate"),
+                    CategoryTab = 4,
+                    IconKind = InventoryIconKind.Sword,
+                    PrimaryCol = new Color(0.92f, 0.22f, 0.20f),
+                    AccentCol = new Color(0.72f, 0.24f, 0.24f)
+                });
+            }
+
+            // Bổ sung Kim Cương Đỏ Đột Phá (xếp chồng thành 1 ô duy nhất x1, x2, x3...)
+            if (RedLootInventory.RedDiamondCount > 0)
+            {
+                RedLootInventory.GetRealmBreakthroughCost(out int rDc, out int rGc);
+                string realmDetail = rDc > 0
+                    ? L($"Cảnh Giới: {RedLootInventory.GetRealmName(RedLootInventory.BreakthroughRealm)} (Đột phá cần {rDc} KC Đỏ + {rGc:N0} Vàng)",
+                        $"Realm: {RedLootInventory.GetRealmName(RedLootInventory.BreakthroughRealm)} (Next: {rDc} Red Gems + {rGc:N0} Gold)")
+                    : L($"Cảnh Giới TỐI ĐA: {RedLootInventory.GetRealmName(RedLootInventory.BreakthroughRealm)}",
+                        $"MAX Realm: {RedLootInventory.GetRealmName(RedLootInventory.BreakthroughRealm)}");
+                allOwned.Add(new InventorySlotItem
+                {
+                    Name = RedLootInventory.GetItemName(RedItemKind.RedDiamond),
+                    StatusLabel = L("Đột Phá", "Breakthrough"),
+                    StatShort = $"x{RedLootInventory.RedDiamondCount}",
+                    StatDetail = realmDetail,
+                    CategoryTab = 3,
+                    CustomIcon = RedLootInventory.GetIcon(RedItemKind.RedDiamond),
+                    IsRedMythic = true,
+                    IsRedDiamondStack = true,
+                    RedKind = RedItemKind.RedDiamond
+                });
+            }
+
+            // Bổ sung toàn bộ Trang Bị Đỏ đã nhặt (hỗ trợ nhiều món trùng / đồ hệ khác để Đeo, Đột Phá ★ hoặc Bán/Trao Đổi!)
+            var redItems = RedLootInventory.Items;
+            for (int r = 0; r < redItems.Count; r++)
+            {
+                var ri = redItems[r];
+                bool eq = RedLootInventory.IsEquipped(ri.uid);
+                bool canWear = RedLootInventory.CanClassEquip(ri.kind, currentClass);
+                int catTab = ri.kind == RedItemKind.CrimsonDragonArmor ? 2
+                           : ri.kind == RedItemKind.CrimsonDragonPants ? 1
+                           : (ri.kind == RedItemKind.CrimsonDragonWings || ri.kind == RedItemKind.CrimsonDragonBoots) ? 5
+                           : 4;
+                string starTag = ri.stars > 0 ? $" ★{ri.stars}" : "";
+                string statusTxt = eq ? L("Đang mặc", "Equipped")
+                                 : canWear ? L("Trong kho", "In Bag")
+                                 : L("Khác hệ (Bán/Đổi)", "Other Class (Trade)");
+                allOwned.Add(new InventorySlotItem
+                {
+                    Name = RedLootInventory.GetItemName(ri.kind) + starTag,
+                    StatusLabel = statusTxt,
+                    StatShort = eq ? L("★ ĐANG MẶC", "★ EQUIPPED") : RedLootInventory.GetItemShortTag(ri),
+                    StatDetail = RedLootInventory.GetItemStatSummary(ri),
+                    CategoryTab = catTab,
+                    CustomIcon = RedLootInventory.GetIcon(ri.kind),
+                    IsRedMythic = true,
+                    RedItemUid = ri.uid,
+                    RedKind = ri.kind,
+                    RedStars = ri.stars
                 });
             }
 
@@ -6472,14 +7737,15 @@ namespace Shaderwing
                 visibleItems.Add(allOwned[i]);
             }
 
-            // === LƯỚI 5 CỘT × 3 HÀNG = 15 Ô ĐỒ BO GÓC SẠCH ĐẸP ===
-            float gridY = tabY + tabH + 14f * uiScale;
-            float footerH = 44f * uiScale;
-            float gridH = (panelY + panelH - footerH - 18f * uiScale) - gridY;
+            // === LƯỚI 5 CỘT × 3 HÀNG = 15 Ô ĐỒ BO GÓC SẠCH ĐẸP + KHUNG CHI TIẾT SO SÁNH & SỬ DỤNG NHANH ===
+            float gridY = tabY + tabH + 10f * uiScale;
+            float detailH = 54f * uiScale;
+            float footerH = 40f * uiScale;
+            float gridH = (panelY + panelH - footerH - detailH - 20f * uiScale) - gridY;
             float gridW = panelW - pad * 2f;
             const int cols = 5;
             const int rows = 3;
-            float slotGap = 10f * uiScale;
+            float slotGap = 9f * uiScale;
             float slotW = (gridW - slotGap * (cols - 1)) / cols;
             float slotH = (gridH - slotGap * (rows - 1)) / rows;
 
@@ -6497,15 +7763,25 @@ namespace Shaderwing
                     bool hasItem = slotIdx < visibleItems.Count;
                     bool selected = (_wardrobeSelectedSlot == slotIdx && hasItem);
 
-                    // Viền ô (vàng sáng nếu đang chọn, xanh lam dịu nếu bình thường)
-                    DrawRoundedBox(new Rect(sRect.x - 1.5f, sRect.y - 1.5f, sRect.width + 3f, sRect.height + 3f),
-                        selected ? new Color(1.0f, 0.82f, 0.24f, 0.95f) : new Color(0.24f, 0.36f, 0.62f, 0.55f));
-                    DrawRoundedBox(sRect, hasItem ? new Color(0.11f, 0.17f, 0.32f, 0.94f) : new Color(0.08f, 0.12f, 0.24f, 0.82f));
+                    // Viền ô (Đỏ rực cho Đồ Đỏ Hiếm, vàng sáng nếu đang chọn, xanh lam dịu nếu bình thường)
+                    Color slotBorderCol = selected ? new Color(1.0f, 0.86f, 0.28f, 0.98f)
+                                        : (hasItem && visibleItems[slotIdx].IsRedMythic) ? new Color(0.98f, 0.16f, 0.18f, 0.95f)
+                                        : new Color(0.24f, 0.36f, 0.62f, 0.55f);
+                    DrawRoundedBox(new Rect(sRect.x - 1.5f, sRect.y - 1.5f, sRect.width + 3f, sRect.height + 3f), slotBorderCol);
+                    DrawRoundedBox(sRect, (hasItem && visibleItems[slotIdx].IsRedMythic)
+                        ? new Color(0.22f, 0.05f, 0.08f, 0.96f)
+                        : (hasItem ? new Color(0.11f, 0.17f, 0.32f, 0.94f) : new Color(0.08f, 0.12f, 0.24f, 0.82f)));
 
                     if (hasItem)
                     {
                         var item = visibleItems[slotIdx];
-                        if (item.IconKind == InventoryIconKind.Shirt)
+                        if (item.CustomIcon != null)
+                        {
+                            float padIco = 14f * uiScale;
+                            GUI.color = Color.white;
+                            GUI.DrawTexture(new Rect(sRect.x + padIco, sRect.y + 16f * uiScale, sRect.width - padIco * 2f, sRect.height - 34f * uiScale), item.CustomIcon, ScaleMode.ScaleToFit, true);
+                        }
+                        else if (item.IconKind == InventoryIconKind.Shirt)
                             DrawShirtIcon(sRect, item.PrimaryCol, item.AccentCol);
                         else if (item.IconKind == InventoryIconKind.Pants)
                             DrawPantsIcon(sRect, item.PrimaryCol, item.AccentCol);
@@ -6514,13 +7790,13 @@ namespace Shaderwing
                         else
                             DrawDragonIcon(sRect, item.PrimaryCol, item.AccentCol);
 
-                        // Tên món đồ ở mép trên & trạng thái ở mép dưới
-                        GUI.color = new Color(0.92f, 0.96f, 1f);
+                        // Tên món đồ ở mép trên & chỉ số trang bị ở mép dưới
+                        GUI.color = item.IsRedMythic ? new Color(1.0f, 0.42f, 0.40f) : new Color(0.94f, 0.97f, 1f);
                         _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10 * uiScale));
-                        GUI.Label(new Rect(sRect.x + 2f, sRect.y + 4f, sRect.width - 4f, 18f * uiScale), item.Name, _guiHintStyle);
+                        GUI.Label(new Rect(sRect.x + 2f, sRect.y + 3f, sRect.width - 4f, 17f * uiScale), item.Name, _guiHintStyle);
 
-                        GUI.color = new Color(1.0f, 0.86f, 0.32f);
-                        GUI.Label(new Rect(sRect.x + 2f, sRect.yMax - 20f * uiScale, sRect.width - 4f, 18f * uiScale), item.StatusLabel, _guiHintStyle);
+                        GUI.color = item.IsRedMythic ? new Color(1.0f, 0.88f, 0.32f) : new Color(0.45f, 0.98f, 0.68f);
+                        GUI.Label(new Rect(sRect.x + 2f, sRect.yMax - 19f * uiScale, sRect.width - 4f, 17f * uiScale), item.StatShort, _guiHintStyle);
 
                         GUI.color = new Color(1f, 1f, 1f, 0f);
                         if (GUI.Button(sRect, ""))
@@ -6530,18 +7806,202 @@ namespace Shaderwing
             }
             GUI.color = Color.white;
 
+            // === THANH CHI TIẾT CHỈ SỐ + THAO TÁC (ĐEO / ĐỘT PHÁ ★ / BÁN TRAO ĐỔI) ===
+            float detailY = gridY + gridH + 6f * uiScale;
+            DrawRoundedBox(new Rect(panelX + pad, detailY, gridW, detailH), new Color(0.08f, 0.13f, 0.26f, 0.94f));
+            int showIdx = (_wardrobeSelectedSlot >= 0 && _wardrobeSelectedSlot < visibleItems.Count) ? _wardrobeSelectedSlot : (visibleItems.Count > 0 ? 0 : -1);
+            if (showIdx >= 0)
+            {
+                var selItem = visibleItems[showIdx];
+                if (selItem.IsRedDiamondStack)
+                {
+                    float actBtnW = 158f * uiScale;
+                    float textW = gridW - actBtnW - 22f;
+                    GUI.color = new Color(1.0f, 0.46f, 0.46f);
+                    _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * uiScale));
+                    _guiHintStyle.alignment = TextAnchor.MiddleLeft;
+                    GUI.Label(new Rect(panelX + pad + 10f, detailY, textW, detailH), $"{selItem.Name} ({selItem.StatShort}) — {selItem.StatDetail}", _guiHintStyle);
+                    _guiHintStyle.alignment = TextAnchor.MiddleCenter;
+
+                    Rect btRect = new Rect(panelX + pad + gridW - actBtnW - 4f, detailY + 3f, actBtnW, detailH - 6f);
+                    bool canBt = _stats != null && RedLootInventory.CanBreakthroughRealm(_stats);
+                    DrawRoundedBox(btRect, canBt ? new Color(0.92f, 0.18f, 0.20f, 0.98f) : new Color(0.22f, 0.18f, 0.24f, 0.90f));
+                    GUI.color = canBt ? Color.white : new Color(0.65f, 0.65f, 0.72f);
+                    _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * uiScale));
+                    GUI.Label(btRect, L("★ ĐỘT PHÁ CẢNH GIỚI", "★ BREAKTHROUGH"), _guiSwitchStyle);
+                    if (canBt)
+                    {
+                        GUI.color = new Color(1f, 1f, 1f, 0f);
+                        if (GUI.Button(btRect, ""))
+                            RedLootInventory.TryBreakthroughRealm(_stats);
+                    }
+                }
+                else if (selItem.IsRedMythic && !string.IsNullOrEmpty(selItem.RedItemUid))
+                {
+                    float btnW = 86f * uiScale;
+                    float gapB = 5f * uiScale;
+                    float btnsTotal = btnW * 3f + gapB * 2f + 8f;
+                    float infoW = gridW - btnsTotal - 14f;
+
+                    var riObj = RedLootInventory.FindByUid(selItem.RedItemUid);
+                    bool canWear = RedLootInventory.CanClassEquip(selItem.RedKind, currentClass);
+                    bool isEq = RedLootInventory.IsEquipped(selItem.RedItemUid);
+
+                    // Dòng 1: Tên + Toàn bộ chỉ số món đồ đang có
+                    GUI.color = new Color(1.0f, 0.56f, 0.44f);
+                    _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * uiScale));
+                    _guiHintStyle.alignment = TextAnchor.MiddleLeft;
+                    GUI.Label(new Rect(panelX + pad + 8f, detailY + 3f, infoW, 22f * uiScale), $"{selItem.Name}: {selItem.StatDetail}", _guiHintStyle);
+
+                    // Dòng 2: So sánh mạnh hơn / yếu hơn bao nhiêu so với món cùng loại đang mặc!
+                    if (isEq)
+                    {
+                        GUI.color = new Color(0.45f, 0.98f, 0.68f);
+                        GUI.Label(new Rect(panelX + pad + 8f, detailY + 25f * uiScale, infoW, 22f * uiScale),
+                            L("★ Đang mặc trên người (bấm THÁO để cất vào kho)", "★ Currently Equipped (click UNEQUIP to store)"), _guiHintStyle);
+                    }
+                    else if (riObj != null && canWear)
+                    {
+                        RedLootInventory.GetItemStatBonus(riObj, out float nAtk, out float nArm, out float nHp, out float nEn, out float nCc, out float nCd);
+                        string cmpTxt = RedLootInventory.BuildStatCompareText(nAtk, nArm, nHp, nEn, nCc, nCd, RedLootInventory.GetSlot(riObj.kind), currentClass, out bool isUp);
+                        GUI.color = isUp ? new Color(0.38f, 1.0f, 0.56f) : new Color(1.0f, 0.42f, 0.36f);
+                        GUI.Label(new Rect(panelX + pad + 8f, detailY + 25f * uiScale, infoW, 22f * uiScale), cmpTxt, _guiHintStyle);
+                    }
+                    else
+                    {
+                        GUI.color = new Color(1.0f, 0.84f, 0.36f);
+                        GUI.Label(new Rect(panelX + pad + 8f, detailY + 25f * uiScale, infoW, 22f * uiScale),
+                            L("Đồ của hệ khác — có thể bấm BÁN/ĐỔI lấy Vàng & Kim Cương Đỏ!", "Other class item — TRADE/SELL for Gold & Red Diamonds!"), _guiHintStyle);
+                    }
+                    _guiHintStyle.alignment = TextAnchor.MiddleCenter;
+
+                    float bx = panelX + pad + gridW - btnsTotal + 4f;
+                    float actBtnH = detailH - 12f;
+                    float actBtnY = detailY + 6f;
+
+                    // Nút 1: SỬ DỤNG (Thay ngay đồ cũ!) / THÁO
+                    Rect eqRect = new Rect(bx, actBtnY, btnW, actBtnH);
+                    DrawRoundedBox(eqRect, canWear ? (isEq ? new Color(0.20f, 0.52f, 0.36f, 0.96f) : new Color(0.16f, 0.64f, 0.96f, 0.98f)) : new Color(0.20f, 0.22f, 0.30f, 0.85f));
+                    GUI.color = canWear ? Color.white : new Color(0.58f, 0.62f, 0.72f);
+                    _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+                    GUI.Label(eqRect, canWear ? (isEq ? L("THÁO", "UNEQUIP") : L("SỬ DỤNG", "USE")) : L("KHÁC HỆ", "OTHER"), _guiSwitchStyle);
+                    if (canWear)
+                    {
+                        GUI.color = new Color(1f, 1f, 1f, 0f);
+                        if (GUI.Button(eqRect, ""))
+                        {
+                            if (RedLootInventory.ToggleEquip(selItem.RedItemUid, currentClass))
+                            {
+                                if (_stats != null) _stats.RecalculateDerivedStats(false);
+                                BuildCharacterForClass(currentClass);
+                            }
+                        }
+                    }
+
+                    // Nút 2: ★ ĐỘT PHÁ SAO (dùng Kim Cương Đỏ + Vàng)
+                    bx += btnW + gapB;
+                    RedLootInventory.GetStarUpgradeCost(riObj, out int sDc, out int sGc);
+                    bool canStar = sDc > 0 && _stats != null && RedLootInventory.RedDiamondCount >= sDc && _stats.goldCoins >= sGc;
+                    Rect stRect = new Rect(bx, actBtnY, btnW, actBtnH);
+                    DrawRoundedBox(stRect, canStar ? new Color(0.94f, 0.20f, 0.22f, 0.98f) : new Color(0.22f, 0.18f, 0.26f, 0.88f));
+                    GUI.color = canStar ? Color.white : new Color(0.62f, 0.64f, 0.72f);
+                    GUI.Label(stRect, sDc > 0 ? $"★+1 ({sDc}◆)" : "MAX ★5", _guiSwitchStyle);
+                    if (canStar)
+                    {
+                        GUI.color = new Color(1f, 1f, 1f, 0f);
+                        if (GUI.Button(stRect, ""))
+                            RedLootInventory.TryUpgradeItemStar(selItem.RedItemUid, _stats);
+                    }
+
+                    // Nút 3: BÁN / TRAO ĐỔI (lấy Vàng + Kim Cương Đỏ)
+                    bx += btnW + gapB;
+                    Rect trRect = new Rect(bx, actBtnY, btnW, actBtnH);
+                    DrawRoundedBox(trRect, new Color(0.86f, 0.62f, 0.12f, 0.96f));
+                    GUI.color = new Color(0.10f, 0.06f, 0.02f);
+                    GUI.Label(trRect, L("BÁN/ĐỔI", "TRADE"), _guiSwitchStyle);
+                    GUI.color = new Color(1f, 1f, 1f, 0f);
+                    if (GUI.Button(trRect, "") && _stats != null)
+                    {
+                        if (RedLootInventory.TrySellOrTradeItem(selItem.RedItemUid, _stats, out _, out _))
+                        {
+                            _wardrobeSelectedSlot = -1;
+                            BuildCharacterForClass(currentClass);
+                        }
+                    }
+                }
+                else
+                {
+                    // Trang bị thường (Áo / Quần / Giày / Vũ Khí): hiển thị chỉ số + so sánh + nút SỬ DỤNG để mặc lại (tháo Đồ Đỏ)!
+                    bool isNormalPants = selItem.CategoryTab == 1;
+                    bool isNormalArmor = selItem.CategoryTab == 2;
+                    bool isNormalWeapon = selItem.CategoryTab == 4;
+                    bool isNormalBoots = selItem.CategoryTab == 5;
+                    bool isReplacedByRed = (isNormalArmor && wearingRedArmorNow)
+                                        || (isNormalWeapon && wearingRedWeaponNow)
+                                        || (isNormalPants && wearingRedPantsNow)
+                                        || (isNormalBoots && wearingRedBootsNow);
+
+                    float useBtnW = isReplacedByRed ? 110f * uiScale : 0f;
+                    float infoW = gridW - useBtnW - 22f;
+
+                    GUI.color = new Color(1.0f, 0.88f, 0.36f);
+                    _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * uiScale));
+                    _guiHintStyle.alignment = TextAnchor.MiddleLeft;
+                    GUI.Label(new Rect(panelX + pad + 10f, detailY + 3f, infoW, 22f * uiScale),
+                        $"[{selItem.StatusLabel}]  {selItem.Name}  —  {selItem.StatDetail}", _guiHintStyle);
+
+                    if (isReplacedByRed)
+                    {
+                        string cmpNorm = isNormalWeapon
+                            ? RedLootInventory.BuildStatCompareText(10f, 0f, 0f, 0f, 0.05f, 0f, RedEquipSlot.Weapon, currentClass, out bool _)
+                            : isNormalArmor
+                            ? RedLootInventory.BuildStatCompareText(0f, 50f, 0f, 0f, 0f, 0f, RedEquipSlot.Armor, currentClass, out bool _)
+                            : isNormalPants
+                            ? RedLootInventory.BuildStatCompareText(0f, 0f, 40f, 0f, 0f, 0f, RedEquipSlot.Pants, currentClass, out bool _)
+                            : RedLootInventory.BuildStatCompareText(0f, 10f, 0f, 0f, 0f, 0f, RedEquipSlot.Boots, currentClass, out bool _);
+                        GUI.color = new Color(1.0f, 0.44f, 0.38f);
+                        GUI.Label(new Rect(panelX + pad + 10f, detailY + 25f * uiScale, infoW, 22f * uiScale), cmpNorm, _guiHintStyle);
+
+                        Rect useRect = new Rect(panelX + pad + gridW - useBtnW - 4f, detailY + 6f, useBtnW, detailH - 12f);
+                        DrawRoundedBox(useRect, new Color(0.18f, 0.62f, 0.92f, 0.96f));
+                        GUI.color = Color.white;
+                        _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * uiScale));
+                        GUI.Label(useRect, L("SỬ DỤNG", "USE"), _guiSwitchStyle);
+                        GUI.color = new Color(1f, 1f, 1f, 0f);
+                        if (GUI.Button(useRect, ""))
+                        {
+                            RedEquipSlot slotToClear = isNormalWeapon ? RedEquipSlot.Weapon
+                                                     : isNormalArmor ? RedEquipSlot.Armor
+                                                     : isNormalPants ? RedEquipSlot.Pants
+                                                     : RedEquipSlot.Boots;
+                            RedLootInventory.UnequipSlot(slotToClear, currentClass);
+                            if (_stats != null) _stats.RecalculateDerivedStats(false);
+                            BuildCharacterForClass(currentClass);
+                        }
+                    }
+                    else
+                    {
+                        GUI.color = new Color(0.45f, 0.98f, 0.68f);
+                        GUI.Label(new Rect(panelX + pad + 10f, detailY + 25f * uiScale, infoW, 22f * uiScale),
+                            L("★ Đang mặc trên người", "★ Currently Equipped"), _guiHintStyle);
+                    }
+                    _guiHintStyle.alignment = TextAnchor.MiddleCenter;
+                }
+            }
+            GUI.color = Color.white;
+
             // === FOOTER: "Đã Sở Hữu: X / 15" + Nút Vàng "Sắp Xếp" + Nút Thùng Rác ===
             float footY = panelY + panelH - footerH - 8f * uiScale;
             DrawRoundedBox(new Rect(panelX + pad, footY + 4f, 190f * uiScale, footerH - 8f), new Color(0.09f, 0.13f, 0.25f, 0.90f));
             GUI.color = new Color(0.84f, 0.90f, 0.98f);
             _guiSwitchStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13 * uiScale));
-            GUI.Label(new Rect(panelX + pad, footY + 4f, 190f * uiScale, footerH - 8f), $"Đã Sở Hữu: {allOwned.Count} / {cols * rows}", _guiSwitchStyle);
+            GUI.Label(new Rect(panelX + pad, footY + 4f, 190f * uiScale, footerH - 8f), $"{L("Đã Sở Hữu", "Owned")}: {allOwned.Count} / {cols * rows}", _guiSwitchStyle);
 
-            float trashW = 46f * uiScale;
+            float trashW = 54f * uiScale;
             float trashX = panelX + panelW - pad - trashW;
             DrawRoundedBox(new Rect(trashX, footY + 3f, trashW, footerH - 6f), new Color(0.14f, 0.19f, 0.34f, 0.92f));
             GUI.color = new Color(0.82f, 0.88f, 0.98f);
-            GUI.Label(new Rect(trashX, footY + 3f, trashW, footerH - 6f), "Xóa", _guiSwitchStyle);
+            GUI.Label(new Rect(trashX, footY + 3f, trashW, footerH - 6f), L("Xóa", "Clear"), _guiSwitchStyle);
             GUI.color = new Color(1f, 1f, 1f, 0f);
             if (GUI.Button(new Rect(trashX, footY + 3f, trashW, footerH - 6f), ""))
                 _wardrobeSelectedSlot = -1;
@@ -6550,7 +8010,7 @@ namespace Shaderwing
             float sortX = trashX - sortW - 10f * uiScale;
             DrawRoundedBox(new Rect(sortX, footY + 3f, sortW, footerH - 6f), new Color(1.0f, 0.78f, 0.18f, 0.98f));
             GUI.color = new Color(0.08f, 0.08f, 0.12f);
-            GUI.Label(new Rect(sortX, footY + 3f, sortW, footerH - 6f), "Sắp Xếp", _guiSwitchStyle);
+            GUI.Label(new Rect(sortX, footY + 3f, sortW, footerH - 6f), L("Sắp Xếp", "Sort"), _guiSwitchStyle);
             GUI.color = new Color(1f, 1f, 1f, 0f);
             if (GUI.Button(new Rect(sortX, footY + 3f, sortW, footerH - 6f), ""))
                 _wardrobeSearchText = "";
@@ -6607,7 +8067,9 @@ namespace Shaderwing
             }
         }
 
-        private static readonly string[] SkillPanelTabNames = { "Chiêu & Chỉ Số", "Chỉ Số Gốc", "Thiên Phú" };
+        private static readonly string[] SkillPanelTabNames = { "Tổng Quan", "4 Chiêu Thức", "Thiên Phú" };
+        private static readonly string[] SkillPanelTabNamesEn = { "Overview", "4 Skills", "Talents" };
+        private Vector2 _skillPanelScrollPos = Vector2.zero;
 
         private void DrawSkillSlotIcon(Rect r, Color themeCol, int iconType)
         {
@@ -6615,9 +8077,10 @@ namespace Shaderwing
             DrawRoundedBox(new Rect(r.x - 1.5f, r.y - 1.5f, r.width + 3f, r.height + 3f), new Color(themeCol.r, themeCol.g, themeCol.b, 0.92f));
             DrawRoundedBox(r, new Color(themeCol.r * 0.22f, themeCol.g * 0.16f, themeCol.b * 0.30f, 0.96f));
 
-            if (iconType >= 0 && iconType <= 2)
+            if ((iconType >= 0 && iconType <= 2) || iconType == 7)
             {
-                Texture2D skillTex = GetClassSkillIcon(iconType == 0 ? "s1" : (iconType == 1 ? "s2" : "s3"));
+                string key = iconType == 0 ? "s1" : (iconType == 1 ? "s2" : (iconType == 2 ? "s3" : "hidden"));
+                Texture2D skillTex = GetClassSkillIcon(key);
                 if (skillTex != null)
                 {
                     GUI.color = Color.white;
@@ -6676,6 +8139,17 @@ namespace Shaderwing
             }
         }
 
+        private bool _isWatchingRewardAd;
+        private float _rewardAdRemaining;
+        private System.Action _pendingAdRewardAction;
+
+        private void StartRewardedAdForTimeSkip(System.Action onCompleted)
+        {
+            _isWatchingRewardAd = true;
+            _rewardAdRemaining = 3.0f;
+            _pendingAdRewardAction = onCompleted;
+        }
+
         private void DrawSkillUpgradeUI()
         {
             if (_stats == null) return;
@@ -6683,77 +8157,83 @@ namespace Shaderwing
             float sh = Screen.height;
             float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.70f, 1.28f);
 
-            float panelW = Mathf.Min(sw * 0.90f, 960f * uiScale);
-            float panelH = Mathf.Min(sh * 0.91f, 616f * uiScale);
+            float panelW = Mathf.Min(sw * 0.92f, 990f * uiScale);
+            float panelH = Mathf.Min(sh * 0.92f, 640f * uiScale);
             float panelX = (sw - panelW) * 0.5f;
             float panelY = (sh - panelH) * 0.5f;
             float pad = 14f * uiScale;
 
-            // Màu chủ đạo & tên riêng theo từng hệ
+            // Màu chủ đạo & tên riêng đủ 4 CHIÊU THỨC theo từng hệ
             string classTitle;
             Color classGlowCol;
-            string s1Name, s1Desc, s2Name, s2Desc, s3Name, s3Desc;
+            string s1Name, s1Desc, s2Name, s2Desc, s3Name, s3Desc, s4Name, s4Desc;
             string passiveTitle, passiveDesc, talentTitle, talentDesc;
 
             if (currentClass == HeroClass.KiemThanh)
             {
-                classTitle = "Kiếm Thánh";
+                classTitle = L("Kiếm Thánh", "Blade Saint");
                 classGlowCol = new Color(0.32f, 0.78f, 1.0f);
-                s1Name = "CHIÊU 1 — VẠN KIẾM QUY TÔNG";
-                s1Desc = "Phóng loạt phi kiếm truy kích nhanh; khi đủ 3 đòn trúng trong Kiếm Vực sẽ hóa thành Thứ Nguyên Trảm.";
-                s2Name = "CHIÊU 2 — KIẾM VỰC (TỐC CHẠY +155%)";
-                s2Desc = "Hào quang kiếm khí tỏa quanh người, +155% tốc chạy; đánh trúng quái 3 lần mở khóa Thứ Nguyên Trảm tại [K].";
-                s3Name = "CHIÊU 3 — NGŨ ẢNH TRẢM TRẬN";
-                s3Desc = "Tách 5 ảo ảnh chém ngôi sao 5 cánh, miễn chọn mục tiêu, hợp thể Bóng Kiếm Thánh chém chéo dame tối thượng!";
-                passiveTitle = "BỊ ĐỘNG — KIẾM Ý TỤ TÂM";
-                passiveDesc = "Khi bật Kiếm Vực [L], hào quang tỏa quanh người, tốc chạy tăng +155% và tích 3 đòn trúng mở Thứ Nguyên Trảm.";
-                talentTitle = "THIÊN PHÚ — NGỰ KIẾM VÔ SONG";
-                talentDesc = "Mỗi cấp nâng Chiêu & Sức Đánh Gốc đều khuếch đại mạnh sát thương Phi Kiếm, Thứ Nguyên Trảm và Ngũ Ảnh Trảm.";
+                s1Name = L("CHIÊU 1 — VẠN KIẾM QUY TÔNG", "SKILL 1 — MYRIAD SWORDS");
+                s1Desc = L("Giữ [K] tụ trận mưa phi kiếm và giáng Cự Kiếm Thánh 16m gây 285 dame chí mạng diện rộng.", "Hold [K] to rain spirit blades and drop a 16m Titan Sword dealing 285 AoE crit DMG.");
+                s2Name = L("CHIÊU 2 — KIẾM VỰC (CÔNG +50%~+86% • TỐC +155%)", "SKILL 2 — BLADE DOMAIN (ATK +50%~+86% • SPD +155%)");
+                s2Desc = L("Bật [L] triệu hồi 6 Phi Kiếm hộ thể: +155% tốc chạy, +50%~+86% Công Kiếm & giảm 30%~52% ST.", "Press [L] to summon 6 Spirit Blades: +155% move speed, +50%~+86% ATK & 30%~52% DMG reduction.");
+                s3Name = L("CHIÊU 3 — NGŨ ẢNH TRẢM TRẬN", "SKILL 3 — FIVE-SHADOW PENTAGRAM");
+                s3Desc = L("5 ảo ảnh chém ngôi sao 5 cánh, hợp thể Bóng Kiếm Thánh chém chéo 340 dame chí mạng nổ ấn!", "5 phantoms carve a star seal, merging into a Giant Blade Shadow for a 340 crit finisher!");
+                s4Name = L("CHIÊU 4 — THỨ NGUYÊN TRẢM (TUYỆT KỸ ẨN)", "SKILL 4 — RIFT SEVER (HIDDEN ULTIMATE)");
+                s4Desc = L("Tích đủ 3 đòn trúng trong Kiếm Vực mở [K]: giam Choáng 1.25s, cắt 22 lưỡi không gian 350 dame chí mạng!", "Land 3 hits in Blade Domain to unlock [K]: 1.25s Stun cage & 22 spatial slashes for 350 crit DMG!");
+                passiveTitle = L("BỊ ĐỘNG — KIẾM Ý TỤ TÂM", "PASSIVE — SWORD INTENT");
+                passiveDesc = L("Khi bật Kiếm Vực [L], tăng vọt +50%~+86% Sức Đánh, +155% Tốc chạy, Kiếm Ý Hộ Thể và tích 3 đòn trúng mở Chiêu 4 Thứ Nguyên Trảm.", "While Blade Domain [L] is active, gain +50%~+86% ATK, +155% speed, Blade Guard, and 3 hits unlock Rift Sever.");
+                talentTitle = L("THIÊN PHÚ — NGỰ KIẾM VÔ SONG", "TALENT — SUPREME SWORDMASTER");
+                talentDesc = L("Mỗi cấp nâng Chỉ Số Gốc & 4 Chiêu Thức (Cấp 1→7 MAX) khuếch đại cực mạnh uy lực Phi Kiếm, Vạn Kiếm, Ngũ Ảnh Trảm và Thứ Nguyên Trảm.", "Upgrading Base Stats & all 4 Skills (Lv 1→7 MAX) massively amplifies all Blade Saint abilities.");
             }
             else if (currentClass == HeroClass.LongToc)
             {
-                classTitle = "Long Tộc";
+                classTitle = L("Long Tộc", "Dragonkin");
                 classGlowCol = new Color(1.0f, 0.42f, 0.16f);
-                s1Name = "CHIÊU 1 — CƯỠI RỒNG & LONG TỨC";
-                s1Desc = "Triệu hồi Hỏa Long ngự không càn quét; nhấn sau đánh thường để phun tia Long Tức quét ngang.";
-                s2Name = "CHIÊU 2 — TRIỆU HỒI 3 RỒNG";
-                s2Desc = "Triệu hồi Tam Long hộ thể tự động oanh kích và khai hỏa đại chiêu Tam Long Pháo diện rộng.";
-                s3Name = "CHIÊU 3 — LONG TRẢO XÉ ĐẤT";
-                s3Desc = "Song Long Trảo 3D khổng lồ cào nứt chữ X 18m làm phun trào nham thạch và cột lửa Long Viêm.";
-                passiveTitle = "BỊ ĐỘNG — LONG LÂN HỘ THỂ";
-                passiveDesc = "Huyết mạch Long Tộc cộng hưởng với Giáp Gốc và HP Gốc giúp trụ giao tranh bền bỉ trước Boss.";
-                talentTitle = "THIÊN PHÚ — VIÊM LONG CHI NỘ";
-                talentDesc = "Mỗi cấp nâng Chiêu & Sức Đánh Gốc đều gia tăng mạnh uy lực Cầu Lửa, Long Tức, Tam Long Pháo và Long Trảo.";
+                s1Name = L("CHIÊU 1 — CƯỠI HỎA LONG", "SKILL 1 — FLAME DRAGON RIDE");
+                s1Desc = L("Triệu hồi Hỏa Long ngự không càn quét, phun mưa cầu lửa và thiêu đốt diện rộng kẻ địch.", "Summon a Flame Dragon mount to soar, rain fireballs, and ignite enemies across a wide area.");
+                s2Name = L("CHIÊU 2 — TRIỆU HỒI TAM LONG", "SKILL 2 — TRI-DRAGON SUMMON");
+                s2Desc = L("Triệu hồi 3 Thần Long hộ thể tự động oanh kích và khai hỏa đại chiêu Tam Long Pháo.", "Summon 3 Guardian Dragons that auto-fire and unleash the devastating Tri-Dragon Cannon.");
+                s3Name = L("CHIÊU 3 — LONG TRẢO XÉ ĐẤT", "SKILL 3 — DRAGON CLAW RIFT");
+                s3Desc = L("Song Long Trảo 3D khổng lồ cào nứt chữ X 18m làm phun trào nham thạch và cột lửa Long Viêm.", "Twin giant 3D Dragon Claws rend an 18m X-rift erupting magma pillars and dragonfire.");
+                s4Name = L("CHIÊU 4 — LONG TỨC QUÉT NGANG (TUYỆT KỸ ẨN)", "SKILL 4 — DRAGON BREATH SWEEP (HIDDEN)");
+                s4Desc = L("Nhấn [J+K] khai hỏa luồng tia Long Hỏa hủy diệt quét ngang xuyên thấu toàn bộ mục tiêu trước mặt!", "Press [J+K] to unleash a piercing Dragonfire beam sweeping across all enemies ahead!");
+                passiveTitle = L("BỊ ĐỘNG — LONG LÂN HỘ THỂ", "PASSIVE — DRAGON SCALE GUARD");
+                passiveDesc = L("Huyết mạch Long Tộc cộng hưởng với Giáp Gốc và HP Gốc giúp trụ giao tranh bền bỉ trước Boss.", "Dragonkin bloodline scales with Base DEF & Base HP for enduring fierce Boss battles.");
+                talentTitle = L("THIÊN PHÚ — VIÊM LONG CHI NỘ", "TALENT — DRAGONFLAME WRATH");
+                talentDesc = L("Mỗi cấp nâng Chỉ Số Gốc & 4 Chiêu Thức (Cấp 1→7 MAX) gia tăng mạnh uy lực Cầu Lửa, Tam Long Pháo, Long Trảo và Long Tức.", "Upgrading Base Stats & all 4 Skills (Lv 1→7 MAX) boosts Fire Orbs, Tri-Dragon Cannon, Claws & Breath.");
             }
             else
             {
-                classTitle = "Tu La";
+                classTitle = L("Tu La", "Asura");
                 classGlowCol = new Color(0.68f, 0.30f, 1.0f);
-                s1Name = "CHIÊU 1 — BỘC PHÁ & THIÊN THẠCH";
-                s1Desc = "Dạng thường lướt đấm Bộc Phá nổ lớn; dạng Susanoo ném Câu Ngọc Thiên Thạch hoặc Hỏa Long Trảm.";
-                s2Name = "CHIÊU 2 — CHIẾN THẦN SUSANOO";
-                s2Desc = "Triệu hồi Chiến Thần Song Kiếm Odachi: TĂNG MẠNH Chịu Đựng, Giáp, HP tối đa và Sát Thương toàn diện!";
-                s3Name = "CHIÊU 3 — TU LA ĐỊA NGỤC TRẢO";
-                s3Desc = "Đại Quỷ Thần Địa Ngục khổng lồ (4 sừng, 3 mắt, 2 tay vuốt sắc) trồi lên từ vực thẳm bóp nghiến mục tiêu!";
-                passiveTitle = "BỊ ĐỘNG — BẤT HOẠI CHIẾN THẦN";
-                passiveDesc = "Khi bật Susanoo [L], nhận ngay lượng lớn Máu, Giáp, Chịu Đựng (45%–72% giảm sát thương) và tăng mạnh Dame.";
-                talentTitle = "THIÊN PHÚ — HẮC HỎA BẤT DIỆT";
-                talentDesc = "Nâng cấp Chiêu & Chỉ Số Gốc giúp Susanoo càng thêm trâu bò và Đại Quỷ Địa Ngục Trảo bóp sát thương cực khủng.";
+                s1Name = L("CHIÊU 1 — TU LA BỘC PHÁ", "SKILL 1 — ASURA BURST");
+                s1Desc = L("Lướt tốc độ cao tung quyền Bộc Phá nổ sóng xung kích diện rộng gây sát thương và làm Choáng.", "Dash at blinding speed and unleash an explosive shockwave punch dealing AoE DMG & Stun.");
+                s2Name = L("CHIÊU 2 — TU LA PHÁP TƯỚNG", "SKILL 2 — ASURA SOVEREIGN");
+                s2Desc = L("Bật [L] triệu hồi Pháp Tướng Song Đại Kiếm Hắc Hỏa: TĂNG MẠNH Chịu Đựng, Giáp, HP tối đa và Công!", "Press [L] to awaken the Twin-Odachi Asura Sovereign: massively boosts Tenacity, DEF, Max HP & ATK!");
+                s3Name = L("CHIÊU 3 — TU LA ĐỊA NGỤC TRẢO", "SKILL 3 — ASURA ABYSSAL GRASP");
+                s3Desc = L("Đại Quỷ Thần Địa Ngục khổng lồ (4 sừng, 3 mắt, 2 tay vuốt sắc) trồi lên bóp nghiến mục tiêu!", "A colossal 4-horned Abyssal Demon rises from below to crush targets in its claws!");
+                s4Name = L("CHIÊU 4 — SONG THIÊN THẠCH & HỎA LONG TRẢM (ẨN)", "SKILL 4 — TWIN METEORS & FLAME CLEAVE (HIDDEN)");
+                s4Desc = L("Trong Pháp Tướng: Giữ [K] ném Song Thiên Thạch 260 dame chí mạng + Choáng, hoặc [J+K] Hỏa Long Trảm!", "In Sovereign form: Hold [K] for Twin Meteors (260 crit + Stun) or [J+K] for Flame Dragon Cleave!");
+                passiveTitle = L("BỊ ĐỘNG — BẤT HOẠI PHÁP TƯỚNG", "PASSIVE — INDESTRUCTIBLE SOVEREIGN");
+                passiveDesc = L("Khi bật Tu La Pháp Tướng [L], nhận ngay lượng lớn Máu, Giáp, Chịu Đựng (45%–72% giảm ST) và tăng mạnh Công.", "Activating Asura Sovereign [L] grants huge Max HP, DEF, 45%–72% Tenacity, and massive ATK.");
+                talentTitle = L("THIÊN PHÚ — HẮC HỎA BẤT DIỆT", "TALENT — ETERNAL OBSIDIAN FLAME");
+                talentDesc = L("Nâng cấp Chỉ Số Gốc & 4 Chiêu Thức (Cấp 1→7 MAX) giúp Pháp Tướng cực trâu, Song Thiên Thạch và Đại Quỷ bóp cực khủng.", "Upgrading Base Stats & all 4 Skills (Lv 1→7 MAX) maximizes Sovereign tankiness, Meteors & Abyssal Grasp.");
             }
 
             // Nền tối mờ toàn màn hình
-            GUI.color = new Color(0.02f, 0.04f, 0.10f, 0.62f);
+            GUI.color = new Color(0.02f, 0.04f, 0.10f, 0.65f);
             GUI.DrawTexture(new Rect(0f, 0f, sw, sh), Texture2D.whiteTexture);
             GUI.color = Color.white;
 
             // Viền phát sáng xanh lam neon 2 lớp + khung nền xanh đêm sâu
             DrawRoundedBox(new Rect(panelX - 4f, panelY - 4f, panelW + 8f, panelH + 8f), new Color(0.24f, 0.62f, 1.0f, 0.40f));
             DrawRoundedBox(new Rect(panelX - 2f, panelY - 2f, panelW + 4f, panelH + 4f), new Color(0.38f, 0.78f, 1.0f, 0.92f));
-            DrawRoundedBox(new Rect(panelX, panelY, panelW, panelH), new Color(0.06f, 0.09f, 0.21f, 0.96f));
+            DrawRoundedBox(new Rect(panelX, panelY, panelW, panelH), new Color(0.06f, 0.09f, 0.21f, 0.97f));
 
             // === HEADER ===
             float headerY = panelY + 10f * uiScale;
-            float headerH = 36f * uiScale;
+            float headerH = 38f * uiScale;
 
             Vector2 crestCenter = new Vector2(panelX + pad + 19f * uiScale, headerY + headerH * 0.5f);
             DrawCircle(crestCenter, 20f * uiScale, new Color(classGlowCol.r, classGlowCol.g, classGlowCol.b, 0.35f));
@@ -6765,30 +8245,40 @@ namespace Shaderwing
                 currentClass == HeroClass.KiemThanh ? "⚔" : (currentClass == HeroClass.LongToc ? "✹" : "✦"), _guiSwitchStyle);
 
             GUI.color = new Color(0.96f, 0.98f, 1.0f);
-            _guiBannerStyle.fontSize = Mathf.Max(15, Mathf.RoundToInt(21 * uiScale));
+            _guiBannerStyle.fontSize = Mathf.Max(15, Mathf.RoundToInt(20 * uiScale));
             _guiBannerStyle.alignment = TextAnchor.MiddleLeft;
-            GUI.Label(new Rect(panelX + pad + 44f * uiScale, headerY, 360f * uiScale, headerH), $"Bảng Kỹ Năng — {classTitle}", _guiBannerStyle);
+            GUI.Label(new Rect(panelX + pad + 44f * uiScale, headerY, 410f * uiScale, headerH),
+                $"{L("Linh Lực & Kỹ Năng", "Spirit Essence & Skills")} — {classTitle}", _guiBannerStyle);
             _guiBannerStyle.alignment = TextAnchor.MiddleCenter;
 
             // Nút đóng đỏ X góc trên phải
             float closeSize = 30f * uiScale;
             float closeX = panelX + panelW - pad - closeSize;
-            DrawRoundedBox(new Rect(closeX, headerY + 3f, closeSize, closeSize), new Color(0.88f, 0.22f, 0.22f, 0.96f));
+            DrawRoundedBox(new Rect(closeX, headerY + 4f, closeSize, closeSize), new Color(0.88f, 0.22f, 0.22f, 0.96f));
             GUI.color = Color.white;
             _guiSwitchStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(15 * uiScale));
-            GUI.Label(new Rect(closeX, headerY + 3f, closeSize, closeSize), "✕", _guiSwitchStyle);
+            GUI.Label(new Rect(closeX, headerY + 4f, closeSize, closeSize), "✕", _guiSwitchStyle);
             GUI.color = new Color(1f, 1f, 1f, 0f);
-            if (GUI.Button(new Rect(closeX, headerY + 3f, closeSize, closeSize), ""))
+            if (GUI.Button(new Rect(closeX, headerY + 4f, closeSize, closeSize), ""))
                 ToggleSkillPanel();
 
-            // Huy hiệu Điểm Kỹ Năng góc trên phải
-            float spW = 195f * uiScale;
-            float spX = closeX - spW - 10f * uiScale;
-            DrawRoundedBox(new Rect(spX - 1f, headerY + 3f, spW + 2f, headerH - 6f), new Color(0.85f, 0.68f, 0.24f, 0.55f));
+            // Huy hiệu LINH LỰC (Spirit Essence) + KIM CƯƠNG (Diamonds) góc trên phải
+            float dmW = 166f * uiScale;
+            float dmX = closeX - dmW - 8f * uiScale;
+            DrawRoundedBox(new Rect(dmX - 1f, headerY + 3f, dmW + 2f, headerH - 6f), new Color(0.32f, 0.90f, 1.0f, 0.72f));
+            DrawRoundedBox(new Rect(dmX, headerY + 4f, dmW, headerH - 8f), new Color(0.06f, 0.14f, 0.24f, 0.96f));
+            GUI.color = new Color(0.45f, 0.96f, 1.0f);
+            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.5f * uiScale));
+            GUI.Label(new Rect(dmX, headerY + 4f, dmW, headerH - 8f), $"💎 {_stats.diamonds:N0}", _guiSwitchStyle);
+
+            float spW = 264f * uiScale;
+            float spX = dmX - spW - 8f * uiScale;
+            DrawRoundedBox(new Rect(spX - 1f, headerY + 3f, spW + 2f, headerH - 6f), new Color(0.95f, 0.76f, 0.24f, 0.70f));
             DrawRoundedBox(new Rect(spX, headerY + 4f, spW, headerH - 8f), new Color(0.08f, 0.11f, 0.22f, 0.96f));
-            GUI.color = new Color(1.0f, 0.86f, 0.30f);
-            _guiSwitchStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(14 * uiScale));
-            GUI.Label(new Rect(spX, headerY + 4f, spW, headerH - 8f), $"Điểm Kỹ Năng: {_stats.skillPoints} ✦", _guiSwitchStyle);
+            GUI.color = new Color(1.0f, 0.88f, 0.32f);
+            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.5f * uiScale));
+            GUI.Label(new Rect(spX, headerY + 4f, spW, headerH - 8f),
+                $"{L("Linh Lực", "Essence")}: {_stats.skillPoints:N0} ✦", _guiSwitchStyle);
             GUI.color = Color.white;
 
             // Đường kẻ phân cách header
@@ -6800,7 +8290,7 @@ namespace Shaderwing
             float bodyY = headerY + headerH + 12f * uiScale;
             float footH = 32f * uiScale;
             float bodyH = (panelY + panelH - footH - 14f * uiScale) - bodyY;
-            float leftColW = 116f * uiScale;
+            float leftColW = 118f * uiScale;
             float tabH = 82f * uiScale;
             float tabGap = 10f * uiScale;
 
@@ -6820,14 +8310,15 @@ namespace Shaderwing
                     DrawRoundedBox(tRect, new Color(0.09f, 0.14f, 0.28f, 0.92f));
                 }
 
-                string tabGlyph = i == 0 ? "✹" : (i == 1 ? "🛡" : "❖");
+                string tabGlyph = i == 0 ? "⚡" : (i == 1 ? "✹" : "❖");
                 GUI.color = active ? Color.white : new Color(0.75f, 0.84f, 0.98f);
                 _guiBannerStyle.fontSize = Mathf.Max(17, Mathf.RoundToInt(21 * uiScale));
                 GUI.Label(new Rect(tRect.x, tRect.y + 10f * uiScale, tRect.width, 30f * uiScale), tabGlyph, _guiBannerStyle);
 
                 _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12 * uiScale));
                 GUI.color = active ? Color.white : new Color(0.74f, 0.82f, 0.94f);
-                GUI.Label(new Rect(tRect.x, tRect.yMax - 28f * uiScale, tRect.width, 22f * uiScale), SkillPanelTabNames[i], _guiSwitchStyle);
+                GUI.Label(new Rect(tRect.x, tRect.yMax - 28f * uiScale, tRect.width, 22f * uiScale),
+                    L(SkillPanelTabNames[i], SkillPanelTabNamesEn[i]), _guiSwitchStyle);
 
                 GUI.color = new Color(1f, 1f, 1f, 0f);
                 if (GUI.Button(tRect, ""))
@@ -6841,203 +8332,134 @@ namespace Shaderwing
 
             if (_skillPanelTabIndex == 0)
             {
-                // 3 Thẻ Chiêu Thức + Lưới 2×2 đủ 4 Chỉ Số GỐC (Sức Đánh, HP, Giáp, Nội Năng) vừa khít mọi độ phân giải!
-                float cardGap = 7f * uiScale;
-                float availH = Mathf.Max(260f, bodyH - cardGap * 4f);
-                float skillCardH = Mathf.Floor(availH * 0.214f);
-                float statCardH = Mathf.Floor((availH - skillCardH * 3f) * 0.5f);
-                float halfW = (contentW - cardGap) * 0.5f;
+                // Bố cục chuẩn yêu cầu: 4 HÀNG CHỈ SỐ GỐC TRƯỚC -> RỒI ĐẾN 4 HÀNG KỸ NĂNG (có ScrollView cuộn mượt!)
+                float rowH = 82f * uiScale;
+                float rowGap = 8f * uiScale;
+                float sectionH = 26f * uiScale;
+                float scrollBarPad = 18f * uiScale;
+                float innerW = contentW - scrollBarPad;
+                float totalContentH = sectionH + (rowH + rowGap) * 4f + 8f * uiScale + sectionH + (rowH + rowGap) * 4f + 6f * uiScale;
 
-                DrawUpgradeCard(
-                    new Rect(contentX, bodyY, contentW, skillCardH),
-                    s1Name,
-                    $"Cấp: {_stats.skill1Level}  •  Tổng uy lực chiêu: +{Mathf.RoundToInt((_stats.Skill1DamageMultiplier - 1f) * 100f)}%",
-                    s1Desc,
-                    classGlowCol,
-                    0,
-                    _stats.skillPoints > 0,
+                _skillPanelScrollPos = GUI.BeginScrollView(
+                    new Rect(contentX, bodyY, contentW, bodyH),
+                    _skillPanelScrollPos,
+                    new Rect(0f, 0f, innerW, totalContentH),
                     false,
-                    uiScale,
-                    () =>
-                    {
-                        if (_stats.TryUpgradeSkillSlot(1))
-                        {
-                            _statusBannerText = $"NÂNG CẤP {s1Name} LÊN CẤP {_stats.skill1Level}!";
-                            _statusBannerTimer = 1.3f;
-                        }
-                    });
+                    true);
 
-                DrawUpgradeCard(
-                    new Rect(contentX, bodyY + (skillCardH + cardGap), contentW, skillCardH),
-                    s2Name,
-                    $"Cấp: {_stats.skill2Level}  •  Tổng uy lực chiêu: +{Mathf.RoundToInt((_stats.Skill2DamageMultiplier - 1f) * 100f)}%",
-                    s2Desc,
-                    classGlowCol,
-                    1,
-                    _stats.skillPoints > 0,
-                    false,
-                    uiScale,
-                    () =>
-                    {
-                        if (_stats.TryUpgradeSkillSlot(2))
-                        {
-                            _statusBannerText = $"NÂNG CẤP {s2Name} LÊN CẤP {_stats.skill2Level}!";
-                            _statusBannerTimer = 1.3f;
-                        }
-                    });
+                float curY = 0f;
 
-                DrawUpgradeCard(
-                    new Rect(contentX, bodyY + (skillCardH + cardGap) * 2f, contentW, skillCardH),
-                    s3Name,
-                    $"Cấp: {_stats.skill3Level}  •  Tổng uy lực chiêu: +{Mathf.RoundToInt((_stats.Skill3DamageMultiplier - 1f) * 100f)}%",
-                    s3Desc,
-                    classGlowCol,
-                    2,
-                    _stats.skillPoints > 0,
-                    false,
-                    uiScale,
-                    () =>
-                    {
-                        if (_stats.TryUpgradeSkillSlot(3))
-                        {
-                            _statusBannerText = $"NÂNG CẤP {s3Name} LÊN CẤP {_stats.skill3Level}!";
-                            _statusBannerTimer = 1.3f;
-                        }
-                    });
+                // --- PHẦN 1: 4 HÀNG CHỈ SỐ GỐC (NÂNG TỐI ĐA LÊN 1,000,000 + NÚT CỘNG NHANH +5) ---
+                DrawUpgradeSectionHeader(new Rect(0f, curY, innerW, sectionH),
+                    L("✦  CHỈ SỐ GỐC (NÂNG TỐI ĐA 1,000,000 — CÀNG CAO CỘNG CÀNG NHIỀU)", "✦  BASE STATS (MAX 1,000,000 — PROGRESSIVE SCALING)"),
+                    new Color(1.0f, 0.82f, 0.30f), uiScale);
+                curY += sectionH + 2f * uiScale;
 
-                // Hàng 1 Chỉ Số Gốc: SỨC ĐÁNH GỐC | HP GỐC (MÁU)
-                float statRow1Y = bodyY + (skillCardH + cardGap) * 3f;
+                // Hàng 1: SỨC ĐÁNH GỐC (+1 và tự hiện +50 / +100 / +1,000 / +10,000 theo Linh Lực!)
+                long atkCost = _stats.GetStatCostNext(0);
+                int atkBulkStep = _stats.GetBestAffordableBulkStep(0, out long atkBulkCost);
                 DrawUpgradeCard(
-                    new Rect(contentX, statRow1Y, halfW, statCardH),
-                    "SỨC ĐÁNH GỐC",
-                    $"Cấp: {_stats.attackUpgradeLevel} • Gốc: {Mathf.RoundToInt(_stats.baseAttack)} (Hiện: {Mathf.RoundToInt(_stats.currentAttack)})",
-                    "Tăng +6 Công gốc (+24% gốc), mạnh cả đánh thường & mọi chiêu.",
+                    new Rect(0f, curY, innerW, rowH),
+                    L("SỨC ĐÁNH GỐC (MAX 1,000,000)", "BASE ATTACK (MAX 1,000,000)"),
+                    L($"Gốc: {Mathf.RoundToInt(_stats.baseAttack):N0} / 1,000,000  •  Hiện tại: {Mathf.RoundToInt(_stats.currentAttack):N0} (x{_stats.BasicAttackMultiplier:0.0})",
+                      $"Base: {Mathf.RoundToInt(_stats.baseAttack):N0} / 1,000,000  •  Current: {Mathf.RoundToInt(_stats.currentAttack):N0} (x{_stats.BasicAttackMultiplier:0.0})"),
+                    L("Cộng thẳng Công gốc (+1 / +50 / +100 / +1,000 / +10,000) — nhân lên mọi đòn đánh & kỹ năng.",
+                      "Direct Base ATK (+1 / +50 / +100 / +1,000 / +10,000) — scales all attacks & skills."),
                     new Color(1.0f, 0.58f, 0.16f),
                     5,
-                    _stats.skillPoints > 0,
-                    true,
+                    Mathf.RoundToInt(_stats.baseAttack),
+                    PlayerStats.MaxAttackUpgradeLevel,
+                    atkCost,
+                    atkBulkStep > 0 ? atkBulkCost : -1,
+                    atkBulkStep,
                     uiScale,
-                    () =>
-                    {
-                        if (_stats.TryUpgradeAttack())
-                        {
-                            _statusBannerText = $"NÂNG SỨC ĐÁNH GỐC CẤP {_stats.attackUpgradeLevel} (Công gốc {Mathf.RoundToInt(_stats.baseAttack)})!";
-                            _statusBannerTimer = 1.3f;
-                        }
-                    });
+                    () => _stats.TryUpgradeStatMulti(0, 1),
+                    () => _stats.TryUpgradeStatMulti(0, atkBulkStep));
+                curY += rowH + rowGap;
 
+                // Hàng 2: HP GỐC (+1 và tự hiện +50 / +100 / +1,000 / +10,000 theo Linh Lực!)
+                long hpCost = _stats.GetStatCostNext(1);
+                int hpBulkStep = _stats.GetBestAffordableBulkStep(1, out long hpBulkCost);
                 DrawUpgradeCard(
-                    new Rect(contentX + halfW + cardGap, statRow1Y, halfW, statCardH),
-                    "HP GỐC (MÁU)",
-                    $"Cấp: {_stats.hpUpgradeLevel} • Gốc: {Mathf.RoundToInt(_stats.baseMaxHp)} (Hiện: {Mathf.RoundToInt(_stats.maxHp)})",
-                    "Tăng +35 Máu gốc vĩnh viễn (Susanoo nhân thêm theo máu gốc!).",
+                    new Rect(0f, curY, innerW, rowH),
+                    L("HP GỐC (MAX 1,000,000)", "BASE MAX HP (MAX 1,000,000)"),
+                    L($"Gốc: {Mathf.RoundToInt(_stats.baseMaxHp):N0} / 1,000,000  •  Tối đa: {Mathf.RoundToInt(_stats.maxHp):N0}",
+                      $"Base: {Mathf.RoundToInt(_stats.baseMaxHp):N0} / 1,000,000  •  Max: {Mathf.RoundToInt(_stats.maxHp):N0}"),
+                    L("Cộng thẳng HP gốc (+1 / +50 / +100 / +1,000 / +10,000) & hồi ngay lượng máu tăng thêm.",
+                      "Direct Base HP (+1 / +50 / +100 / +1,000 / +10,000) & instant heal."),
                     new Color(0.96f, 0.26f, 0.30f),
                     3,
-                    _stats.skillPoints > 0,
-                    true,
+                    Mathf.RoundToInt(_stats.baseMaxHp),
+                    PlayerStats.MaxHpUpgradeLevel,
+                    hpCost,
+                    hpBulkStep > 0 ? hpBulkCost : -1,
+                    hpBulkStep,
                     uiScale,
-                    () =>
-                    {
-                        if (_stats.TryUpgradeHp())
-                        {
-                            _statusBannerText = $"NÂNG HP GỐC CẤP {_stats.hpUpgradeLevel} (Máu gốc {Mathf.RoundToInt(_stats.baseMaxHp)})!";
-                            _statusBannerTimer = 1.3f;
-                        }
-                    });
+                    () => _stats.TryUpgradeStatMulti(1, 1),
+                    () => _stats.TryUpgradeStatMulti(1, hpBulkStep));
+                curY += rowH + rowGap;
 
-                // Hàng 2 Chỉ Số Gốc: GIÁP GỐC | NỘI NĂNG GỐC
-                float statRow2Y = statRow1Y + statCardH + cardGap;
+                // Hàng 3: GIÁP GỐC (+1 và tự hiện +50 / +100 / +1,000 / +10,000 theo Linh Lực!)
+                long armCost = _stats.GetStatCostNext(2);
+                int armBulkStep = _stats.GetBestAffordableBulkStep(2, out long armBulkCost);
                 DrawUpgradeCard(
-                    new Rect(contentX, statRow2Y, halfW, statCardH),
-                    "GIÁP GỐC",
-                    $"Cấp: {_stats.armorUpgradeLevel} • Gốc: {Mathf.RoundToInt(_stats.baseArmor)} (-{_stats.ArmorDamageReductionPercent:0}% ST)",
-                    "Tăng +12 Giáp gốc vĩnh viễn, giảm mạnh sát thương nhận vào.",
+                    new Rect(0f, curY, innerW, rowH),
+                    L("GIÁP GỐC (MAX 1,000,000)", "BASE DEFENSE (MAX 1,000,000)"),
+                    L($"Gốc: {Mathf.RoundToInt(_stats.baseArmor):N0} / 1,000,000  •  Hiện tại: {Mathf.RoundToInt(_stats.currentArmor):N0} (-{_stats.ArmorDamageReductionPercent:0.0}% ST)",
+                      $"Base: {Mathf.RoundToInt(_stats.baseArmor):N0} / 1,000,000  •  Current: {Mathf.RoundToInt(_stats.currentArmor):N0} (-{_stats.ArmorDamageReductionPercent:0.0}% DMG)"),
+                    L("Cộng thẳng Giáp gốc (+1 / +50 / +100 / +1,000 / +10,000) — giảm cực mạnh sát thương Boss.",
+                      "Direct Base DEF (+1 / +50 / +100 / +1,000 / +10,000) — heavy Boss damage reduction."),
                     new Color(0.95f, 0.78f, 0.24f),
                     6,
-                    _stats.skillPoints > 0,
-                    true,
+                    Mathf.RoundToInt(_stats.baseArmor),
+                    PlayerStats.MaxArmorUpgradeLevel,
+                    armCost,
+                    armBulkStep > 0 ? armBulkCost : -1,
+                    armBulkStep,
                     uiScale,
-                    () =>
-                    {
-                        if (_stats.TryUpgradeArmor())
-                        {
-                            _statusBannerText = $"NÂNG GIÁP GỐC CẤP {_stats.armorUpgradeLevel} (Giáp gốc {Mathf.RoundToInt(_stats.baseArmor)})!";
-                            _statusBannerTimer = 1.3f;
-                        }
-                    });
+                    () => _stats.TryUpgradeStatMulti(2, 1),
+                    () => _stats.TryUpgradeStatMulti(2, armBulkStep));
+                curY += rowH + rowGap;
 
+                // Hàng 4: NỘI NĂNG GỐC (+1 và tự hiện +50 / +100 / +1,000 / +10,000 theo Linh Lực!)
+                long engCost = _stats.GetStatCostNext(3);
+                int engBulkStep = _stats.GetBestAffordableBulkStep(3, out long engBulkCost);
                 DrawUpgradeCard(
-                    new Rect(contentX + halfW + cardGap, statRow2Y, halfW, statCardH),
-                    "NỘI NĂNG GỐC",
-                    $"Cấp: {_stats.energyUpgradeLevel} • Gốc: {Mathf.RoundToInt(_stats.baseMaxEnergy)} (+{_stats.energyRegenPerSec:0.0}/s)",
-                    "Tăng +25 Nội năng gốc & +1.5 hồi phục mỗi giây.",
+                    new Rect(0f, curY, innerW, rowH),
+                    L("NỘI NĂNG GỐC (MAX 1,000,000)", "BASE ENERGY (MAX 1,000,000)"),
+                    L($"Gốc: {Mathf.RoundToInt(_stats.baseMaxEnergy):N0} / 1,000,000  •  Hồi: +{_stats.energyRegenPerSec:N0}/s",
+                      $"Base: {Mathf.RoundToInt(_stats.baseMaxEnergy):N0} / 1,000,000  •  Regen: +{_stats.energyRegenPerSec:N0}/s"),
+                    L("Cộng thẳng Nội năng gốc (+1 / +50 / +100 / +1,000 / +10,000) để spam chiêu liên tục.",
+                      "Direct Base Energy (+1 / +50 / +100 / +1,000 / +10,000) for nonstop combos."),
                     new Color(0.22f, 0.76f, 1.0f),
                     4,
-                    _stats.skillPoints > 0,
-                    true,
+                    Mathf.RoundToInt(_stats.baseMaxEnergy),
+                    PlayerStats.MaxEnergyUpgradeLevel,
+                    engCost,
+                    engBulkStep > 0 ? engBulkCost : -1,
+                    engBulkStep,
                     uiScale,
-                    () =>
-                    {
-                        if (_stats.TryUpgradeEnergy())
-                        {
-                            _statusBannerText = $"NÂNG NỘI NĂNG GỐC CẤP {_stats.energyUpgradeLevel} ({Mathf.RoundToInt(_stats.baseMaxEnergy)})!";
-                            _statusBannerTimer = 1.3f;
-                        }
-                    });
+                    () => _stats.TryUpgradeStatMulti(3, 1),
+                    () => _stats.TryUpgradeStatMulti(3, engBulkStep));
+                curY += rowH + rowGap + 8f * uiScale;
+
+                // --- PHẦN 2: 4 HÀNG KỸ NĂNG CHIẾN ĐẤU (ĐỦ CHIÊU 1, 2, 3, 4 — CẤP 1..10 MAX) ---
+                DrawUpgradeSectionHeader(new Rect(0f, curY, innerW, sectionH),
+                    L($"✦  KỸ NĂNG CHIẾN ĐẤU — ĐỦ 4 CHIÊU {classTitle.ToUpper()} (CẤP 1 → 10 MAX • CÀNG CAO CÀNG NHIỀU % DAME)",
+                      $"✦  COMBAT SKILLS — ALL 4 {classTitle.ToUpper()} SKILLS (LV 1 → 10 MAX • SCALING % DMG)"),
+                    classGlowCol, uiScale);
+                curY += sectionH + 2f * uiScale;
+
+                DrawAllFourSkillCards(0f, curY, innerW, rowH, rowGap, s1Name, s1Desc, s2Name, s2Desc, s3Name, s3Desc, s4Name, s4Desc, classGlowCol, uiScale);
+
+                GUI.EndScrollView();
             }
             else if (_skillPanelTabIndex == 1)
             {
-                // Tab Chỉ Số Gốc chi tiết (4 thẻ ngang rộng rãi hiển thị rõ Gốc vs Thực Tế)
+                // Tab 4 Chiêu Thức: hiển thị trọn vẹn cả 4 Chiêu vừa khít không cần cuộn
                 float cardGap = 9f * uiScale;
-                float bigCardH = Mathf.Floor((bodyH - cardGap * 3f) * 0.25f);
-
-                DrawUpgradeCard(
-                    new Rect(contentX, bodyY, contentW, bigCardH),
-                    "SỨC ĐÁNH GỐC (BASE ATTACK)",
-                    $"Cấp: {_stats.attackUpgradeLevel}  •  Công Gốc: {Mathf.RoundToInt(_stats.baseAttack)}  •  Công Thực Tế: {Mathf.RoundToInt(_stats.currentAttack)} (x{_stats.BasicAttackMultiplier:0.00})",
-                    "Tăng trực tiếp vào Sức Đánh Gốc (+6 mỗi cấp), nhân lên toàn bộ Đánh Thường, Chiêu 1/2/3 và Chiêu Ẩn.",
-                    new Color(1.0f, 0.58f, 0.16f),
-                    5,
-                    _stats.skillPoints > 0,
-                    false,
-                    uiScale,
-                    () => { _stats.TryUpgradeAttack(); });
-
-                DrawUpgradeCard(
-                    new Rect(contentX, bodyY + (bigCardH + cardGap), contentW, bigCardH),
-                    "HP GỐC — SINH LỰC (BASE MAX HP)",
-                    $"Cấp: {_stats.hpUpgradeLevel}  •  HP Gốc: {Mathf.RoundToInt(_stats.baseMaxHp)}  •  HP Tối Đa Hiện Tại: {Mathf.RoundToInt(_stats.maxHp)}",
-                    "Tăng trực tiếp +35 Máu Gốc mỗi cấp; khi bật Chiến Thần Susanoo sẽ nhân x1.65 trên toàn bộ lượng Máu Gốc này!",
-                    new Color(0.96f, 0.26f, 0.30f),
-                    3,
-                    _stats.skillPoints > 0,
-                    false,
-                    uiScale,
-                    () => { _stats.TryUpgradeHp(); });
-
-                DrawUpgradeCard(
-                    new Rect(contentX, bodyY + (bigCardH + cardGap) * 2f, contentW, bigCardH),
-                    "GIÁP GỐC & CHỊU ĐỰNG (BASE ARMOR)",
-                    $"Cấp: {_stats.armorUpgradeLevel}  •  Giáp Gốc: {Mathf.RoundToInt(_stats.baseArmor)}  •  Giáp Hiện Tại: {Mathf.RoundToInt(_stats.currentArmor)} (Giảm {_stats.ArmorDamageReductionPercent:0.0}% ST • Chịu đựng {Mathf.RoundToInt(_stats.currentEndurance * 100f)}%)",
-                    "Tăng trực tiếp +12 Giáp Gốc mỗi cấp; bật Susanoo nhân x1.55 Giáp Gốc + cộng thẳng 80 Giáp & Khả Năng Chịu Đựng!",
-                    new Color(0.95f, 0.78f, 0.24f),
-                    6,
-                    _stats.skillPoints > 0,
-                    false,
-                    uiScale,
-                    () => { _stats.TryUpgradeArmor(); });
-
-                DrawUpgradeCard(
-                    new Rect(contentX, bodyY + (bigCardH + cardGap) * 3f, contentW, bigCardH),
-                    "NỘI NĂNG GỐC (BASE MAX ENERGY)",
-                    $"Cấp: {_stats.energyUpgradeLevel}  •  Nội Năng Gốc: {Mathf.RoundToInt(_stats.baseMaxEnergy)}  •  Hồi Phục: +{_stats.energyRegenPerSec:0.0}/giây",
-                    "Tăng trực tiếp +25 Nội Năng Gốc và +1.5 tốc độ hồi nội năng mỗi giây giúp tung liên hoàn đại chiêu.",
-                    new Color(0.22f, 0.76f, 1.0f),
-                    4,
-                    _stats.skillPoints > 0,
-                    false,
-                    uiScale,
-                    () => { _stats.TryUpgradeEnergy(); });
+                float skillCardH = Mathf.Floor((bodyH - cardGap * 3f) * 0.25f);
+                DrawAllFourSkillCards(contentX, bodyY, contentW, skillCardH, cardGap, s1Name, s1Desc, s2Name, s2Desc, s3Name, s3Desc, s4Name, s4Desc, classGlowCol, uiScale);
             }
             else
             {
@@ -7049,49 +8471,238 @@ namespace Shaderwing
 
                 GUI.color = new Color(1.0f, 0.86f, 0.34f);
                 _guiBannerStyle.fontSize = Mathf.Max(15, Mathf.RoundToInt(19 * uiScale));
-                GUI.Label(new Rect(infoRect.x + 24f, infoRect.y + 34f * uiScale, infoRect.width - 48f, 32f * uiScale), passiveTitle, _guiBannerStyle);
+                GUI.Label(new Rect(infoRect.x + 24f, infoRect.y + 30f * uiScale, infoRect.width - 48f, 32f * uiScale), passiveTitle, _guiBannerStyle);
 
                 GUI.color = new Color(0.86f, 0.92f, 1.0f);
                 _guiHintStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14 * uiScale));
-                GUI.Label(new Rect(infoRect.x + 32f, infoRect.y + 74f * uiScale, infoRect.width - 64f, 64f * uiScale), passiveDesc, _guiHintStyle);
+                GUI.Label(new Rect(infoRect.x + 32f, infoRect.y + 70f * uiScale, infoRect.width - 64f, 64f * uiScale), passiveDesc, _guiHintStyle);
 
                 GUI.color = new Color(0.32f, 0.62f, 1.0f, 0.30f);
-                GUI.DrawTexture(new Rect(infoRect.x + 40f, infoRect.y + 158f * uiScale, infoRect.width - 80f, 1.5f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(infoRect.x + 40f, infoRect.y + 152f * uiScale, infoRect.width - 80f, 1.5f), Texture2D.whiteTexture);
 
                 GUI.color = new Color(0.45f, 0.92f, 1.0f);
                 _guiBannerStyle.fontSize = Mathf.Max(15, Mathf.RoundToInt(19 * uiScale));
-                GUI.Label(new Rect(infoRect.x + 24f, infoRect.y + 180f * uiScale, infoRect.width - 48f, 32f * uiScale), talentTitle, _guiBannerStyle);
+                GUI.Label(new Rect(infoRect.x + 24f, infoRect.y + 174f * uiScale, infoRect.width - 48f, 32f * uiScale), talentTitle, _guiBannerStyle);
 
                 GUI.color = new Color(0.86f, 0.92f, 1.0f);
-                GUI.Label(new Rect(infoRect.x + 32f, infoRect.y + 220f * uiScale, infoRect.width - 64f, 68f * uiScale), talentDesc, _guiHintStyle);
+                GUI.Label(new Rect(infoRect.x + 32f, infoRect.y + 214f * uiScale, infoRect.width - 64f, 68f * uiScale), talentDesc, _guiHintStyle);
+
+                GUI.color = new Color(0.32f, 0.62f, 1.0f, 0.30f);
+                GUI.DrawTexture(new Rect(infoRect.x + 40f, infoRect.y + 300f * uiScale, infoRect.width - 80f, 1.5f), Texture2D.whiteTexture);
+
+                GUI.color = new Color(1.0f, 0.88f, 0.48f);
+                _guiHintStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13 * uiScale));
+                GUI.Label(new Rect(infoRect.x + 28f, infoRect.y + 318f * uiScale, infoRect.width - 56f, 60f * uiScale),
+                    L($"TỔNG QUAN CHỈ SỐ HIỆN TẠI\nCông: {Mathf.RoundToInt(_stats.currentAttack)} (Gốc {Mathf.RoundToInt(_stats.baseAttack)})   •   HP: {Mathf.RoundToInt(_stats.maxHp)} (Gốc {Mathf.RoundToInt(_stats.baseMaxHp)})   •   Giáp: {Mathf.RoundToInt(_stats.currentArmor)} (-{_stats.ArmorDamageReductionPercent:0.0}% ST)   •   Nội năng: {Mathf.RoundToInt(_stats.maxEnergy)}",
+                      $"CURRENT STATS OVERVIEW\nATK: {Mathf.RoundToInt(_stats.currentAttack)} (Base {Mathf.RoundToInt(_stats.baseAttack)})   •   HP: {Mathf.RoundToInt(_stats.maxHp)} (Base {Mathf.RoundToInt(_stats.baseMaxHp)})   •   DEF: {Mathf.RoundToInt(_stats.currentArmor)} (-{_stats.ArmorDamageReductionPercent:0.0}% DMG)   •   Energy: {Mathf.RoundToInt(_stats.maxEnergy)}"),
+                    _guiHintStyle);
             }
 
             // === FOOTER ===
             float footY = panelY + panelH - footH - 7f * uiScale;
-            int totalSpent = _stats.TotalSpentSkillPoints;
+            long totalSpent = _stats.TotalSpentSkillPoints;
 
-            float resetW = 112f * uiScale;
+            float resetW = 140f * uiScale;
             DrawRoundedBox(new Rect(panelX + pad, footY + 2f, resetW, footH - 4f),
                 totalSpent > 0 ? new Color(0.20f, 0.28f, 0.48f, 0.95f) : new Color(0.10f, 0.13f, 0.24f, 0.70f));
             GUI.color = totalSpent > 0 ? new Color(0.95f, 0.97f, 1.0f) : new Color(0.50f, 0.58f, 0.72f);
             _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12 * uiScale));
-            GUI.Label(new Rect(panelX + pad, footY + 2f, resetW, footH - 4f), "Hoàn Điểm", _guiSwitchStyle);
+            GUI.Label(new Rect(panelX + pad, footY + 2f, resetW, footH - 4f), L("Hoàn Linh Lực", "Refund Essence"), _guiSwitchStyle);
             if (totalSpent > 0)
             {
                 GUI.color = new Color(1f, 1f, 1f, 0f);
                 if (GUI.Button(new Rect(panelX + pad, footY + 2f, resetW, footH - 4f), ""))
                 {
                     _stats.ResetUpgrades();
-                    _statusBannerText = "ĐÃ HOÀN LẠI TOÀN BỘ ĐIỂM KỸ NĂNG!";
-                    _statusBannerTimer = 1.3f;
+                    _statusBannerText = L("ĐÃ HOÀN LẠI 100% LINH LỰC ĐÃ TIÊU!", "REFUNDED 100% SPENT SPIRIT ESSENCE!");
+                    _statusBannerTimer = 1.4f;
                 }
             }
 
             GUI.color = new Color(0.76f, 0.88f, 1.0f);
-            _guiHintStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12 * uiScale));
+            _guiHintStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.5f * uiScale));
             GUI.Label(new Rect(panelX + pad + resetW + 8f, footY, panelW - pad * 2f - resetW - 8f, footH),
-                "✦   Hạ Quái (+1 điểm) & Boss (+3 điểm) — Mọi nâng cấp đều cộng thẳng vào Chỉ Số Gốc & Sát Thương Chiêu!   ✦", _guiHintStyle);
+                L("✦  Nâng cấp tốn Linh Lực & Thời gian (Cấp 5+ cực lớn) • Dùng 💎 Kim Cương xong ngay hoặc ▶ Xem QC -30 phút!  ✦",
+                  "✦  Upgrades cost Essence & Time (Lv 5+ steep) • Use 💎 Diamonds for instant or ▶ Watch Ad -30m!  ✦"),
+                _guiHintStyle);
             GUI.color = Color.white;
+
+            // Popup giả lập Xem Quảng Cáo 3 giây -> trừ ngay 30 phút (1,800 giây) thời gian nâng cấp!
+            if (_isWatchingRewardAd)
+            {
+                if (Event.current.type == EventType.Repaint)
+                {
+                    _rewardAdRemaining -= Time.unscaledDeltaTime;
+                    if (_rewardAdRemaining <= 0f)
+                    {
+                        _isWatchingRewardAd = false;
+                        var cb = _pendingAdRewardAction;
+                        _pendingAdRewardAction = null;
+                        cb?.Invoke();
+                    }
+                }
+
+                GUI.color = new Color(0f, 0f, 0f, 0.82f);
+                GUI.DrawTexture(new Rect(0f, 0f, sw, sh), Texture2D.whiteTexture);
+
+                float adW = Mathf.Min(sw * 0.78f, 440f * uiScale);
+                float adH = 190f * uiScale;
+                float adX = (sw - adW) * 0.5f;
+                float adY = (sh - adH) * 0.5f;
+
+                DrawRoundedBox(new Rect(adX - 2f, adY - 2f, adW + 4f, adH + 4f), new Color(0.36f, 0.98f, 0.52f, 0.95f));
+                DrawRoundedBox(new Rect(adX, adY, adW, adH), new Color(0.06f, 0.12f, 0.16f, 0.98f));
+
+                GUI.color = new Color(0.45f, 1.0f, 0.60f);
+                _guiBannerStyle.fontSize = Mathf.Max(15, Mathf.RoundToInt(19 * uiScale));
+                GUI.Label(new Rect(adX + 16f, adY + 24f * uiScale, adW - 32f, 34f * uiScale),
+                    L("▶ ĐANG XEM QUẢNG CÁO THƯỞNG", "▶ WATCHING REWARDED AD"), _guiBannerStyle);
+
+                GUI.color = Color.white;
+                _guiSwitchStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(16 * uiScale));
+                GUI.Label(new Rect(adX + 16f, adY + 72f * uiScale, adW - 32f, 36f * uiScale),
+                    L($"Nhận thưởng (-30 phút) sau: {Mathf.CeilToInt(Mathf.Max(0f, _rewardAdRemaining))} giây...",
+                      $"Reward (-30 min) in: {Mathf.CeilToInt(Mathf.Max(0f, _rewardAdRemaining))}s..."), _guiSwitchStyle);
+
+                // Thanh tiến trình 3 giây
+                float pW = adW - 60f * uiScale;
+                float pRatio = Mathf.Clamp01(1f - (_rewardAdRemaining / 3.0f));
+                GUI.color = new Color(0.10f, 0.18f, 0.22f, 0.95f);
+                GUI.DrawTexture(new Rect(adX + 30f * uiScale, adY + 126f * uiScale, pW, 12f * uiScale), Texture2D.whiteTexture);
+                GUI.color = new Color(0.32f, 0.96f, 0.52f, 1f);
+                GUI.DrawTexture(new Rect(adX + 30f * uiScale, adY + 126f * uiScale, pW * pRatio, 12f * uiScale), Texture2D.whiteTexture);
+                GUI.color = Color.white;
+            }
+        }
+
+        private void DrawUpgradeSectionHeader(Rect r, string title, Color col, float uiScale)
+        {
+            DrawRoundedBox(r, new Color(col.r * 0.18f, col.g * 0.18f, col.b * 0.24f, 0.88f));
+            GUI.color = col;
+            _guiSwitchStyle.alignment = TextAnchor.MiddleLeft;
+            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.5f * uiScale));
+            GUI.Label(new Rect(r.x + 10f * uiScale, r.y, r.width - 20f * uiScale, r.height), title, _guiSwitchStyle);
+            _guiSwitchStyle.alignment = TextAnchor.MiddleCenter;
+            GUI.color = Color.white;
+        }
+
+        private string FormatSkillDamageLine(int lv)
+        {
+            int curPct = PlayerStats.GetSkillDamageBonusPercent(lv);
+            if (lv >= PlayerStats.MaxSkillLevel)
+                return L($"Cấp {lv + 1}/{PlayerStats.MaxSkillLevel + 1} (MAX)  •  Cộng thêm: +{curPct}% Sát Thương",
+                         $"Lv {lv + 1}/{PlayerStats.MaxSkillLevel + 1} (MAX)  •  Bonus: +{curPct}% Damage");
+
+            int nextPct = PlayerStats.GetSkillDamageBonusPercent(lv + 1);
+            int deltaPct = nextPct - curPct;
+            return L($"Cấp {lv + 1}/{PlayerStats.MaxSkillLevel + 1}  •  Gây thêm: +{curPct}% Dame  →  Cấp tiếp: +{nextPct}% (+{deltaPct}%)",
+                     $"Lv {lv + 1}/{PlayerStats.MaxSkillLevel + 1}  •  Bonus: +{curPct}% DMG  →  Next: +{nextPct}% (+{deltaPct}%)");
+        }
+
+        private void DrawAllFourSkillCards(
+            float x,
+            float startY,
+            float w,
+            float cardH,
+            float gap,
+            string s1Name, string s1Desc,
+            string s2Name, string s2Desc,
+            string s3Name, string s3Desc,
+            string s4Name, string s4Desc,
+            Color classGlowCol,
+            float uiScale)
+        {
+            // Chiêu 1
+            int c1 = _stats.GetSkillUpgradeCost(_stats.skill1Level);
+            DrawUpgradeCard(
+                new Rect(x, startY, w, cardH),
+                s1Name,
+                FormatSkillDamageLine(_stats.skill1Level),
+                s1Desc,
+                classGlowCol,
+                0,
+                _stats.skill1Level,
+                PlayerStats.MaxSkillLevel,
+                c1,
+                -1,
+                0,
+                uiScale,
+                () => _stats.TryUpgradeSkillSlot(1),
+                null,
+                _stats.GetSkillUpgradeDurationSec(_stats.skill1Level),
+                _stats.IsSkillUpgrading(1),
+                _stats.GetSkillUpgradeRemainingSec(1),
+                () => _stats.TryInstantFinishSkillWithDiamonds(1),
+                () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(1, 1800)));
+
+            // Chiêu 2
+            int c2 = _stats.GetSkillUpgradeCost(_stats.skill2Level);
+            DrawUpgradeCard(
+                new Rect(x, startY + (cardH + gap), w, cardH),
+                s2Name,
+                FormatSkillDamageLine(_stats.skill2Level),
+                s2Desc,
+                classGlowCol,
+                1,
+                _stats.skill2Level,
+                PlayerStats.MaxSkillLevel,
+                c2,
+                -1,
+                0,
+                uiScale,
+                () => _stats.TryUpgradeSkillSlot(2),
+                null,
+                _stats.GetSkillUpgradeDurationSec(_stats.skill2Level),
+                _stats.IsSkillUpgrading(2),
+                _stats.GetSkillUpgradeRemainingSec(2),
+                () => _stats.TryInstantFinishSkillWithDiamonds(2),
+                () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(2, 1800)));
+
+            // Chiêu 3
+            int c3 = _stats.GetSkillUpgradeCost(_stats.skill3Level);
+            DrawUpgradeCard(
+                new Rect(x, startY + (cardH + gap) * 2f, w, cardH),
+                s3Name,
+                FormatSkillDamageLine(_stats.skill3Level),
+                s3Desc,
+                classGlowCol,
+                2,
+                _stats.skill3Level,
+                PlayerStats.MaxSkillLevel,
+                c3,
+                -1,
+                0,
+                uiScale,
+                () => _stats.TryUpgradeSkillSlot(3),
+                null,
+                _stats.GetSkillUpgradeDurationSec(_stats.skill3Level),
+                _stats.IsSkillUpgrading(3),
+                _stats.GetSkillUpgradeRemainingSec(3),
+                () => _stats.TryInstantFinishSkillWithDiamonds(3),
+                () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(3, 1800)));
+
+            // Chiêu 4 — Tuyệt Kỹ Ẩn
+            int c4 = _stats.GetSkillUpgradeCost(_stats.skill4Level);
+            DrawUpgradeCard(
+                new Rect(x, startY + (cardH + gap) * 3f, w, cardH),
+                s4Name,
+                FormatSkillDamageLine(_stats.skill4Level),
+                s4Desc,
+                new Color(1.0f, 0.72f, 0.22f),
+                7,
+                _stats.skill4Level,
+                PlayerStats.MaxSkillLevel,
+                c4,
+                -1,
+                0,
+                uiScale,
+                () => _stats.TryUpgradeSkillSlot(4),
+                null,
+                _stats.GetSkillUpgradeDurationSec(_stats.skill4Level),
+                _stats.IsSkillUpgrading(4),
+                _stats.GetSkillUpgradeRemainingSec(4),
+                () => _stats.TryInstantFinishSkillWithDiamonds(4),
+                () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(4, 1800)));
         }
 
         private void DrawUpgradeCard(
@@ -7101,70 +8712,504 @@ namespace Shaderwing
             string descLine,
             Color accentCol,
             int iconType,
-            bool canAfford,
-            bool compactStatCard,
+            int currentLv,
+            int maxLv,
+            long singleCost,
+            long multiCost,
+            int multiSteps,
             float uiScale,
-            System.Action onUpgrade)
+            System.Action onUpgradeSingle,
+            System.Action onUpgradeMulti,
+            int upgradeDurationSec = 0,
+            bool isUpgrading = false,
+            double remainingSec = 0.0,
+            System.Action onInstantDiamond = null,
+            System.Action onWatchAdReduce30m = null)
         {
-            // Viền thẻ xanh dương phát sáng dịu + nền thẻ xanh tím sâu
-            DrawRoundedBox(new Rect(rect.x - 1.5f, rect.y - 1.5f, rect.width + 3f, rect.height + 3f),
-                new Color(0.32f, 0.56f, 0.92f, 0.52f));
+            bool isMaxed = singleCost < 0 || currentLv >= maxLv;
+            bool canAffordSingle = !isMaxed && !isUpgrading && _stats.skillPoints >= singleCost;
+            bool showMultiBtn = !isMaxed && !isUpgrading && multiCost > 0 && multiSteps > 1 && onUpgradeMulti != null;
+            bool canAffordMulti = showMultiBtn && _stats.skillPoints >= multiCost;
+
+            // Viền thẻ xanh ngọc nếu đang chạy Timer, xanh lá nếu MAX
+            Color borderCol = isUpgrading ? new Color(0.26f, 0.92f, 1.0f, 0.88f)
+                            : isMaxed ? new Color(0.28f, 0.92f, 0.62f, 0.65f)
+                            : new Color(0.32f, 0.56f, 0.92f, 0.52f);
+            DrawRoundedBox(new Rect(rect.x - 1.5f, rect.y - 1.5f, rect.width + 3f, rect.height + 3f), borderCol);
             DrawRoundedBox(rect, new Color(0.09f, 0.14f, 0.28f, 0.95f));
 
             // Ô Icon vuông phát sáng bên trái
-            float iconSize = compactStatCard ? Mathf.Min(rect.height - 14f * uiScale, 52f * uiScale)
-                                             : Mathf.Min(rect.height - 14f * uiScale, 62f * uiScale);
-            Rect iconRect = new Rect(rect.x + 9f * uiScale, rect.y + (rect.height - iconSize) * 0.5f, iconSize, iconSize);
+            float iconSize = Mathf.Min(rect.height - 14f * uiScale, 60f * uiScale);
+            Rect iconRect = new Rect(rect.x + 10f * uiScale, rect.y + (rect.height - iconSize) * 0.5f, iconSize, iconSize);
             DrawSkillSlotIcon(iconRect, accentCol, iconType);
 
-            float btnW = compactStatCard ? 108f * uiScale : 148f * uiScale;
-            float btnH = Mathf.Min(rect.height - 12f * uiScale, compactStatCard ? 34f * uiScale : 40f * uiScale);
-            float textX = iconRect.xMax + 10f * uiScale;
-            float textW = (rect.xMax - btnW - 16f * uiScale) - textX;
+            float singleBtnW = isUpgrading ? 118f * uiScale : (showMultiBtn ? 128f * uiScale : 158f * uiScale);
+            float multiBtnW = isUpgrading ? 96f * uiScale : (showMultiBtn ? 102f * uiScale : 0f);
+            float btnGap = (isUpgrading || showMultiBtn) ? 6f * uiScale : 0f;
+            float totalBtnsW = singleBtnW + multiBtnW + btnGap;
+            float btnH = Mathf.Min(rect.height - 16f * uiScale, 42f * uiScale);
 
-            float topPad = Mathf.Max(4f * uiScale, (rect.height - 58f * uiScale) * 0.5f);
-            float rowStep = Mathf.Min(20f * uiScale, (rect.height - topPad * 1.4f) / 3f);
+            float textX = iconRect.xMax + 11f * uiScale;
+            float textW = (rect.xMax - totalBtnsW - 18f * uiScale) - textX;
 
+            float topPad = Mathf.Max(5f * uiScale, (rect.height - 64f * uiScale) * 0.5f);
+            float rowStep = Mathf.Min(19.5f * uiScale, (rect.height - topPad * 1.4f) / 3.25f);
+
+            // Tiêu đề
             GUI.color = Color.white;
             _guiSwitchStyle.alignment = TextAnchor.MiddleLeft;
-            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt((compactStatCard ? 12 : 14) * uiScale));
+            _guiSwitchStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13.5f * uiScale));
             GUI.Label(new Rect(textX, rect.y + topPad, textW, 20f * uiScale), title, _guiSwitchStyle);
 
-            GUI.color = new Color(1.0f, 0.86f, 0.34f);
-            _guiHintStyle.alignment = TextAnchor.MiddleLeft;
-            _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt((compactStatCard ? 10.5f : 11.5f) * uiScale));
-            GUI.Label(new Rect(textX, rect.y + topPad + rowStep, textW, 19f * uiScale), statLine, _guiHintStyle);
+            // Dòng chỉ số vàng sáng (hoặc đồng hồ đếm ngược nếu đang nâng cấp!)
+            if (isUpgrading)
+            {
+                GUI.color = new Color(0.36f, 0.96f, 1.0f);
+                _guiHintStyle.alignment = TextAnchor.MiddleLeft;
+                _guiHintStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12f * uiScale));
+                GUI.Label(new Rect(textX, rect.y + topPad + rowStep, textW, 19f * uiScale),
+                    $"⏱ {L("Đang nâng cấp — Còn", "Upgrading — Left")}: {PlayerStats.FormatDurationShort(remainingSec)}", _guiHintStyle);
+            }
+            else
+            {
+                GUI.color = new Color(1.0f, 0.86f, 0.34f);
+                _guiHintStyle.alignment = TextAnchor.MiddleLeft;
+                _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11.5f * uiScale));
+                GUI.Label(new Rect(textX, rect.y + topPad + rowStep, textW, 19f * uiScale), statLine, _guiHintStyle);
+            }
 
-            GUI.color = new Color(0.68f, 0.78f, 0.92f);
-            _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt((compactStatCard ? 10f : 11f) * uiScale));
-            GUI.Label(new Rect(textX, rect.y + topPad + rowStep * 2f, textW, 19f * uiScale), descLine, _guiHintStyle);
+            // Dòng mô tả
+            GUI.color = new Color(0.70f, 0.80f, 0.94f);
+            _guiHintStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+            GUI.Label(new Rect(textX, rect.y + topPad + rowStep * 2f, textW, 18f * uiScale), descLine, _guiHintStyle);
+
+            // Thanh Progress Bar cấp độ mảnh dưới chân chữ
+            float barY = rect.yMax - 8f * uiScale;
+            float barW = Mathf.Min(textW, 240f * uiScale);
+            float barH = 4f * uiScale;
+            float progress = maxLv > 0 ? Mathf.Clamp01((float)currentLv / maxLv) : 1f;
+            GUI.color = new Color(0.05f, 0.08f, 0.16f, 0.90f);
+            GUI.DrawTexture(new Rect(textX, barY, barW, barH), Texture2D.whiteTexture);
+            GUI.color = isUpgrading ? new Color(0.28f, 0.94f, 1.0f, 0.98f) : (isMaxed ? new Color(0.28f, 0.96f, 0.60f, 0.98f) : accentCol);
+            GUI.DrawTexture(new Rect(textX, barY, barW * progress, barH), Texture2D.whiteTexture);
 
             _guiSwitchStyle.alignment = TextAnchor.MiddleCenter;
             _guiHintStyle.alignment = TextAnchor.MiddleCenter;
 
-            // Nút vàng bo góc phát sáng "⬆ Nâng Cấp (1)"
-            Rect btnRect = new Rect(rect.xMax - btnW - 10f * uiScale, rect.y + (rect.height - btnH) * 0.5f, btnW, btnH);
-            if (canAfford)
+            float btnY = rect.y + (rect.height - btnH) * 0.5f;
+            float rightEdge = rect.xMax - 10f * uiScale;
+
+            if (isUpgrading)
+            {
+                // Nút 1 (Ngoài cùng phải): Xem Quảng Cáo trừ 30 phút
+                Rect adRect = new Rect(rightEdge - multiBtnW, btnY, multiBtnW, btnH);
+                DrawRoundedBox(new Rect(adRect.x - 1f, adRect.y - 1f, adRect.width + 2f, adRect.height + 2f), new Color(0.45f, 1.0f, 0.56f, 0.88f));
+                DrawRoundedBox(adRect, new Color(0.14f, 0.58f, 0.28f, 0.96f));
+                GUI.color = Color.white;
+                _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+                GUI.Label(adRect, L("▶ QC\n-30 phút", "▶ AD\n-30 min"), _guiSwitchStyle);
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(adRect, ""))
+                    onWatchAdReduce30m?.Invoke();
+
+                rightEdge -= (multiBtnW + btnGap);
+
+                // Nút 2: Nâng Ngay bằng Kim Cương
+                int gemCost = PlayerStats.GetInstantFinishDiamondCost(remainingSec);
+                bool canGem = _stats.diamonds >= gemCost;
+                Rect dmRect = new Rect(rightEdge - singleBtnW, btnY, singleBtnW, btnH);
+                DrawRoundedBox(new Rect(dmRect.x - 1f, dmRect.y - 1f, dmRect.width + 2f, dmRect.height + 2f),
+                    canGem ? new Color(0.42f, 0.95f, 1.0f, 0.92f) : new Color(0.35f, 0.40f, 0.50f, 0.55f));
+                DrawRoundedBox(dmRect, canGem ? new Color(0.10f, 0.48f, 0.78f, 0.98f) : new Color(0.16f, 0.20f, 0.30f, 0.88f));
+                GUI.color = canGem ? Color.white : new Color(0.62f, 0.68f, 0.78f);
+                _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+                GUI.Label(dmRect, L($"⚡ XONG NGAY\n💎 {gemCost:N0} KC", $"⚡ INSTANT\n💎 {gemCost:N0}"), _guiSwitchStyle);
+                if (canGem)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, 0f);
+                    if (GUI.Button(dmRect, ""))
+                        onInstantDiamond?.Invoke();
+                }
+                GUI.color = Color.white;
+                return;
+            }
+
+            // Nút phụ Cộng Nhanh (nếu có)
+            if (showMultiBtn)
+            {
+                Rect multiRect = new Rect(rightEdge - multiBtnW, btnY, multiBtnW, btnH);
+                if (canAffordMulti)
+                {
+                    DrawRoundedBox(new Rect(multiRect.x - 1f, multiRect.y - 1f, multiRect.width + 2f, multiRect.height + 2f), new Color(0.42f, 0.95f, 1.0f, 0.85f));
+                    DrawRoundedBox(multiRect, new Color(0.14f, 0.52f, 0.88f, 0.96f));
+                }
+                else
+                {
+                    DrawRoundedBox(multiRect, new Color(0.14f, 0.18f, 0.30f, 0.85f));
+                }
+
+                GUI.color = canAffordMulti ? Color.white : new Color(0.50f, 0.58f, 0.70f);
+                _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+                GUI.Label(multiRect, $"+{multiSteps:N0}\n({multiCost:N0})", _guiSwitchStyle);
+
+                if (canAffordMulti)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, 0f);
+                    if (GUI.Button(multiRect, ""))
+                        onUpgradeMulti?.Invoke();
+                }
+
+                rightEdge -= (multiBtnW + btnGap);
+            }
+
+            // Nút chính: Nâng +1 (Giá Linh Lực + Thời gian chờ) hoặc ĐẠT MAX
+            Rect btnRect = new Rect(rightEdge - singleBtnW, btnY, singleBtnW, btnH);
+            string unitTag = L("LL", "SE");
+            string durTag = upgradeDurationSec > 0 ? $" • ⏱ {PlayerStats.FormatDurationShort(upgradeDurationSec)}" : "";
+            if (isMaxed)
+            {
+                DrawRoundedBox(new Rect(btnRect.x - 1f, btnRect.y - 1f, btnRect.width + 2f, btnRect.height + 2f), new Color(0.28f, 0.96f, 0.60f, 0.80f));
+                DrawRoundedBox(btnRect, new Color(0.10f, 0.34f, 0.24f, 0.96f));
+                GUI.color = new Color(0.55f, 1.0f, 0.75f);
+                _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12 * uiScale));
+                GUI.Label(btnRect, L("✓ ĐẠT MAX", "✓ MAXED"), _guiSwitchStyle);
+            }
+            else if (canAffordSingle)
             {
                 DrawRoundedBox(new Rect(btnRect.x - 1.5f, btnRect.y - 1.5f, btnRect.width + 3f, btnRect.height + 3f), new Color(1.0f, 0.92f, 0.45f, 0.92f));
                 DrawRoundedBox(btnRect, new Color(1.0f, 0.80f, 0.22f, 0.98f));
+                GUI.color = new Color(0.14f, 0.08f, 0.02f);
+                _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+                string btnText = upgradeDurationSec > 0
+                    ? $"⬆ {singleCost:N0} {unitTag}\n⏱ {PlayerStats.FormatDurationShort(upgradeDurationSec)}"
+                    : $"⬆ +1 ({singleCost:N0} {unitTag})";
+                GUI.Label(btnRect, btnText, _guiSwitchStyle);
+
+                // Chấm đỏ thông báo nhỏ ở góc trên phải của nút nâng cấp khi đủ Linh Lực
+                DrawRedNotificationDot(new Vector2(btnRect.xMax - 4f * uiScale, btnRect.y + 4f * uiScale), 5.5f * uiScale, 0, uiScale);
+
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(btnRect, ""))
+                    onUpgradeSingle?.Invoke();
             }
             else
             {
                 DrawRoundedBox(btnRect, new Color(0.16f, 0.20f, 0.32f, 0.88f));
+                GUI.color = new Color(0.62f, 0.68f, 0.80f);
+                _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+                string needText = upgradeDurationSec > 0
+                    ? $"{singleCost:N0} {unitTag}\n⏱ {PlayerStats.FormatDurationShort(upgradeDurationSec)}"
+                    : L($"Cần {singleCost:N0} {unitTag}", $"Need {singleCost:N0} {unitTag}");
+                GUI.Label(btnRect, needText, _guiSwitchStyle);
             }
+            GUI.color = Color.white;
+        }
 
-            GUI.color = canAfford ? new Color(0.14f, 0.08f, 0.02f) : new Color(0.55f, 0.62f, 0.74f);
-            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt((compactStatCard ? 11.5f : 12.5f) * uiScale));
-            string btnText = canAfford ? (compactStatCard ? "Nâng Cấp (1)" : "⬆ Nâng Cấp (1)") : "Hết Điểm";
-            GUI.Label(btnRect, btnText, _guiSwitchStyle);
-
-            if (canAfford)
+        private void ToggleSettingsPanel()
+        {
+            if (_isWardrobeOpen) ToggleWardrobe();
+            if (_isSkillPanelOpen) ToggleSkillPanel();
+            _isSettingsOpen = !_isSettingsOpen;
+            _isLanguagePickerOpen = false;
+            if (_isSettingsOpen)
             {
-                GUI.color = new Color(1f, 1f, 1f, 0f);
-                if (GUI.Button(btnRect, ""))
-                    onUpgrade?.Invoke();
+                ResetMobileDragInputs();
+                _joystickInput = Vector2.zero;
             }
+        }
+
+        private void DrawLanguagePickerUI(float sw, float sh, float uiScale)
+        {
+            float panelW = Mathf.Min(sw * 0.88f, 660f * uiScale);
+            float panelH = Mathf.Min(sh * 0.88f, 480f * uiScale);
+            float panelX = (sw - panelW) * 0.5f;
+            float panelY = (sh - panelH) * 0.5f;
+            float pad = 18f * uiScale;
+
+            GUI.color = new Color(0.02f, 0.04f, 0.10f, 0.72f);
+            GUI.DrawTexture(new Rect(0f, 0f, sw, sh), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            DrawRoundedBox(new Rect(panelX - 4f, panelY - 4f, panelW + 8f, panelH + 8f), new Color(0.28f, 0.68f, 1.0f, 0.45f));
+            DrawRoundedBox(new Rect(panelX - 2f, panelY - 2f, panelW + 4f, panelH + 4f), new Color(0.45f, 0.86f, 1.0f, 0.96f));
+            DrawRoundedBox(new Rect(panelX, panelY, panelW, panelH), new Color(0.06f, 0.09f, 0.20f, 0.98f));
+
+            float headerY = panelY + 12f * uiScale;
+            float headerH = 38f * uiScale;
+            GUI.color = new Color(1.0f, 0.88f, 0.35f);
+            _guiBannerStyle.fontSize = Mathf.Max(15, Mathf.RoundToInt(20 * uiScale));
+            _guiBannerStyle.alignment = TextAnchor.MiddleLeft;
+            GUI.Label(new Rect(panelX + pad, headerY, panelW - pad * 2f - 44f * uiScale, headerH),
+                $"🌐  {L("CHỌN NGÔN NGỮ", "SELECT LANGUAGE")} (9 Languages)", _guiBannerStyle);
+            _guiBannerStyle.alignment = TextAnchor.MiddleCenter;
+
+            float closeSize = 32f * uiScale;
+            float closeX = panelX + panelW - pad - closeSize;
+            DrawRoundedBox(new Rect(closeX, headerY + 3f, closeSize, closeSize), new Color(0.88f, 0.22f, 0.22f, 0.96f));
+            GUI.color = Color.white;
+            _guiSwitchStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(15 * uiScale));
+            GUI.Label(new Rect(closeX, headerY + 3f, closeSize, closeSize), "✕", _guiSwitchStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(new Rect(closeX, headerY + 3f, closeSize, closeSize), ""))
+                _isLanguagePickerOpen = false;
+            GUI.color = Color.white;
+
+            GUI.color = new Color(0.32f, 0.62f, 1.0f, 0.35f);
+            GUI.DrawTexture(new Rect(panelX + pad, headerY + headerH + 6f * uiScale, panelW - pad * 2f, 1.5f), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            // Lưới 2 cột × 5 hàng hiển thị đủ 9 ngôn ngữ (Tên Tiếng Anh + Tên bản địa)
+            float gridY = headerY + headerH + 16f * uiScale;
+            float innerW = panelW - pad * 2f;
+            float gap = 10f * uiScale;
+            float colW = (innerW - gap) * 0.5f;
+            float btnH = 48f * uiScale;
+
+            var langs = GameSettingsManager.AllLanguages;
+            for (int i = 0; i < langs.Length; i++)
+            {
+                GameLanguage lang = langs[i];
+                int row = i / 2;
+                int col = i % 2;
+                float bx = panelX + pad + col * (colW + gap);
+                float by = gridY + row * (btnH + gap);
+                float w = (i == langs.Length - 1 && langs.Length % 2 == 1) ? innerW : colW;
+
+                bool selected = GameSettingsManager.Language == lang;
+                string label = (selected ? "✓  " : "") + GameSettingsManager.GetLanguagePickerLabel(lang);
+                DrawSettingsOptionButton(new Rect(bx, by, w, btnH), label, selected, uiScale, () =>
+                {
+                    GameSettingsManager.SetLanguage(lang);
+                    _isLanguagePickerOpen = false;
+                });
+            }
+
+            // Nút Quay lại Cài Đặt ở chân bảng
+            float footH = 38f * uiScale;
+            float footY = panelY + panelH - footH - 12f * uiScale;
+            DrawSettingsOptionButton(new Rect(panelX + pad, footY, 150f * uiScale, footH),
+                $"←  {L("Quay Lại", "Back")}", false, uiScale, () => _isLanguagePickerOpen = false);
+        }
+
+        private void DrawSettingsUI()
+        {
+            GameSettingsManager.EnsureInitialized();
+            float sw = Screen.width;
+            float sh = Screen.height;
+            float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.72f, 1.28f);
+
+            if (_isLanguagePickerOpen)
+            {
+                DrawLanguagePickerUI(sw, sh, uiScale);
+                return;
+            }
+
+            float panelW = Mathf.Min(sw * 0.88f, 680f * uiScale);
+            float panelH = Mathf.Min(sh * 0.90f, 540f * uiScale);
+            float panelX = (sw - panelW) * 0.5f;
+            float panelY = (sh - panelH) * 0.5f;
+            float pad = 18f * uiScale;
+
+            // Nền mờ toàn màn hình
+            GUI.color = new Color(0.02f, 0.04f, 0.10f, 0.68f);
+            GUI.DrawTexture(new Rect(0f, 0f, sw, sh), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            // Viền phát sáng xanh lam neon 2 lớp + khung nền xanh đêm sâu
+            DrawRoundedBox(new Rect(panelX - 4f, panelY - 4f, panelW + 8f, panelH + 8f), new Color(0.24f, 0.62f, 1.0f, 0.42f));
+            DrawRoundedBox(new Rect(panelX - 2f, panelY - 2f, panelW + 4f, panelH + 4f), new Color(0.42f, 0.82f, 1.0f, 0.94f));
+            DrawRoundedBox(new Rect(panelX, panelY, panelW, panelH), new Color(0.06f, 0.09f, 0.20f, 0.97f));
+
+            // === HEADER ===
+            float headerY = panelY + 12f * uiScale;
+            float headerH = 38f * uiScale;
+
+            GUI.color = new Color(0.96f, 0.98f, 1.0f);
+            _guiBannerStyle.fontSize = Mathf.Max(16, Mathf.RoundToInt(22 * uiScale));
+            _guiBannerStyle.alignment = TextAnchor.MiddleLeft;
+            GUI.Label(new Rect(panelX + pad, headerY, panelW - pad * 2f - 44f * uiScale, headerH),
+                L("⚙  CÀI ĐẶT HỆ THỐNG", "⚙  SYSTEM SETTINGS"), _guiBannerStyle);
+            _guiBannerStyle.alignment = TextAnchor.MiddleCenter;
+
+            float closeSize = 32f * uiScale;
+            float closeX = panelX + panelW - pad - closeSize;
+            DrawRoundedBox(new Rect(closeX, headerY + 3f, closeSize, closeSize), new Color(0.88f, 0.22f, 0.22f, 0.96f));
+            GUI.color = Color.white;
+            _guiSwitchStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(15 * uiScale));
+            GUI.Label(new Rect(closeX, headerY + 3f, closeSize, closeSize), "✕", _guiSwitchStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(new Rect(closeX, headerY + 3f, closeSize, closeSize), ""))
+                ToggleSettingsPanel();
+            GUI.color = Color.white;
+
+            GUI.color = new Color(0.32f, 0.62f, 1.0f, 0.35f);
+            GUI.DrawTexture(new Rect(panelX + pad, headerY + headerH + 6f * uiScale, panelW - pad * 2f, 1.5f), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            float curY = headerY + headerH + 16f * uiScale;
+            float innerX = panelX + pad;
+            float innerW = panelW - pad * 2f;
+            float labelW = 195f * uiScale;
+            float ctrlX = innerX + labelW + 10f * uiScale;
+            float ctrlW = innerW - labelW - 10f * uiScale;
+            float rowH = 44f * uiScale;
+            float rowGap = 12f * uiScale;
+            float langBtnW = (ctrlW - 10f * uiScale) * 0.5f;
+
+            // --- HÀNG 1: NGÔN NGỮ (NHẤP VÀO MỞ BẢNG CHỌN 9 NGÔN NGỮ!) ---
+            DrawSettingsRowBackground(new Rect(innerX, curY, innerW, rowH));
+            DrawSettingsRowLabel(new Rect(innerX + 12f * uiScale, curY, labelW, rowH), L("Ngôn Ngữ", "Language"), uiScale);
+            DrawSettingsOptionButton(new Rect(ctrlX, curY + 5f * uiScale, ctrlW, rowH - 10f * uiScale),
+                $"🌐  {GameSettingsManager.GetLanguagePickerLabel(GameSettingsManager.Language)}   ▼",
+                true, uiScale,
+                () => _isLanguagePickerOpen = true);
+            curY += rowH + rowGap;
+
+            // --- HÀNG 2: ĐỒ HỌA (GRAPHICS QUALITY) ---
+            DrawSettingsRowBackground(new Rect(innerX, curY, innerW, rowH));
+            DrawSettingsRowLabel(new Rect(innerX + 12f * uiScale, curY, labelW, rowH), L("Đồ Họa", "Graphics"), uiScale);
+            float gfxBtnW = (ctrlW - 16f * uiScale) / 3f;
+            DrawSettingsOptionButton(new Rect(ctrlX, curY + 5f * uiScale, gfxBtnW, rowH - 10f * uiScale),
+                L("Thấp", "Low"), GameSettingsManager.GraphicsLevel == GraphicsPreset.Low, uiScale,
+                () => GameSettingsManager.SetGraphicsPreset(GraphicsPreset.Low));
+            DrawSettingsOptionButton(new Rect(ctrlX + (gfxBtnW + 8f * uiScale), curY + 5f * uiScale, gfxBtnW, rowH - 10f * uiScale),
+                L("Trung Bình", "Medium"), GameSettingsManager.GraphicsLevel == GraphicsPreset.Medium, uiScale,
+                () => GameSettingsManager.SetGraphicsPreset(GraphicsPreset.Medium));
+            DrawSettingsOptionButton(new Rect(ctrlX + (gfxBtnW + 8f * uiScale) * 2f, curY + 5f * uiScale, gfxBtnW, rowH - 10f * uiScale),
+                L("Cao", "High"), GameSettingsManager.GraphicsLevel == GraphicsPreset.High, uiScale,
+                () => GameSettingsManager.SetGraphicsPreset(GraphicsPreset.High));
+            curY += rowH + rowGap;
+
+            // --- HÀNG 3: TỐC ĐỘ KHUNG HÌNH (FPS) ---
+            DrawSettingsRowBackground(new Rect(innerX, curY, innerW, rowH));
+            DrawSettingsRowLabel(new Rect(innerX + 12f * uiScale, curY, labelW, rowH), L("Giới Hạn FPS", "Target FPS"), uiScale);
+            int[] fpsChoices = { 30, 60, 90, 120 };
+            float fpsBtnW = (ctrlW - 24f * uiScale) / 4f;
+            for (int f = 0; f < fpsChoices.Length; f++)
+            {
+                int val = fpsChoices[f];
+                DrawSettingsOptionButton(new Rect(ctrlX + f * (fpsBtnW + 8f * uiScale), curY + 5f * uiScale, fpsBtnW, rowH - 10f * uiScale),
+                    $"{val} FPS", GameSettingsManager.TargetFps == val, uiScale,
+                    () => GameSettingsManager.SetTargetFps(val));
+            }
+            curY += rowH + rowGap;
+
+            // --- HÀNG 4: HIỂN THỊ FPS ---
+            DrawSettingsRowBackground(new Rect(innerX, curY, innerW, rowH));
+            DrawSettingsRowLabel(new Rect(innerX + 12f * uiScale, curY, labelW, rowH), L("Hiển Thị FPS", "Show FPS"), uiScale);
+            DrawSettingsOptionButton(new Rect(ctrlX, curY + 5f * uiScale, langBtnW, rowH - 10f * uiScale),
+                L("Bật", "On"), GameSettingsManager.ShowFpsCounter, uiScale,
+                () => GameSettingsManager.SetShowFpsCounter(true));
+            DrawSettingsOptionButton(new Rect(ctrlX + langBtnW + 10f * uiScale, curY + 5f * uiScale, langBtnW, rowH - 10f * uiScale),
+                L("Tắt", "Off"), !GameSettingsManager.ShowFpsCounter, uiScale,
+                () => GameSettingsManager.SetShowFpsCounter(false));
+            curY += rowH + rowGap;
+
+            // --- HÀNG 5: ÂM LƯỢNG TỔNG (MASTER VOLUME) ---
+            DrawSettingsSliderRow(new Rect(innerX, curY, innerW, rowH), labelW,
+                L("Âm Lượng Tổng", "Master Volume"),
+                GameSettingsManager.IsMuted ? 0f : GameSettingsManager.MasterVolume,
+                uiScale,
+                v => GameSettingsManager.SetMasterVolume(v));
+            curY += rowH + rowGap;
+
+            // --- HÀNG 6: NHẠC NỀN (BGM VOLUME) ---
+            DrawSettingsSliderRow(new Rect(innerX, curY, innerW, rowH), labelW,
+                L("Nhạc Nền (BGM)", "Music (BGM)"),
+                GameSettingsManager.BgmVolume,
+                uiScale,
+                v => GameSettingsManager.SetBgmVolume(v));
+            curY += rowH + rowGap;
+
+            // --- HÀNG 7: HIỆU ỨNG ÂM THANH (SFX VOLUME) ---
+            DrawSettingsSliderRow(new Rect(innerX, curY, innerW, rowH), labelW,
+                L("Hiệu Ứng (SFX)", "Sound FX (SFX)"),
+                GameSettingsManager.SfxVolume,
+                uiScale,
+                v => GameSettingsManager.SetSfxVolume(v));
+            curY += rowH + rowGap;
+
+            // === FOOTER: TẮT TIẾNG NHANH | MẶC ĐỊNH | ĐÓNG ===
+            float footH = 38f * uiScale;
+            float footY = panelY + panelH - footH - 12f * uiScale;
+            float footBtnW = (innerW - 20f * uiScale) / 3f;
+
+            DrawSettingsOptionButton(new Rect(innerX, footY, footBtnW, footH),
+                GameSettingsManager.IsMuted ? L("🔇 Đang Tắt Tiếng", "🔇 Muted") : L("🔊 Tắt Tiếng Nhanh", "🔊 Quick Mute"),
+                GameSettingsManager.IsMuted, uiScale,
+                () => GameSettingsManager.SetMuted(!GameSettingsManager.IsMuted));
+
+            DrawSettingsOptionButton(new Rect(innerX + footBtnW + 10f * uiScale, footY, footBtnW, footH),
+                L("↺ Mặc Định", "↺ Reset Defaults"), false, uiScale,
+                () => GameSettingsManager.ResetToDefaults());
+
+            DrawRoundedBox(new Rect(innerX + (footBtnW + 10f * uiScale) * 2f - 1f, footY - 1f, footBtnW + 2f, footH + 2f), new Color(1.0f, 0.88f, 0.35f, 0.90f));
+            DrawRoundedBox(new Rect(innerX + (footBtnW + 10f * uiScale) * 2f, footY, footBtnW, footH), new Color(0.96f, 0.68f, 0.16f, 0.96f));
+            GUI.color = new Color(0.10f, 0.06f, 0.02f);
+            _guiSwitchStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13 * uiScale));
+            GUI.Label(new Rect(innerX + (footBtnW + 10f * uiScale) * 2f, footY, footBtnW, footH), L("✓ Lưu & Đóng", "✓ Save & Close"), _guiSwitchStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(new Rect(innerX + (footBtnW + 10f * uiScale) * 2f, footY, footBtnW, footH), ""))
+                ToggleSettingsPanel();
+            GUI.color = Color.white;
+        }
+
+        private void DrawSettingsRowBackground(Rect r)
+        {
+            DrawRoundedBox(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(0.28f, 0.50f, 0.86f, 0.38f));
+            DrawRoundedBox(r, new Color(0.09f, 0.14f, 0.28f, 0.92f));
+        }
+
+        private void DrawSettingsRowLabel(Rect r, string text, float uiScale)
+        {
+            GUI.color = new Color(0.90f, 0.95f, 1.0f);
+            _guiSwitchStyle.alignment = TextAnchor.MiddleLeft;
+            _guiSwitchStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13.5f * uiScale));
+            GUI.Label(r, text, _guiSwitchStyle);
+            _guiSwitchStyle.alignment = TextAnchor.MiddleCenter;
+            GUI.color = Color.white;
+        }
+
+        private void DrawSettingsOptionButton(Rect r, string label, bool selected, float uiScale, System.Action onClick)
+        {
+            if (selected)
+            {
+                DrawRoundedBox(new Rect(r.x - 1.5f, r.y - 1.5f, r.width + 3f, r.height + 3f), new Color(0.45f, 0.92f, 1.0f, 0.95f));
+                DrawRoundedBox(r, new Color(0.16f, 0.54f, 0.92f, 0.96f));
+                GUI.color = Color.white;
+            }
+            else
+            {
+                DrawRoundedBox(r, new Color(0.14f, 0.19f, 0.34f, 0.90f));
+                GUI.color = new Color(0.76f, 0.84f, 0.96f);
+            }
+
+            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.5f * uiScale));
+            GUI.Label(r, label, _guiSwitchStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(r, ""))
+                onClick?.Invoke();
+            GUI.color = Color.white;
+        }
+
+        private void DrawSettingsSliderRow(Rect r, float labelW, string label, float value, float uiScale, System.Action<float> onChanged)
+        {
+            DrawSettingsRowBackground(r);
+            DrawSettingsRowLabel(new Rect(r.x + 12f * uiScale, r.y, labelW, r.height), label, uiScale);
+
+            float pctW = 54f * uiScale;
+            float sliderX = r.x + labelW + 16f * uiScale;
+            float sliderW = r.width - labelW - pctW - 32f * uiScale;
+            float sliderY = r.y + (r.height - 16f * uiScale) * 0.5f;
+
+            GUI.color = Color.white;
+            float newVal = GUI.HorizontalSlider(new Rect(sliderX, sliderY, sliderW, 18f * uiScale), value, 0f, 1f);
+            if (Mathf.Abs(newVal - value) > 0.002f)
+                onChanged?.Invoke(newVal);
+
+            GUI.color = new Color(1.0f, 0.86f, 0.34f);
+            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.5f * uiScale));
+            GUI.Label(new Rect(r.xMax - pctW - 10f * uiScale, r.y, pctW, r.height), $"{Mathf.RoundToInt(value * 100f)}%", _guiSwitchStyle);
             GUI.color = Color.white;
         }
 
@@ -7173,6 +9218,11 @@ namespace Shaderwing
             if (!Application.isPlaying) return;
             EnsureGuiStyles();
 
+            if (_isSettingsOpen)
+            {
+                DrawSettingsUI();
+                return;
+            }
             if (_isWardrobeOpen)
             {
                 DrawWardrobeUI();
@@ -7184,73 +9234,33 @@ namespace Shaderwing
                 return;
             }
 
-            string className = currentClass == HeroClass.TuLa ? "HỆ TU LA (ASURA — Đánh tay)"
-                             : currentClass == HeroClass.KiemThanh ? "HỆ KIẾM THÁNH (NGỰ KIẾM SƯ — Phi Kiếm)"
-                             : "HỆ LONG TỘC (DRAGONKIN — Long Hỏa)";
-
-            bool susanooActive = IsSusanooActive();
-            bool domainActive = currentClass == HeroClass.KiemThanh && _bladeMaster != null && _bladeMaster.IsDomainActive;
-            float boxW = Mathf.Min(Screen.width - 24f, 760f);
-            GUI.color = new Color(0f, 0f, 0f, 0.65f);
-            GUI.Box(new Rect(Screen.width * 0.5f - boxW * 0.5f, 16f, boxW, 54f), "");
-            GUI.color = Color.white;
-            GUI.Label(new Rect(Screen.width * 0.5f - 240f, 16f, 480f, 28f), className, _guiBoxStyle);
-
-            string skillHint = susanooActive
-                ? "[SUSANOO — 100% CHÍ MẠNG] [J x3] Trái/Phải/Hắc Hỏa | [J+K] Thập Tự Choáng | [K] Câu Ngọc | [Giữ K] Song Thiên Thạch Choáng"
-                : domainActive
-                ? "[KIẾM VỰC] [Space x5] Không Bộ | [J] Tam Liên + 2 Phi Kiếm | [Chém+K] Thứ Nguyên Trảm | [Giữ K] Vạn Kiếm"
-                : currentClass == HeroClass.TuLa
-                ? "[R] Hệ | [B] Tới Boss | [Space x5] Không Bộ | [J] Tam Liên Quyền | [K] Bộc Phá | [L] Susanoo (Mở Thiên Thạch)"
-                : currentClass == HeroClass.KiemThanh
-                ? "[R] Hệ | [Space x5] Không Bộ | [J] Tam Liên Phi Kiếm | [J+K] Thứ Nguyên Trảm | [Giữ K] Vạn Kiếm | [L] Kiếm Vực"
-                : "[R] Hệ | [Space x5] Không Bộ | [J] Tam Liên Long Hỏa | [J+K] Long Tức | [K] Cưỡi Rồng | [L] 3 Rồng";
-
-            GUI.Label(new Rect(Screen.width * 0.5f - boxW * 0.5f, 42f, boxW, 24f), skillHint, _guiHintStyle);
-
-            // Hiển thị tên Khu vực hiện tại & Tọa độ trên đại lục 512 × 512 m
-            string zoneName = GetCurrentZoneLabel(transform.position);
-            GUI.color = new Color(0f, 0f, 0f, 0.62f);
-            GUI.Box(new Rect(Screen.width * 0.5f - 210f, 74f, 420f, 26f), "");
-            GUI.color = new Color(1f, 0.92f, 0.58f);
-            GUI.Label(new Rect(Screen.width * 0.5f - 210f, 74f, 420f, 26f),
-                $"{zoneName}  ({Mathf.RoundToInt(transform.position.x)}m, {Mathf.RoundToInt(transform.position.z)}m) | [Shift] Chạy nhanh", _guiZoneStyle);
-            GUI.color = Color.white;
-
-            if (_isChannelingMeteor)
+            // CHỈ GIỮ 1 THÔNG BÁO DUY NHẤT: Khi World Boss Rồng Đêm xuất hiện tại khu vực nào!
+            if (ProceduralEnemy.NightDragonAnnouncementTimer > 0f && !string.IsNullOrEmpty(ProceduralEnemy.NightDragonSpawnAnnouncement))
             {
-                GUI.color = new Color(1f, 0.42f, 0.15f);
-                GUI.Label(new Rect(Screen.width * 0.5f - 340f, Screen.height * 0.76f, 680f, 36f),
-                    $"GIỮ [K] TỤ THIÊN THẠCH: {_meteorChargeTime:0.0}s | DAME: {Mathf.RoundToInt(_meteorCurrentDamage)} (WASD/Cam chọn vùng đỏ, thả [K] để NÉM!)", _guiChargeStyle);
-                GUI.color = Color.white;
-            }
-            else if (_isChannelingVanKiem)
-            {
-                GUI.color = new Color(0.45f, 0.88f, 1f);
-                GUI.Label(new Rect(Screen.width * 0.5f - 360f, Screen.height * 0.76f, 720f, 36f),
-                    "GIỮ [K] NGẮM VẠN KIẾM + CỰ KIẾM (WASD/Joystick di chuyển ấn, thả [K] để TRIỆU HỒI!)", _guiChargeStyle);
-                GUI.color = Color.white;
-            }
-            else if (_isRidingDragon)
-            {
-                GUI.color = new Color(1f, 0.72f, 0.18f);
-                GUI.Label(new Rect(Screen.width * 0.5f - 340f, Screen.height * 0.76f, 680f, 36f),
-                    "ĐANG CƯỠI RỒNG — [WASD] Điều khiển hướng bay | Thả di chuyển hoặc bấm [K] để LAO XUỐNG!", _guiChargeStyle);
-                GUI.color = Color.white;
-            }
-            else if (_statusBannerTimer > 0f && !string.IsNullOrEmpty(_statusBannerText))
-            {
-                GUI.color = new Color(1f, 0.35f, 0.25f);
-                GUI.Label(new Rect(Screen.width * 0.5f - 250f, Screen.height * 0.76f, 500f, 36f),
-                    _statusBannerText, _guiStatusStyle);
+                float alpha = Mathf.Clamp01(ProceduralEnemy.NightDragonAnnouncementTimer);
+                float boxW = Mathf.Min(Screen.width - 32f, 700f);
+                float boxH = 44f;
+                float bx = Screen.width * 0.5f - boxW * 0.5f;
+                float by = 18f;
+                GUI.color = new Color(0.95f, 0.14f, 0.14f, 0.90f * alpha);
+                GUI.DrawTexture(new Rect(bx - 2f, by - 2f, boxW + 4f, boxH + 4f), Texture2D.whiteTexture);
+                GUI.color = new Color(0.14f, 0.03f, 0.05f, 0.92f * alpha);
+                GUI.DrawTexture(new Rect(bx, by, boxW, boxH), Texture2D.whiteTexture);
+                GUI.color = new Color(1.0f, 0.88f, 0.34f, alpha);
+                _guiBoxStyle.fontSize = 15;
+                GUI.Label(new Rect(bx + 8f, by, boxW - 16f, boxH), ProceduralEnemy.NightDragonSpawnAnnouncement, _guiBoxStyle);
                 GUI.color = Color.white;
             }
 
-            if (_switchBannerTimer > 0f)
+            // Hiển thị bộ đếm FPS nếu bật trong Cài Đặt
+            if (GameSettingsManager.ShowFpsCounter)
             {
-                GUI.color = new Color(1f, 0.88f, 0.35f);
-                GUI.Label(new Rect(Screen.width * 0.5f - 250f, Screen.height * 0.22f, 500f, 40f),
-                    $"ĐÃ ĐỔI SANG: {className}", _guiBannerStyle);
+                int fpsInt = Mathf.RoundToInt(_fpsSmoothed);
+                GUI.color = new Color(0f, 0f, 0f, 0.58f);
+                GUI.Box(new Rect(Screen.width - 280f, 50f, 130f, 26f), "");
+                GUI.color = fpsInt >= 50 ? new Color(0.42f, 0.98f, 0.55f) : (fpsInt >= 30 ? new Color(1f, 0.85f, 0.30f) : new Color(1f, 0.35f, 0.30f));
+                _guiHintStyle.fontSize = 12;
+                GUI.Label(new Rect(Screen.width - 280f, 50f, 130f, 26f), $"FPS: {fpsInt} / {GameSettingsManager.TargetFps}", _guiHintStyle);
                 GUI.color = Color.white;
             }
 

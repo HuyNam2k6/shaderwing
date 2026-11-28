@@ -886,7 +886,7 @@ namespace Shaderwing
                         if (DistanceSqPointToSegmentXZ(e.transform.position, segA, segB) <= effR * effR)
                         {
                             hitPrimary.Add(e);
-                            e.TakeDamage(110f * waveMult, false, true);
+                            e.TakeDamage(205f * waveMult, false, true);
                             if (!e.IsDead)
                             {
                                 e.ApplyBurn(4.5f, 18f * waveMult);
@@ -912,7 +912,7 @@ namespace Shaderwing
                         if (DistanceSqPointToSegmentXZ(e.transform.position, waveStart, waveEnd) <= effR * effR)
                         {
                             hitBurn.Add(e);
-                            e.TakeDamage(28f * waveMult);
+                            e.TakeDamage(52f * waveMult);
                             e.ApplyBurn(4.0f, 18f * waveMult);
                         }
                     }
@@ -1792,7 +1792,7 @@ namespace Shaderwing
                     if (d.sqrMagnitude <= effR * effR)
                     {
                         hitSet.Add(e);
-                        e.TakeDamage(62f * cleaveMult, false, true);
+                        e.TakeDamage(135f * cleaveMult, false, true);
                         if (!e.IsDead) e.ApplyBurn(4.0f, 16f * cleaveMult);
                         onHitHeal?.Invoke(6f);
                     }
@@ -1947,7 +1947,7 @@ namespace Shaderwing
                 float effR = 4.5f + (e.IsBoss ? e.HitRadius : 0f);
                 if (d.sqrMagnitude <= effR * effR)
                 {
-                    e.TakeDamage(52f * magaMult, false, true);
+                    e.TakeDamage(105f * magaMult, false, true);
                     if (!e.IsDead) e.ApplyBurn(3.5f, 14f * magaMult);
                     onHitHeal?.Invoke(3f);
                 }

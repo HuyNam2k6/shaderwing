@@ -31,7 +31,18 @@ namespace Shaderwing.Procedural
         [Header("Chu Kỳ Trời Sáng - Tối (Ngày / Hoàng Hôn / Đêm Trăng Sao)")]
         public bool enableDayNightCycle = true;
         [Range(0f, 1f)] public float timeOfDay = 0.56f; // 0.00=Bình Minh, 0.25=Trưa Nắng, 0.56=Hoàng Hôn, 0.84=Đêm Trăng Sao
-        public float fullDayDurationSeconds = 150f;     // 1 ngày đêm đầy đủ ~2.5 phút (bấm [T] đổi nhanh!)
+        public float fullDayDurationSeconds = 900f;     // 1 ngày đêm đầy đủ 15 phút (~4.5 phút Ban Đêm cho Boss Rồng, bấm [T] đổi nhanh!)
+
+        public bool IsNightTime
+        {
+            get
+            {
+                float t = Mathf.Repeat(timeOfDay, 1f);
+                return t >= 0.68f && t < 0.98f;
+            }
+        }
+
+        public static bool IsCurrentlyNight => ActiveInstance != null && ActiveInstance.IsNightTime;
 
         [Header("Custom Realism Shader")]
         public Shader customVoxelShader;
@@ -166,10 +177,148 @@ namespace Shaderwing.Procedural
             public float SwayAmp;
         }
 
+        private float _magentaSweepTimer = 0f;
+        private int _magentaSweepPasses = 0;
+
         private void OnEnable()
         {
             ActiveInstance = this;
             RebuildMap();
+            _magentaSweepTimer = 0.25f;
+            _magentaSweepPasses = 0;
+            SweepStrayMagentaObjects(true);
+        }
+
+        private void Start()
+        {
+            if (Application.isPlaying)
+                SweepStrayMagentaObjects(true);
+        }
+
+        private void SweepStrayMagentaObjects(bool cleanupOrphanDrops)
+        {
+            // 1. Dọn sạch vật phẩm rơi cũ (Drop_*) còn sót lại trong scene khi khởi động / Edit Mode
+            if (cleanupOrphanDrops)
+            {
+                var allDrops = Object.FindObjectsByType<WorldLootDrop>();
+                for (int i = 0; i < allDrops.Length; i++)
+                {
+                    if (allDrops[i] == null) continue;
+                    var go = allDrops[i].gameObject;
+#if UNITY_EDITOR
+                    if (UnityEditor.Selection.activeTransform != null && UnityEditor.Selection.activeTransform.IsChildOf(go.transform))
+                        UnityEditor.Selection.activeTransform = transform;
+#endif
+                    if (Application.isPlaying) Destroy(go);
+                    else DestroyImmediate(go);
+                }
+            }
+
+            // 2. Quét toàn bộ Renderer trong scene: bắt & xóa/sửa mọi vật thể bị lỗi shader tím Magenta (#FF00FF)!
+            Shader safeUrpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Universal Render Pipeline/Simple Lit");
+            var renderers = Object.FindObjectsByType<Renderer>();
+            var toDestroy = new HashSet<GameObject>();
+
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                var r = renderers[i];
+                if (r == null) continue;
+                var go = r.gameObject;
+                if (go == null) continue;
+
+                // Kiểm tra vật thể lạc tên Drop_* (kể cả khi mất script WorldLootDrop)
+                Transform rootTr = go.transform.root;
+                if (cleanupOrphanDrops && rootTr != null && rootTr.name.StartsWith("Drop_"))
+                {
+                    toDestroy.Add(rootTr.gameObject);
+                    continue;
+                }
+
+                // Bỏ qua TextMesh chữ nổi
+                if (go.GetComponent<TextMesh>() != null) continue;
+
+                bool hasBrokenShader = false;
+                string badShaderName = "null";
+                var mats = r.sharedMaterials;
+                if (mats == null || mats.Length == 0)
+                {
+                    hasBrokenShader = true;
+                }
+                else
+                {
+                    for (int m = 0; m < mats.Length; m++)
+                    {
+                        var mat = mats[m];
+                        if (mat == null || mat.shader == null)
+                        {
+                            hasBrokenShader = true;
+                            badShaderName = "null";
+                            break;
+                        }
+                        string sn = mat.shader.name ?? "";
+                        if (!mat.shader.isSupported
+                            || sn == "Hidden/InternalErrorShader"
+                            || sn == "Standard"
+                            || sn == "Standard (Specular setup)"
+                            || sn.StartsWith("Legacy Shaders/")
+                            || sn.StartsWith("Particles/")
+                            || sn.StartsWith("Mobile/"))
+                        {
+                            hasBrokenShader = true;
+                            badShaderName = sn;
+                            break;
+                        }
+
+                        // Kiểm tra màu hồng tím Magenta thuần (#FF00FF) bất thường (không động vào CrystalPurple hay SakuraLeaf)
+                        if (mat.HasProperty("_BaseColor") || mat.HasProperty("_Color"))
+                        {
+                            Color c = mat.HasProperty("_BaseColor") ? mat.GetColor("_BaseColor") : mat.color;
+                            if (c.r > 0.90f && c.g < 0.08f && c.b > 0.90f)
+                            {
+                                hasBrokenShader = true;
+                                badShaderName = $"PureMagentaColor({sn})";
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (!hasBrokenShader) continue;
+
+                bool belongsToCore = rootTr == transform
+                                  || (rootTr != null && (rootTr.CompareTag("Player")
+                                      || rootTr.name == "EnemyCampManager"
+                                      || rootTr.name == "Main Camera"));
+
+                Debug.LogWarning($"[Shaderwing] Phát hiện vật thể lỗi tím Magenta: '{go.name}' (root='{(rootTr != null ? rootTr.name : "null")}', pos={go.transform.position}, shader={badShaderName}) -> Đã xử lý xóa/sửa!");
+
+                if (!belongsToCore)
+                {
+                    toDestroy.Add(rootTr != null ? rootTr.gameObject : go);
+                }
+                else if (safeUrpLit != null)
+                {
+                    var fixedMat = new Material(safeUrpLit);
+                    fixedMat.SetColor("_BaseColor", new Color(0.9f, 0.85f, 0.78f));
+                    fixedMat.color = new Color(0.9f, 0.85f, 0.78f);
+                    r.sharedMaterial = fixedMat;
+                }
+                else
+                {
+                    r.enabled = false;
+                }
+            }
+
+            foreach (var badGo in toDestroy)
+            {
+                if (badGo == null) continue;
+#if UNITY_EDITOR
+                if (UnityEditor.Selection.activeTransform != null && UnityEditor.Selection.activeTransform.IsChildOf(badGo.transform))
+                    UnityEditor.Selection.activeTransform = transform;
+#endif
+                if (Application.isPlaying) Destroy(badGo);
+                else DestroyImmediate(badGo);
+            }
         }
 
         private void OnDisable()
@@ -182,6 +331,17 @@ namespace Shaderwing.Procedural
         {
             if (Application.isPlaying)
             {
+                if (_magentaSweepPasses < 4)
+                {
+                    _magentaSweepTimer -= Time.deltaTime;
+                    if (_magentaSweepTimer <= 0f)
+                    {
+                        _magentaSweepTimer = 0.8f;
+                        _magentaSweepPasses++;
+                        SweepStrayMagentaObjects(_magentaSweepPasses == 1);
+                    }
+                }
+
                 if (_activeCraterCells.Count > 0)
                     ProcessExpiredCraterRestores();
                 if (_pendingChunkRebuilds.Count > 0)
@@ -3306,25 +3466,25 @@ namespace Shaderwing.Procedural
         {
             float t = Mathf.Repeat(timeOfDay, 1f);
             string label;
-            if (t < 0.15f)
+            if (t < 0.14f || t >= 0.98f)
             {
                 timeOfDay = 0.25f;
-                label = "BAN NGÀY NẮNG TRONG (12:00)";
+                label = GameSettingsManager.L("BAN NGÀY NẮNG TRONG (12:00)", "SUNNY NOON (12:00)");
             }
-            else if (t < 0.45f)
+            else if (t < 0.46f)
             {
                 timeOfDay = 0.56f;
-                label = "HOÀNG HÔN RỰC RỠ (17:45)";
+                label = GameSettingsManager.L("HOÀNG HÔN RỰC RỠ (17:45)", "GOLDEN SUNSET (17:45)");
             }
-            else if (t < 0.75f)
+            else if (t < 0.68f)
             {
-                timeOfDay = 0.86f;
-                label = "ĐÊM TRĂNG SAO (00:00)";
+                timeOfDay = 0.70f; // Bắt đầu từ ĐẦU ĐÊM (>= 0.68) để lần bấm kế tiếp nhảy ngay sang Bình Minh, không bị kẹt!
+                label = GameSettingsManager.L("ĐÊM TRĂNG SAO (00:00)", "STARRY NIGHT (00:00)");
             }
             else
             {
                 timeOfDay = 0.01f;
-                label = "BÌNH MINH SƯƠNG SỚM (06:00)";
+                label = GameSettingsManager.L("BÌNH MINH SƯƠNG SỚM (06:00)", "MISTY DAWN (06:00)");
             }
 
             _lastAppliedTimeOfDay = -1f;
@@ -3335,10 +3495,10 @@ namespace Shaderwing.Procedural
         public string GetTimeOfDayShortLabel()
         {
             float t = Mathf.Repeat(timeOfDay, 1f);
-            if (t < 0.14f || t >= 0.96f) return "BÌNH MINH";
-            if (t < 0.46f) return "BAN NGÀY";
-            if (t < 0.70f) return "HOÀNG HÔN";
-            return "BAN ĐÊM";
+            if (t < 0.14f || t >= 0.98f) return GameSettingsManager.L("BÌNH MINH", "DAWN");
+            if (t < 0.46f) return GameSettingsManager.L("BAN NGÀY", "DAY");
+            if (t < 0.68f) return GameSettingsManager.L("HOÀNG HÔN", "SUNSET");
+            return GameSettingsManager.L("BAN ĐÊM", "NIGHT");
         }
 
         private void ApplyDayNightState(float t)

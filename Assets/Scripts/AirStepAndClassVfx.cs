@@ -931,17 +931,17 @@ namespace Shaderwing
                 if (tickStage == 0 && t >= 0.14f)
                 {
                     tickStage = 1;
-                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 40f);
+                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 85f);
                 }
                 else if (tickStage == 1 && t >= 0.36f)
                 {
                     tickStage = 2;
-                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 42f);
+                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 90f);
                 }
                 else if (tickStage == 2 && t >= 0.58f)
                 {
                     tickStage = 3;
-                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 48f);
+                    ApplyDragonBreathTickDamage(root.transform.position, flatDir, beamLen + 2f, 2.4f, 100f);
                 }
 
                 // Diễn hoạt 3 pha cho Đầu Rồng Khổng Lồ (scale 2.65x, rõ từng sừng, mắt, răng nanh, vảy rồng 3D!)

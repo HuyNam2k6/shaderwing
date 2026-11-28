@@ -240,13 +240,17 @@ namespace Shaderwing
                     sw.Root.transform.localPosition = Vector3.Lerp(sw.Root.transform.localPosition, targetSlot, 14f * dt);
                     sw.Root.transform.localRotation = Quaternion.Slerp(sw.Root.transform.localRotation, sw.SlotLocalRot * Quaternion.Euler(sway, 0f, sway * 0.5f), 14f * dt);
 
-                    Color bladeCol = (i % 2 == 0)
-                        ? new Color(0.28f, 0.82f, 1.0f, bladeAlpha)
-                        : new Color(0.68f, 0.28f, 1.0f, bladeAlpha);
+                    bool redBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
+                    Color bladeCol = redBlade
+                        ? ((i % 2 == 0) ? new Color(0.98f, 0.12f, 0.08f, bladeAlpha) : new Color(0.86f, 0.06f, 0.14f, bladeAlpha))
+                        : ((i % 2 == 0) ? new Color(0.28f, 0.82f, 1.0f, bladeAlpha) : new Color(0.68f, 0.28f, 1.0f, bladeAlpha));
+                    Color coreCol = redBlade
+                        ? new Color(1.0f, 0.80f, 0.20f, coreAlpha)
+                        : new Color(0.88f, 0.98f, 1.0f, coreAlpha);
                     SetColorBlock(sw.BladeMr, _domainMpb, bladeCol);
-                    SetColorBlock(sw.CoreMr, _domainMpb, new Color(0.88f, 0.98f, 1.0f, coreAlpha));
+                    SetColorBlock(sw.CoreMr, _domainMpb, coreCol);
                     SetColorBlock(sw.GuardMr, _domainMpb, new Color(1.0f, 0.84f, 0.26f, guardAlpha));
-                    SetColorBlock(sw.HiltMr, _domainMpb, new Color(0.85f, 0.68f, 0.22f, guardAlpha));
+                    SetColorBlock(sw.HiltMr, _domainMpb, redBlade ? new Color(0.25f, 0.08f, 0.08f, guardAlpha) : new Color(0.85f, 0.68f, 0.22f, guardAlpha));
                 }
             }
 
@@ -262,7 +266,7 @@ namespace Shaderwing
                     {
                         var idleSword = GetIdleSpiritSword();
                         if (idleSword != null)
-                            StartCoroutine(FireSingleSpiritSwordRoutine(idleSword, nearest, transform.forward, 26f));
+                            StartCoroutine(FireSingleSpiritSwordRoutine(idleSword, nearest, transform.forward, 20f));
                     }
                 }
 
@@ -418,6 +422,14 @@ namespace Shaderwing
         private void UpdateSilverAura(float dt, float time)
         {
             if (_domainMpb == null) _domainMpb = new MaterialPropertyBlock();
+            bool redBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
+
+            Color cPrimary = redBlade ? new Color(0.98f, 0.14f, 0.08f) : new Color(0.42f, 0.86f, 1.0f);
+            Color cSecondary = redBlade ? new Color(1.0f, 0.78f, 0.20f) : new Color(0.88f, 0.97f, 1.0f);
+            Color cMid = redBlade ? new Color(1.0f, 0.42f, 0.12f) : new Color(0.72f, 0.94f, 1.0f);
+
+            if (_silverAuraLight != null)
+                _silverAuraLight.color = redBlade ? new Color(1.0f, 0.30f, 0.12f) : new Color(0.55f, 0.88f, 1.0f);
 
             float breath = 0.5f + 0.5f * Mathf.Sin(time * 6.5f);
             if (_silverCoreShellTr != null && _silverCoreShellMr != null)
@@ -425,7 +437,7 @@ namespace Shaderwing
                 float cScale = 0.96f + 0.04f * Mathf.Sin(time * 7.0f);
                 _silverCoreShellTr.localScale = new Vector3(cScale, 1.92f, cScale);
                 _silverCoreShellTr.Rotate(0f, -42f * dt, 0f, Space.Self);
-                SetColorBlock(_silverCoreShellMr, _domainMpb, new Color(0.42f, 0.86f, 1.0f, Mathf.Lerp(0.08f, 0.14f, breath)));
+                SetColorBlock(_silverCoreShellMr, _domainMpb, new Color(cPrimary.r, cPrimary.g, cPrimary.b, Mathf.Lerp(0.08f, 0.14f, breath)));
             }
 
             if (_silverShellTr != null && _silverShellMr != null)
@@ -433,21 +445,21 @@ namespace Shaderwing
                 float xz = 1.24f + 0.06f * Mathf.Sin(time * 4.8f);
                 _silverShellTr.localScale = new Vector3(xz, 2.06f, xz);
                 _silverShellTr.Rotate(0f, 34f * dt, 0f, Space.Self);
-                SetColorBlock(_silverShellMr, _domainMpb, new Color(0.72f, 0.94f, 1.0f, Mathf.Lerp(0.09f, 0.15f, breath)));
+                SetColorBlock(_silverShellMr, _domainMpb, new Color(cMid.r, cMid.g, cMid.b, Mathf.Lerp(0.09f, 0.15f, breath)));
             }
 
             if (_silverFootRingOuter != null && _silverFootRingOuterMr != null)
             {
                 _silverFootRingOuter.Rotate(0f, 82f * dt, 0f, Space.Self);
                 float pulse = 0.44f + 0.12f * Mathf.Sin(time * 5.5f);
-                SetColorBlock(_silverFootRingOuterMr, _domainMpb, new Color(0.38f, 0.86f, 1.0f, pulse));
+                SetColorBlock(_silverFootRingOuterMr, _domainMpb, new Color(cPrimary.r, cPrimary.g, cPrimary.b, pulse));
             }
 
             if (_silverFootRingInner != null && _silverFootRingInnerMr != null)
             {
                 _silverFootRingInner.Rotate(0f, -110f * dt, 0f, Space.Self);
                 float pulse = 0.46f + 0.12f * Mathf.Cos(time * 6.2f);
-                SetColorBlock(_silverFootRingInnerMr, _domainMpb, new Color(0.88f, 0.97f, 1.0f, pulse));
+                SetColorBlock(_silverFootRingInnerMr, _domainMpb, new Color(cSecondary.r, cSecondary.g, cSecondary.b, pulse));
             }
 
             if (_silverWisps != null)
@@ -465,7 +477,9 @@ namespace Shaderwing
                     _silverWisps[i].localRotation = Quaternion.Euler(14f, -ang * Mathf.Rad2Deg, 16f);
 
                     float fade = Mathf.Sin(cyc * Mathf.PI);
-                    Color wc = (i % 2 == 0) ? new Color(0.86f, 0.97f, 1.0f, 0.48f * fade) : new Color(0.35f, 0.84f, 1.0f, 0.44f * fade);
+                    Color wc = (i % 2 == 0)
+                        ? new Color(cSecondary.r, cSecondary.g, cSecondary.b, 0.48f * fade)
+                        : new Color(cPrimary.r, cPrimary.g, cPrimary.b, 0.44f * fade);
                     SetColorBlock(_silverWispMrs[i], _domainMpb, wc);
                 }
             }
@@ -486,7 +500,9 @@ namespace Shaderwing
                     _silverMotes[i].localScale = Vector3.one * s;
 
                     float fade = Mathf.Sin(cyc * Mathf.PI);
-                    Color mc = (i % 3 == 0) ? new Color(0.42f, 0.88f, 1.0f, 0.50f * fade) : new Color(0.92f, 0.98f, 1.0f, 0.54f * fade);
+                    Color mc = (i % 3 == 0)
+                        ? new Color(cPrimary.r, cPrimary.g, cPrimary.b, 0.50f * fade)
+                        : new Color(cSecondary.r, cSecondary.g, cSecondary.b, 0.54f * fade);
                     SetColorBlock(_silverMoteMrs[i], _domainMpb, mc);
                 }
             }
@@ -542,8 +558,9 @@ namespace Shaderwing
                     Vector3 curPos = starts[i] + dirs[i] * (range * ease);
                     blades[i].position = curPos;
 
-                    SetColorBlock(edgeMrs[i], mpb, new Color(0.56f, 0.86f, 1.0f, 0.80f * fade));
-                    SetColorBlock(coreMrs[i], mpb, new Color(0.95f, 0.99f, 1.0f, 0.96f * fade));
+                    bool redBurst = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
+                    SetColorBlock(edgeMrs[i], mpb, redBurst ? new Color(0.98f, 0.14f, 0.08f, 0.88f * fade) : new Color(0.56f, 0.86f, 1.0f, 0.80f * fade));
+                    SetColorBlock(coreMrs[i], mpb, redBurst ? new Color(1.0f, 0.84f, 0.22f, 0.98f * fade) : new Color(0.95f, 0.99f, 1.0f, 0.96f * fade));
 
                     var enemies = ProceduralEnemy.ActiveEnemies;
                     for (int ei = enemies.Count - 1; ei >= 0; ei--)
@@ -664,7 +681,7 @@ namespace Shaderwing
                 var sw = _spiritSwords[s];
                 if (sw == null || sw.IsFlying) continue;
                 ProceduralEnemy target = fired == 0 ? firstTarget : (secondTarget ?? firstTarget);
-                StartCoroutine(FireSingleSpiritSwordRoutine(sw, target, fireFwd, 28f * mult, attackSeqId));
+                StartCoroutine(FireSingleSpiritSwordRoutine(sw, target, fireFwd, 22f * mult, attackSeqId));
                 fired++;
             }
         }
@@ -920,7 +937,6 @@ namespace Shaderwing
                         {
                             hitByLine.Add(e);
                             e.TakeDamage(finalDmg);
-                            if (!e.IsDead) e.ApplySwordMark(4.0f, 9f, 1);
                             if (attackSeqId >= 0 && IsDomainActive)
                                 OnDomainAttackHitConfirmed?.Invoke(attackSeqId);
                         }
@@ -933,7 +949,6 @@ namespace Shaderwing
             if ((IsEquippedVisible || IsDomainActive) && mySeq == _domainActivationSeq && target != null && !target.IsDead)
             {
                 target.TakeDamage(finalDmg);
-                if (!target.IsDead) target.ApplySwordMark(4.0f, 9f, 1);
                 if (attackSeqId >= 0 && IsDomainActive)
                     OnDomainAttackHitConfirmed?.Invoke(attackSeqId);
             }
@@ -988,11 +1003,14 @@ namespace Shaderwing
         public void SpawnSwordCrescentSlash(int step, Vector3 origin, Quaternion rot)
         {
             EnsureSharedBladeAssets();
+            bool isRedBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
 
             if (step == 3)
             {
                 Vector3 ringPos = origin + Vector3.up * 1.15f;
-                StartCoroutine(RingBurstRoutine(ringPos, new Color(0.72f, 0.24f, 1.0f), new Color(1.0f, 0.86f, 0.38f), 4.6f, 0.34f));
+                Color ringOuter = isRedBlade ? new Color(0.98f, 0.10f, 0.08f) : new Color(0.72f, 0.24f, 1.0f);
+                Color ringCore = isRedBlade ? new Color(1.0f, 0.82f, 0.20f) : new Color(1.0f, 0.86f, 0.38f);
+                StartCoroutine(RingBurstRoutine(ringPos, ringOuter, ringCore, isRedBlade ? 5.2f : 4.6f, 0.36f));
                 LaunchMoonBladeWave(ringPos, rot * Vector3.forward);
                 return;
             }
@@ -1001,13 +1019,34 @@ namespace Shaderwing
             float roll = isStep1 ? -36f : 36f;
             float yawStart = isStep1 ? 40f : -40f;
             float yawEnd = isStep1 ? -44f : 44f;
-            Color outerCol = isStep1 ? new Color(0.22f, 0.78f, 1.0f, 0.90f) : new Color(0.48f, 0.36f, 1.0f, 0.90f);
-            Color coreCol = isStep1 ? new Color(0.75f, 0.96f, 1.0f, 0.95f) : new Color(0.65f, 0.85f, 1.0f, 0.95f);
+
+            Color outerCol, coreCol;
+            if (isRedBlade)
+            {
+                outerCol = isStep1 ? new Color(0.96f, 0.08f, 0.06f, 0.94f) : new Color(0.86f, 0.04f, 0.14f, 0.94f);
+                coreCol = isStep1 ? new Color(1.0f, 0.80f, 0.18f, 0.98f) : new Color(1.0f, 0.52f, 0.12f, 0.98f);
+            }
+            else
+            {
+                outerCol = isStep1 ? new Color(0.22f, 0.78f, 1.0f, 0.90f) : new Color(0.48f, 0.36f, 1.0f, 0.90f);
+                coreCol = isStep1 ? new Color(0.75f, 0.96f, 1.0f, 0.95f) : new Color(0.65f, 0.85f, 1.0f, 0.95f);
+            }
 
             if (!isStep1)
                 SpawnAfterimage(transform.position, transform.rotation);
 
             StartCoroutine(DirectionalBladeArcRoutine(origin + Vector3.up * 1.25f, rot, roll, yawStart, yawEnd, outerCol, coreCol));
+            if (isRedBlade)
+            {
+                // Huyết Long Kiếm chém ra thêm lưỡi lửa chéo thứ 2 + vòng xung kích nhiệt đỏ cực sắc!
+                StartCoroutine(DirectionalBladeArcRoutine(
+                    origin + Vector3.up * 1.28f, rot, roll + (isStep1 ? 18f : -18f),
+                    yawStart * 1.08f, yawEnd * 1.08f,
+                    new Color(0.20f, 0.02f, 0.03f, 0.88f),
+                    new Color(1.0f, 0.24f, 0.08f, 0.96f)));
+                StartCoroutine(RingBurstRoutine(origin + (rot * Vector3.forward) * 1.8f + Vector3.up * 1.15f,
+                    new Color(0.96f, 0.12f, 0.08f), new Color(1.0f, 0.78f, 0.20f), 2.4f, 0.22f));
+            }
         }
 
         private IEnumerator DirectionalBladeArcRoutine(Vector3 center, Quaternion baseRot, float roll, float yawStart, float yawEnd, Color outerCol, Color coreCol)
@@ -1095,8 +1134,10 @@ namespace Shaderwing
             root.transform.rotation = Quaternion.LookRotation(flatFwd) * Quaternion.Euler(0f, 0f, 14f);
             _transientRoots.Add(root);
 
-            var outerMr = CreateVfxObj("WaveOuter", root.transform, Vector3.zero, Quaternion.identity, new Vector3(2.8f, 2.0f, 2.5f), _crescentMesh, _sharedAlphaMat);
-            var coreMr = CreateVfxObj("WaveCore", root.transform, new Vector3(0f, 0f, 0.1f), Quaternion.identity, new Vector3(2.4f, 1.3f, 2.2f), _crescentMesh, _sharedAddMat);
+            bool isRedBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
+            float scaleMul = isRedBlade ? 1.18f : 1.0f;
+            var outerMr = CreateVfxObj("WaveOuter", root.transform, Vector3.zero, Quaternion.identity, new Vector3(2.8f, 2.0f, 2.5f) * scaleMul, _crescentMesh, _sharedAlphaMat);
+            var coreMr = CreateVfxObj("WaveCore", root.transform, new Vector3(0f, 0f, 0.1f), Quaternion.identity, new Vector3(2.4f, 1.3f, 2.2f) * scaleMul, _crescentMesh, _sharedAddMat);
             var mpb = new MaterialPropertyBlock();
 
             var hitEnemies = new HashSet<ProceduralEnemy>();
@@ -1113,8 +1154,16 @@ namespace Shaderwing
                 root.transform.position = curPos;
 
                 float fade = r < 0.72f ? 1f : Mathf.Clamp01(1f - (r - 0.72f) / 0.28f);
-                SetColorBlock(outerMr, mpb, new Color(0.56f, 0.26f, 1.0f, 0.90f * fade));
-                SetColorBlock(coreMr, mpb, new Color(0.55f, 0.96f, 1.0f, 0.96f * fade));
+                if (isRedBlade)
+                {
+                    SetColorBlock(outerMr, mpb, new Color(0.98f, 0.10f, 0.08f, 0.94f * fade));
+                    SetColorBlock(coreMr, mpb, new Color(1.0f, 0.84f, 0.20f, 0.98f * fade));
+                }
+                else
+                {
+                    SetColorBlock(outerMr, mpb, new Color(0.56f, 0.26f, 1.0f, 0.90f * fade));
+                    SetColorBlock(coreMr, mpb, new Color(0.55f, 0.96f, 1.0f, 0.96f * fade));
+                }
 
                 var enemies = ProceduralEnemy.ActiveEnemies;
                 for (int ei = enemies.Count - 1; ei >= 0; ei--)
@@ -1175,14 +1224,14 @@ namespace Shaderwing
             }
 
             float radius = IsDomainActive ? 7.2f : 5.8f;
-            float totalDmg = IsDomainActive ? 160f : 130f;
+            float totalDmg = IsDomainActive ? 205f : 155f;
 
             // Khóa CHOÁNG ngay lập tức toàn bộ quái/Boss trong vùng Thứ Nguyên Trảm để đứng yên nhận trọn chuỗi chém!
-            ApplyJudgementStunInRadius(cutCenter, radius, 1.15f);
+            ApplyJudgementStunInRadius(cutCenter, radius, 1.25f);
 
             if (_activeJudgementCuts >= MaxActiveJudgementCuts)
             {
-                DamageAndSwordMarkInRadius(cutCenter, radius, totalDmg, 2, true, 0.85f);
+                DamageAndSwordMarkInRadius(cutCenter, radius, totalDmg, 3, true, 0.85f, true);
                 onCameraShake?.Invoke(0.32f, 0.48f);
                 yield break;
             }
@@ -1293,13 +1342,14 @@ namespace Shaderwing
                 Quaternion.Euler(10f, 0f, -8f), Vector3.one * 0.4f, _fullRingMesh, _sharedAddMat);
             shatterShockMr.gameObject.SetActive(false);
 
+            bool redBladeCut = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
             Light cutLight = null;
             bool countedLight = false;
             if (_activeSwordLights < MaxActiveSwordLights)
             {
                 cutLight = cutRoot.AddComponent<Light>();
                 cutLight.type = LightType.Point;
-                cutLight.color = new Color(0.32f, 0.82f, 1.0f);
+                cutLight.color = redBladeCut ? new Color(1.0f, 0.22f, 0.10f) : new Color(0.32f, 0.82f, 1.0f);
                 cutLight.range = 17f;
                 cutLight.intensity = 24f;
                 cutLight.shadows = LightShadows.None;
@@ -1313,8 +1363,8 @@ namespace Shaderwing
             const float dur = 1.08f;
             float[] tickTimes = { 0.14f, 0.28f, 0.42f, 0.56f };
             int nextTickIdx = 0;
-            float tickDmg = totalDmg * 0.14f;
-            float finisherDmg = totalDmg * 0.54f;
+            float tickDmg = totalDmg * 0.15f;
+            float finisherDmg = totalDmg * 0.60f;
 
             float elapsed = 0f;
             bool detonated = false;
@@ -1335,16 +1385,16 @@ namespace Shaderwing
                 while (nextTickIdx < tickTimes.Length && elapsed >= tickTimes[nextTickIdx])
                 {
                     nextTickIdx++;
-                    DamageAndSwordMarkInRadius(cutCenter, radius, tickDmg, 1, false, 0.75f);
+                    DamageAndSwordMarkInRadius(cutCenter, radius, tickDmg, 0, false, 0.75f, true);
                     onCameraShake?.Invoke(0.06f, 0.11f);
                 }
 
-                // Khoảnh khắc Kết Liễu: NỔ VỠ THỨ NGUYÊN (100% Chí Mạng đỏ rực + thêm 0.55s Choáng!)
+                // Khoảnh khắc Kết Liễu: NỔ VỠ THỨ NGUYÊN (100% Chí Mạng đỏ rực + khắc 2 tầng Kiếm Ấn + 0.75s Choáng!)
                 if (!detonated && elapsed >= detonateTime)
                 {
                     detonated = true;
                     onCameraShake?.Invoke(0.38f, 0.64f);
-                    DamageAndSwordMarkInRadius(cutCenter, radius + 0.5f, finisherDmg, 2, true, 0.55f);
+                    DamageAndSwordMarkInRadius(cutCenter, radius + 0.6f, finisherDmg, 2, true, 0.75f, true);
 
                     for (int s = 0; s < shardCount; s++)
                     {
@@ -1366,7 +1416,7 @@ namespace Shaderwing
                     float rimScale = radius * 1.84f * swell * preDetonateTense * (detonated ? Mathf.Lerp(1.28f, 1.65f, postR) : 1f);
                     outerRimSphereMr.transform.localScale = Vector3.one * rimScale;
                     float rimAlpha = detonated ? (0.28f * endFade * endFade) : 0.14f;
-                    SetColorBlock(outerRimSphereMr, mpb, new Color(0.20f, 0.72f, 1.0f, rimAlpha));
+                    SetColorBlock(outerRimSphereMr, mpb, redBladeCut ? new Color(1.0f, 0.18f, 0.08f, rimAlpha) : new Color(0.20f, 0.72f, 1.0f, rimAlpha));
                 }
 
                 // 3 Vòng Cắt 3 trục xoay nhanh sắc nét
@@ -1378,9 +1428,13 @@ namespace Shaderwing
                     float cs = radius * (0.98f + c * 0.06f) * swell * preDetonateTense * (detonated ? Mathf.Lerp(1.22f, 1.55f, postR) : 1f);
                     cageRings[c].transform.localScale = new Vector3(cs, 0.35f, cs);
 
-                    Color ringCol = c == 0 ? new Color(0.18f, 0.92f, 1.0f, 0.92f * endFade)
-                                  : c == 1 ? new Color(0.68f, 0.26f, 1.0f, 0.88f * endFade)
-                                           : new Color(0.88f, 0.96f, 1.0f, 0.85f * endFade);
+                    Color ringCol = redBladeCut
+                        ? (c == 0 ? new Color(1.0f, 0.14f, 0.08f, 0.92f * endFade)
+                          : c == 1 ? new Color(1.0f, 0.72f, 0.16f, 0.88f * endFade)
+                                   : new Color(1.0f, 0.40f, 0.14f, 0.85f * endFade))
+                        : (c == 0 ? new Color(0.18f, 0.92f, 1.0f, 0.92f * endFade)
+                          : c == 1 ? new Color(0.68f, 0.26f, 1.0f, 0.88f * endFade)
+                                   : new Color(0.88f, 0.96f, 1.0f, 0.85f * endFade));
                     SetColorBlock(cageRings[c], mpb, ringCol);
                 }
 
@@ -1390,14 +1444,14 @@ namespace Shaderwing
                     groundLockOuter.transform.Rotate(0f, 240f * Time.deltaTime, 0f, Space.Self);
                     float gs = radius * 0.98f * swell * (detonated ? (1f + postR * 0.25f) : 1f);
                     groundLockOuter.transform.localScale = new Vector3(gs, 0.28f, gs);
-                    SetColorBlock(groundLockOuter, mpb, new Color(0.22f, 0.88f, 1.0f, 0.82f * endFade));
+                    SetColorBlock(groundLockOuter, mpb, redBladeCut ? new Color(1.0f, 0.16f, 0.08f, 0.84f * endFade) : new Color(0.22f, 0.88f, 1.0f, 0.82f * endFade));
                 }
                 if (groundLockInner != null)
                 {
                     groundLockInner.transform.Rotate(0f, -340f * Time.deltaTime, 0f, Space.Self);
                     float gs = radius * 0.64f * swell * preDetonateTense;
                     groundLockInner.transform.localScale = new Vector3(gs, 0.22f, gs);
-                    SetColorBlock(groundLockInner, mpb, new Color(0.72f, 0.28f, 1.0f, 0.86f * endFade));
+                    SetColorBlock(groundLockInner, mpb, redBladeCut ? new Color(1.0f, 0.76f, 0.18f, 0.88f * endFade) : new Color(0.72f, 0.28f, 1.0f, 0.86f * endFade));
                 }
 
                 // 3 Vệt Chém Trăng Khuyết quét xoay cực nhanh trong lồng
@@ -1407,9 +1461,13 @@ namespace Shaderwing
                     arcMrs[a].transform.Rotate(0f, (a % 2 == 0 ? 920f : -980f) * Time.deltaTime, 180f * Time.deltaTime, Space.Self);
                     float asScale = radius * (0.76f + a * 0.10f) * swell * preDetonateTense;
                     arcMrs[a].transform.localScale = Vector3.one * asScale;
-                    Color arcCol = (a == 1)
-                        ? new Color(0.72f, 0.34f, 1.0f, (detonated ? 0.95f : 0.72f) * endFade)
-                        : new Color(0.28f, 0.95f, 1.0f, (detonated ? 0.95f : 0.78f) * endFade);
+                    Color arcCol = redBladeCut
+                        ? ((a == 1)
+                            ? new Color(1.0f, 0.78f, 0.18f, (detonated ? 0.95f : 0.76f) * endFade)
+                            : new Color(0.98f, 0.12f, 0.08f, (detonated ? 0.95f : 0.80f) * endFade))
+                        : ((a == 1)
+                            ? new Color(0.72f, 0.34f, 1.0f, (detonated ? 0.95f : 0.72f) * endFade)
+                            : new Color(0.28f, 0.95f, 1.0f, (detonated ? 0.95f : 0.78f) * endFade));
                     SetColorBlock(arcMrs[a], mpb, arcCol);
                 }
 
@@ -1526,8 +1584,9 @@ namespace Shaderwing
                 float r = Mathf.Clamp01(t / dur);
                 float thick = Mathf.Lerp(0.46f, 0.03f, r);
                 outerMr.transform.localScale = new Vector3(dist * 1.12f, thick, thick);
-                SetColorBlock(outerMr, mpb, new Color(0.22f, 0.90f, 1.0f, (1f - r) * 0.95f));
-                SetColorBlock(coreMr, mpb, new Color(0.96f, 0.99f, 1.0f, (1f - r)));
+                bool redDash = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
+                SetColorBlock(outerMr, mpb, redDash ? new Color(0.98f, 0.14f, 0.08f, (1f - r) * 0.96f) : new Color(0.22f, 0.90f, 1.0f, (1f - r) * 0.95f));
+                SetColorBlock(coreMr, mpb, redDash ? new Color(1.0f, 0.84f, 0.22f, (1f - r)) : new Color(0.96f, 0.99f, 1.0f, (1f - r)));
                 yield return null;
             }
 
@@ -1616,6 +1675,7 @@ namespace Shaderwing
             var beaconMr = CreateVfxObj("BeaconCore", beaconGo.transform, Vector3.zero, Quaternion.identity, new Vector3(0.4f, 18f, 0.4f), _unitCubeMesh, _sharedAddMat);
             var mpb = new MaterialPropertyBlock();
 
+            bool redBladeVk = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
             float chargeT = 0f;
             while (chargeT < 0.22f)
             {
@@ -1626,7 +1686,9 @@ namespace Shaderwing
                 {
                     float w = Mathf.Lerp(0.3f, 2.2f, r);
                     beaconMr.transform.localScale = new Vector3(w, 18f, w);
-                    SetColorBlock(beaconMr, mpb, new Color(0.55f, 0.92f, 1.0f, Mathf.Sin(r * Mathf.PI) * 0.95f));
+                    Color bCol = redBladeVk ? new Color(1.0f, 0.22f, 0.08f, Mathf.Sin(r * Mathf.PI) * 0.95f)
+                                            : new Color(0.55f, 0.92f, 1.0f, Mathf.Sin(r * Mathf.PI) * 0.95f);
+                    SetColorBlock(beaconMr, mpb, bCol);
                 }
                 yield return null;
             }
@@ -1649,18 +1711,20 @@ namespace Shaderwing
                 yield return null;
             }
 
-            // Chạm đất: Nổ sóng kiếm khí 11m + Rung camera + Vỡ đất tự hồi 3s + 135 dame + 2 Kiếm Ý!
+            // Chạm đất: Nổ sóng kiếm khí 11m + Rung camera + Vỡ đất tự hồi 3s + 285 DAME CHÍ MẠNG + 3 Kiếm Ý!
             if (giantSword != null)
                 giantSword.transform.position = targetGround + Vector3.up * 6.5f;
 
             onCameraShake?.Invoke(0.48f, 0.92f);
-            StartCoroutine(RingBurstRoutine(targetGround + Vector3.up * 0.45f, new Color(0.42f, 0.88f, 1.0f), new Color(1.0f, 0.84f, 0.32f), 11.0f, 0.52f));
+            StartCoroutine(RingBurstRoutine(targetGround + Vector3.up * 0.45f,
+                redBladeVk ? new Color(0.98f, 0.12f, 0.08f) : new Color(0.42f, 0.88f, 1.0f),
+                new Color(1.0f, 0.84f, 0.32f), 11.0f, 0.52f));
             StartCoroutine(SpawnGiantSwordImpactShards(targetGround + Vector3.up * 0.3f));
 
             if (ProceduralSkyIslandMap.ActiveInstance != null)
                 ProceduralSkyIslandMap.ActiveInstance.CreateTemporaryCrater(targetGround, 5.8f, 3.0f);
 
-            DamageAndSwordMarkInRadius(targetGround, 7.5f, 135f, 2);
+            DamageAndSwordMarkInRadius(targetGround, 8.5f, 175f, 2, true, 0.85f);
 
             // Thu ấn phía trên trong lúc Cự Kiếm cắm sáng rực
             float holdT = 0f;
@@ -1707,12 +1771,13 @@ namespace Shaderwing
 
         private GameObject BuildVanKiemSeal(Vector3 pos, out bool countedLight)
         {
+            bool redBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
             var root = new GameObject("VanKiem2Seal");
             root.transform.position = pos;
             var mpb = new MaterialPropertyBlock();
 
             var ringMr = CreateVfxObj("SealRing", root.transform, Vector3.zero, Quaternion.identity, new Vector3(6.2f, 0.6f, 6.2f), _fullRingMesh, _sharedAddMat);
-            SetColorBlock(ringMr, mpb, new Color(0.68f, 0.28f, 1.0f, 0.90f));
+            SetColorBlock(ringMr, mpb, redBlade ? new Color(0.98f, 0.12f, 0.08f, 0.94f) : new Color(0.68f, 0.28f, 1.0f, 0.90f));
 
             for (int k = 0; k < 2; k++)
             {
@@ -1728,14 +1793,14 @@ namespace Shaderwing
             }
 
             var coreMr = CreateVfxObj("SealCore", root.transform, Vector3.zero, Quaternion.Euler(0f, 45f, 0f), new Vector3(1.8f, 0.18f, 1.8f), _unitCubeMesh, _sharedAddMat);
-            SetColorBlock(coreMr, mpb, new Color(0.45f, 0.92f, 1.0f, 0.95f));
+            SetColorBlock(coreMr, mpb, redBlade ? new Color(1.0f, 0.42f, 0.10f, 0.96f) : new Color(0.45f, 0.92f, 1.0f, 0.95f));
 
             countedLight = false;
             if (_activeSwordLights < MaxActiveSwordLights)
             {
                 var light = root.AddComponent<Light>();
                 light.type = LightType.Point;
-                light.color = new Color(0.65f, 0.45f, 1.0f);
+                light.color = redBlade ? new Color(1.0f, 0.22f, 0.08f) : new Color(0.65f, 0.45f, 1.0f);
                 light.range = 18f;
                 light.intensity = 22f;
                 light.shadows = LightShadows.None;
@@ -1749,10 +1814,13 @@ namespace Shaderwing
 
         private IEnumerator DropVanKiemRainSwordRoutine(Vector3 startPos, Vector3 landPos)
         {
+            bool redBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
             var sword = new GameObject("VanKiemRainSword");
             sword.transform.position = startPos;
 
-            Color bladeCol = UnityEngine.Random.value > 0.4f ? new Color(0.68f, 0.28f, 1.0f, 0.94f) : new Color(0.32f, 0.86f, 1.0f, 0.94f);
+            Color bladeCol = redBlade
+                ? (UnityEngine.Random.value > 0.35f ? new Color(0.98f, 0.12f, 0.08f, 0.96f) : new Color(1.0f, 0.68f, 0.16f, 0.96f))
+                : (UnityEngine.Random.value > 0.4f ? new Color(0.68f, 0.28f, 1.0f, 0.94f) : new Color(0.32f, 0.86f, 1.0f, 0.94f));
             var mpb = new MaterialPropertyBlock();
 
             var bladeMr = CreateVfxObj("Blade", sword.transform, Vector3.zero, Quaternion.identity, new Vector3(0.20f, 2.7f, 0.20f), _unitCubeMesh, _sharedAddMat);
@@ -1770,7 +1838,7 @@ namespace Shaderwing
                 yield return null;
             }
 
-            DamageAndSwordMarkInRadius(landPos, 2.6f, 22f, 1);
+            DamageAndSwordMarkInRadius(landPos, 3.0f, 14f, 0);
 
             yield return new WaitForSeconds(0.32f);
             if (sword != null) Destroy(sword);
@@ -1960,9 +2028,11 @@ namespace Shaderwing
             }
         }
 
-        private void DamageAndSwordMarkInRadius(Vector3 center, float radius, float dmg, int markStacks, bool forceCrit = false, float stunDuration = 0f)
+        private void DamageAndSwordMarkInRadius(Vector3 center, float radius, float dmg, int markStacks, bool forceCrit = false, float stunDuration = 0f, bool useSkill4Mult = false)
         {
-            float mult = EnsureStats() != null ? _stats.Skill1DamageMultiplier : 1f;
+            float mult = EnsureStats() != null
+                ? (useSkill4Mult ? _stats.Skill4DamageMultiplier : _stats.Skill1DamageMultiplier)
+                : 1f;
             float scaledDmg = dmg * mult;
             float scaledBleed = 10f * mult;
             var enemies = ProceduralEnemy.ActiveEnemies;

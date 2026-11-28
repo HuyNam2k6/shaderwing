@@ -144,9 +144,16 @@ namespace Shaderwing
         private int _lastDisplayedHp = -1;
         private bool _lastDisplayedBurn;
         private int _lastDisplayedSwordStacks;
+        private bool _lastDisplayedEnglish;
         private Camera _cachedMainCam;
 
-        public bool IsDead => _isDead;
+        // Trạng thái Boss Rồng chỉ xuất hiện vào Ban Đêm & thông báo khu vực xuất hiện duy nhất
+        public static string NightDragonSpawnAnnouncement = "";
+        public static float NightDragonAnnouncementTimer = 0f;
+        private bool _isHiddenForDaytime;
+        private bool _killedThisNight;
+
+        public bool IsDead => _isDead || _isHiddenForDaytime;
 
         public void Initialize(EnemyType type, Vector3 spawnPos)
         {
@@ -175,7 +182,7 @@ namespace Shaderwing
                     attackCooldown = 2.6f;
                     break;
                 case EnemyType.AncientDragonBoss:
-                    maxHp = 25000f;
+                    maxHp = 1000000f; // 1,000,000 HP — World Boss Ban Đêm!
                     moveSpeed = 3.4f;
                     aggroRange = 36f;
                     attackRange = 16.5f;
@@ -245,11 +252,81 @@ namespace Shaderwing
                 _player = pObj.transform;
                 _playerStats = pObj.GetComponent<PlayerStats>();
             }
+
+            // World Boss Xích Diễm Long Vương chỉ xuất hiện vào Ban Đêm
+            if (enemyType == EnemyType.AncientDragonBoss)
+            {
+                SyncNightDragonPresence(true);
+            }
+        }
+
+        private void SyncNightDragonPresence(bool initialCheck)
+        {
+            // Luôn đảm bảo Xích Diễm Long Vương đúng chuẩn 1,000,000 HP (tránh giá trị cũ trong scene)
+            if (maxHp < 999999f)
+            {
+                maxHp = 1000000f;
+                currentHp = maxHp;
+            }
+
+            bool isNight = ProceduralSkyIslandMap.IsCurrentlyNight;
+            if (!isNight)
+            {
+                // Nếu người chơi đang giao tranh với Boss Rồng (< 30s từ đòn đánh gần nhất), KHÔNG ẩn biến mất giữa trận!
+                bool inActiveCombat = !_isHiddenForDaytime && !_isDead && currentHp < maxHp && (Time.time - _bossLastHitTime) <= 30f;
+                if (inActiveCombat)
+                    return;
+
+                _killedThisNight = false;
+                if (!_isHiddenForDaytime || initialCheck)
+                {
+                    _isHiddenForDaytime = true;
+                    ActiveEnemies.Remove(this);
+                    if (_bodyRoot != null) _bodyRoot.gameObject.SetActive(false);
+                    if (_hpBarRoot != null) _hpBarRoot.gameObject.SetActive(false);
+                }
+                return;
+            }
+
+            // Đang là Ban Đêm
+            if (_killedThisNight) return;
+
+            if (_isHiddenForDaytime || initialCheck)
+            {
+                _isHiddenForDaytime = false;
+                _isDead = false;
+                currentHp = maxHp;
+                _displayHpRatio = 1f;
+                _lastDisplayedHp = -1;
+                transform.position = _homePos;
+                SnapToGround();
+                if (!ActiveEnemies.Contains(this)) ActiveEnemies.Add(this);
+                if (_bodyRoot != null) _bodyRoot.gameObject.SetActive(true);
+                if (_hpBarRoot != null) _hpBarRoot.gameObject.SetActive(true);
+                UpdateHpBar(true);
+
+                NightDragonSpawnAnnouncement = GameSettingsManager.L(
+                    "XÍCH DIỄM LONG VƯƠNG (1,000,000 HP) ĐÃ XUẤT HIỆN TẠI QUẢNG TRƯỜNG ANH ĐÀO!",
+                    "CRIMSON DRAGON LORD (1,000,000 HP) HAS APPEARED AT SAKURA PLAZA!");
+                NightDragonAnnouncementTimer = 8.0f;
+                ProceduralSfxManager.PlayDragonRoar();
+            }
         }
 
         private void Update()
         {
-            if (!Application.isPlaying || _isDead) return;
+            if (!Application.isPlaying) return;
+
+            if (enemyType == EnemyType.AncientDragonBoss)
+            {
+                if (NightDragonAnnouncementTimer > 0f)
+                    NightDragonAnnouncementTimer = Mathf.Max(0f, NightDragonAnnouncementTimer - Time.deltaTime);
+
+                SyncNightDragonPresence(false);
+                if (_isHiddenForDaytime) return;
+            }
+
+            if (_isDead) return;
 
             UpdateBurnEffect();
             if (_isDead) return;
@@ -372,24 +449,34 @@ namespace Shaderwing
 
         public void TakeDamage(float dmg, bool isBurnTick = false, bool forceCrit = false)
         {
-            if (_isDead || dmg <= 0f) return;
+            if (_isDead || _isHiddenForDaytime || dmg <= 0f) return;
 
             bool isCrit = forceCrit;
             float finalDmg = dmg;
-            if (!isCrit && !isBurnTick && (SusanooController.IsAnySusanooActive || Random.value < CritChance))
+            float effCritChance = _playerStats != null ? _playerStats.CurrentCritChance : CritChance;
+            float effCritMult = _playerStats != null ? _playerStats.CurrentCritDamageMultiplier : CritDamageMultiplier;
+
+            if (!isCrit && !isBurnTick && (SusanooController.IsAnySusanooActive || Random.value < effCritChance))
             {
                 isCrit = true;
-                finalDmg = dmg * CritDamageMultiplier;
+                finalDmg = dmg * effCritMult;
             }
             else if (isCrit && !isBurnTick && SusanooController.IsAnySusanooActive)
             {
-                // Đảm bảo sát thương Chí Mạng trong Susanoo cũng được nhân hệ số bạo kích đầy đủ
-                finalDmg = dmg * CritDamageMultiplier;
+                // Đảm bảo sát thương Chí Mạng trong Pháp Tướng cũng được nhân hệ số bạo kích đầy đủ
+                finalDmg = dmg * effCritMult;
             }
 
             currentHp = Mathf.Max(0f, currentHp - finalDmg);
             if (IsBoss)
                 _bossLastHitTime = Time.time;
+
+            // Cơ chế Dragon Boy: mỗi đòn đánh trúng quái/Boss cộng Linh Lực vừa phải theo sát thương
+            if (!isBurnTick && _playerStats != null)
+            {
+                int hitPotential = Mathf.Clamp(Mathf.RoundToInt(finalDmg * (IsBoss ? 0.055f : 0.035f)), 1, 16);
+                _playerStats.AddPotentialHit(hitPotential);
+            }
 
             float popupY = enemyType == EnemyType.AncientDragonBoss ? 6.80f
                          : (IsBoss ? 4.85f
@@ -398,6 +485,7 @@ namespace Shaderwing
 
             if (!isBurnTick)
             {
+                CombatFeelManager.RegisterHit(isCrit, finalDmg >= 5000f);
                 if (_hitShakeCo != null) StopCoroutine(_hitShakeCo);
                 _hitShakeCo = StartCoroutine(HitShakeRoutine());
             }
@@ -508,9 +596,9 @@ namespace Shaderwing
         }
 
         /// <summary>
-        /// Gắn Ấn Kiếm Ý (Hệ Kiếm Thánh): làm chậm 35%, chảy máu kiếm khí, đủ 3 tầng nổ bạo kích 75 sát thương!
+        /// Gắn Ấn Kiếm Ý (Hệ Kiếm Thánh): làm chậm 45%, chảy máu kiếm khí, đủ 3 tầng nổ bạo kích 145 sát thương chí mạng xuyên giáp!
         /// </summary>
-        public void ApplySwordMark(float duration = 4.0f, float bleedDps = 9f, int addStacks = 1)
+        public void ApplySwordMark(float duration = 4.0f, float bleedDps = 18f, int addStacks = 1)
         {
             if (_isDead || !Application.isPlaying) return;
 
@@ -527,7 +615,7 @@ namespace Shaderwing
                     _swordMarkVfxRoot.SetActive(false);
 
                 StartCoroutine(SpawnSwordDetonateVfxRoutine(transform.position + Vector3.up * 1.25f));
-                TakeDamage(75f, false, true);
+                TakeDamage(85f, false, true);
                 UpdateHpBar(true);
                 return;
             }
@@ -582,7 +670,34 @@ namespace Shaderwing
             {
                 _playerStats.goldCoins += IsBoss ? 500 : 25;
                 _playerStats.GainEnergy(IsBoss ? 100f : 15f);
-                _playerStats.AddSkillPoints(IsBoss ? 3 : 1);
+                _playerStats.AddSkillPoints(IsBoss ? 1000 : 90);
+
+                if (enemyType == EnemyType.AncientDragonBoss)
+                {
+                    _killedThisNight = true;
+                    CombatFeelManager.TriggerBossKillSlowMo();
+                    ProceduralSfxManager.PlayRedLootDrop();
+                    SpawnNightDragonBossLoot("LocalPlayer");
+                }
+                else if (IsBoss)
+                {
+                    CombatFeelManager.TriggerBossKillSlowMo();
+                    string droppedItem = PickRandomWardrobeDrop();
+                    _playerStats.NotifyNewWardrobeItem(droppedItem);
+                }
+                else if (Random.value < 0.25f)
+                {
+                    string droppedItem = PickRandomWardrobeDrop();
+                    _playerStats.NotifyNewWardrobeItem(droppedItem);
+                }
+            }
+
+            if (enemyType == EnemyType.AncientDragonBoss)
+            {
+                // Boss Rồng Đêm đã bị hạ trong đêm nay -> ẩn chờ đến đêm kế tiếp mới xuất hiện lại!
+                _isHiddenForDaytime = true;
+                ActiveEnemies.Remove(this);
+                yield break;
             }
 
             yield return new WaitForSeconds(IsBoss ? 6.0f : 8.0f);
@@ -597,6 +712,66 @@ namespace Shaderwing
             if (_bodyRoot != null) _bodyRoot.gameObject.SetActive(true);
             _isDead = false;
             UpdateHpBar(true);
+        }
+
+        private string PickRandomWardrobeDrop()
+        {
+            int cat = Random.Range(0, 4);
+            switch (cat)
+            {
+                case 0: return CharacterWardrobe.GetHatName(Random.Range(1, CharacterWardrobe.HatNames.Length));
+                case 1: return CharacterWardrobe.GetHeadbandName(Random.Range(1, CharacterWardrobe.HeadbandNames.Length));
+                case 2: return CharacterWardrobe.GetFaceName(Random.Range(1, CharacterWardrobe.FaceNames.Length));
+                default: return CharacterWardrobe.GetBackName(Random.Range(1, CharacterWardrobe.BackNames.Length));
+            }
+        }
+
+        /// <summary>
+        /// Rơi vật phẩm 3D thực trên đất khi hạ World Boss Xích Diễm Long Vương Ban Đêm:
+        /// - Mưa 18 Đồng Xu Vàng Rồng (tự do ai nhanh tay nhặt được)
+        /// - 1 viên Kim Cương Đỏ Đột Phá (tự do ai nhanh tay nhặt được, xếp chồng trong kho)
+        /// - Tỉ lệ hiếm (35%) rơi 1 Trang Bị Đỏ Hiếm (khóa 60s cho người kết liễu, sau 60s tự do ai nhanh tay nhặt được!)
+        /// </summary>
+        private void SpawnNightDragonBossLoot(string killerOwnerId)
+        {
+            Vector3 center = transform.position;
+
+            // 1. Mưa 18 Đồng Xu Vàng Rồng văng khắp đấu trường để chạy nhặt
+            int coinCount = 18;
+            for (int i = 0; i < coinCount; i++)
+            {
+                float ang = (i / (float)coinCount) * Mathf.PI * 2f + Random.Range(-0.22f, 0.22f);
+                float dist = Random.Range(2.4f, 8.2f);
+                Vector3 offset = new Vector3(Mathf.Cos(ang) * dist, 0f, Mathf.Sin(ang) * dist);
+                WorldLootDrop.SpawnGoldCoin(center, offset, Random.Range(180, 340));
+            }
+
+            // 2. Rơi đúng 1 viên Kim Cương Đỏ Đột Phá (75% cơ hội, không khóa chủ sở hữu)
+            if (Random.value < 0.75f)
+            {
+                float ang = Random.Range(0f, Mathf.PI * 2f);
+                Vector3 dOff = new Vector3(Mathf.Cos(ang) * 3.0f, 0f, Mathf.Sin(ang) * 3.0f);
+                WorldLootDrop.SpawnRedDiamond(center, dOff);
+            }
+
+            // 3. Tỉ lệ hiếm (35%) rơi 1 Trang Bị Đỏ Hiếm (khóa 60s cho người kết liễu -> sau 60s mở tự do!)
+            if (Random.value < 0.35f)
+            {
+                RedItemKind[] pool =
+                {
+                    RedItemKind.CrimsonDragonBlade,
+                    RedItemKind.CrimsonDragonGauntlets,
+                    RedItemKind.CrimsonDragonOrb,
+                    RedItemKind.CrimsonDragonArmor,
+                    RedItemKind.CrimsonDragonPants,
+                    RedItemKind.CrimsonDragonBoots,
+                    RedItemKind.CrimsonDragonWings
+                };
+                RedItemKind chosen = pool[Random.Range(0, pool.Length)];
+                float ang = Random.Range(0f, Mathf.PI * 2f);
+                Vector3 eOff = new Vector3(Mathf.Cos(ang) * 2.2f, 0f, Mathf.Sin(ang) * 2.2f);
+                WorldLootDrop.SpawnRedEquipment(center, eOff, chosen, killerOwnerId);
+            }
         }
 
         #region Burn VFX & Floating HP Bar
@@ -948,7 +1123,7 @@ namespace Shaderwing
         {
             if (_hpBarRoot == null) return;
 
-            if (_isDead)
+            if (_isDead || _isHiddenForDaytime)
             {
                 if (_hpBarRoot.gameObject.activeSelf)
                     _hpBarRoot.gameObject.SetActive(false);
@@ -1024,30 +1199,32 @@ namespace Shaderwing
 
             int hpInt = Mathf.CeilToInt(currentHp);
             int maxInt = Mathf.CeilToInt(maxHp);
-            if (_hpTextMesh != null && (hpInt != _lastDisplayedHp || isBurning != _lastDisplayedBurn || swordStacks != _lastDisplayedSwordStacks || forceImmediate))
+            bool curEn = GameSettingsManager.IsEnglish;
+            if (_hpTextMesh != null && (hpInt != _lastDisplayedHp || isBurning != _lastDisplayedBurn || swordStacks != _lastDisplayedSwordStacks || curEn != _lastDisplayedEnglish || forceImmediate))
             {
                 _lastDisplayedHp = hpInt;
                 _lastDisplayedBurn = isBurning;
                 _lastDisplayedSwordStacks = swordStacks;
+                _lastDisplayedEnglish = curEn;
 
                 if (isBurning && hasSwordMark)
                 {
-                    _hpTextMesh.text = $"{hpInt}/{maxInt} [CHÁY|KIẾM x{swordStacks}]";
+                    _hpTextMesh.text = curEn ? $"{hpInt:N0}/{maxInt:N0} [BURN|MARK x{swordStacks}]" : $"{hpInt:N0}/{maxInt:N0} [CHÁY|KIẾM x{swordStacks}]";
                     _hpTextMesh.color = new Color(1.0f, 0.82f, 0.32f, 1f);
                 }
                 else if (isBurning)
                 {
-                    _hpTextMesh.text = $"{hpInt}/{maxInt} [CHÁY]";
+                    _hpTextMesh.text = curEn ? $"{hpInt:N0}/{maxInt:N0} [BURN]" : $"{hpInt:N0}/{maxInt:N0} [CHÁY]";
                     _hpTextMesh.color = new Color(1.0f, 0.82f, 0.32f, 1f);
                 }
                 else if (hasSwordMark)
                 {
-                    _hpTextMesh.text = $"{hpInt}/{maxInt} [KIẾM x{swordStacks}]";
+                    _hpTextMesh.text = curEn ? $"{hpInt:N0}/{maxInt:N0} [MARK x{swordStacks}]" : $"{hpInt:N0}/{maxInt:N0} [KIẾM x{swordStacks}]";
                     _hpTextMesh.color = new Color(0.62f, 0.90f, 1.0f, 1f);
                 }
                 else
                 {
-                    _hpTextMesh.text = $"{hpInt}/{maxInt}";
+                    _hpTextMesh.text = $"{hpInt:N0}/{maxInt:N0}";
                     _hpTextMesh.color = Color.white;
                 }
             }
@@ -2526,7 +2703,7 @@ namespace Shaderwing
             for (int i = 0; i < ActiveEnemies.Count; i++)
             {
                 var e = ActiveEnemies[i];
-                if (e == null || !e.IsBoss || e._isDead || e._player == null) continue;
+                if (e == null || !e.IsBoss || e._isDead || e._isHiddenForDaytime || e._player == null) continue;
                 float distSq = (e._player.position - e.transform.position).sqrMagnitude;
                 bool recent = (Time.time - e._bossLastHitTime) <= 8.5f;
                 if (distSq > 68f * 68f && !recent) continue;
@@ -2544,7 +2721,8 @@ namespace Shaderwing
 
         private void OnGUI()
         {
-            if (!Application.isPlaying || !IsBoss || _isDead) return;
+            if (!Application.isPlaying || !IsBoss || _isDead || _isHiddenForDaytime) return;
+            if (_playerStats != null && _playerStats.hideHud) return;
             if (_player == null || !IsPrimaryDisplayedBoss()) return;
 
             if (_bossGuiWhiteTex == null)
@@ -2558,7 +2736,8 @@ namespace Shaderwing
                 _bossTitleStyle = new GUIStyle(GUI.skin.label)
                 {
                     fontStyle = FontStyle.Bold,
-                    alignment = TextAnchor.MiddleCenter
+                    alignment = TextAnchor.MiddleCenter,
+                    font = GameSettingsManager.GetUnicodeUiFont()
                 };
             }
             if (_bossHpTextStyle == null)
@@ -2566,7 +2745,8 @@ namespace Shaderwing
                 _bossHpTextStyle = new GUIStyle(GUI.skin.label)
                 {
                     fontStyle = FontStyle.Bold,
-                    alignment = TextAnchor.MiddleCenter
+                    alignment = TextAnchor.MiddleCenter,
+                    font = GameSettingsManager.GetUnicodeUiFont()
                 };
             }
 
@@ -2576,17 +2756,20 @@ namespace Shaderwing
             float x = (Screen.width - barW) * 0.5f;
             float y = 106f * uiScale;
 
-            // Tiêu đề & màu thanh máu riêng cho từng Boss
+            // Tiêu đề & màu thanh máu riêng cho từng Boss (đồng bộ cả 9 ngôn ngữ!)
             _bossTitleStyle.fontSize = Mathf.RoundToInt(17f * uiScale);
             string statusTag = "";
-            if (_stunTimer > 0f) statusTag += " [CHOÁNG!]";
-            if (_burnTimer > 0f) statusTag += " [THIÊU ĐỐT]";
-            if (_swordMarkTimer > 0f && _swordMarkStacks > 0) statusTag += $" [ẤN KIẾM x{_swordMarkStacks}]";
+            if (_stunTimer > 0f) statusTag += " [" + GameSettingsManager.L("CHOÁNG!", "STUNNED!") + "]";
+            if (_burnTimer > 0f) statusTag += " [" + GameSettingsManager.L("THIÊU ĐỐT", "BURNING") + "]";
+            if (_swordMarkTimer > 0f && _swordMarkStacks > 0) statusTag += $" [{GameSettingsManager.L("ẤN KIẾM", "SWORD MARK")} x{_swordMarkStacks}]";
 
-            string bossName = enemyType == EnemyType.AncientDragonBoss ? "✦ XÍCH DIỄM LONG VƯƠNG [WORLD BOSS] ✦"
-                            : enemyType == EnemyType.SkeletonLordBoss ? "✦ CỐT VƯƠNG THIẾT GIÁP [BOSS ĐẤT ĐỎ] ✦"
-                            : enemyType == EnemyType.ThunderDemonBoss ? "✦ LÔI ĐẾ ĐỘC GIÁC [BOSS CAO NGUYÊN] ✦"
-                            : "✦ HỎA HOA NỮ HOÀNG [BOSS RỪNG XANH] ✦";
+            string bossName = enemyType == EnemyType.AncientDragonBoss
+                                ? GameSettingsManager.L("✦ XÍCH DIỄM LONG VƯƠNG [WORLD BOSS] ✦", "✦ CRIMSON DRAGON LORD [WORLD BOSS] ✦")
+                            : enemyType == EnemyType.SkeletonLordBoss
+                                ? GameSettingsManager.L("✦ CỐT VƯƠNG THIẾT GIÁP [BOSS ĐẤT ĐỎ] ✦", "✦ IRONCLAD BONE KING [RED MESA BOSS] ✦")
+                            : enemyType == EnemyType.ThunderDemonBoss
+                                ? GameSettingsManager.L("✦ LÔI ĐẾ ĐỘC GIÁC [BOSS CAO NGUYÊN] ✦", "✦ THUNDER HORN EMPEROR [HIGHLAND BOSS] ✦")
+                                : GameSettingsManager.L("✦ HỎA HOA NỮ HOÀNG [BOSS RỪNG XANH] ✦", "✦ INFERNO FLORA QUEEN [FOREST BOSS] ✦");
 
             Color bossBarCol = enemyType == EnemyType.AncientDragonBoss ? new Color(0.92f, 0.14f, 0.10f, 1f)
                              : enemyType == EnemyType.SkeletonLordBoss ? new Color(0.16f, 0.78f, 0.38f, 1f)

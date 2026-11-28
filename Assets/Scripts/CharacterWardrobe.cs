@@ -27,21 +27,48 @@ namespace Shaderwing
             "Mặt Nạ Hồ Ly (Nghiêng)"
         };
 
+        public static readonly string[] HatNamesEn =
+        {
+            "None",
+            "Swordsman Conical Hat",
+            "Golden Crown",
+            "War God Helm",
+            "Dark Mage Hat",
+            "Fox Mask (Tilted)"
+        };
+
         public static readonly string[] HeadbandNames =
         {
             "Không đeo",
-            "Băng Đô Đỏ Ninja",
+            "Băng Đô Đỏ Chiến Binh",
             "Băng Đô Đen Vàng",
             "Băng Đô Băng Lam",
             "Băng Đô Trắng Kiếm Sĩ"
+        };
+
+        public static readonly string[] HeadbandNamesEn =
+        {
+            "None",
+            "Crimson Warrior Band",
+            "Black & Gold Band",
+            "Frost Blue Band",
+            "White Swordsman Band"
         };
 
         public static readonly string[] FaceNames =
         {
             "Mặc định",
             "Kính Râm Ngầu",
-            "Kính Mắt Đỏ Anime",
-            "Khăn Che Mặt Ninja"
+            "Kính Mắt Đỏ Chiến Thần",
+            "Khăn Che Mặt Thích Khách"
+        };
+
+        public static readonly string[] FaceNamesEn =
+        {
+            "Default",
+            "Cool Shades",
+            "Crimson Visor",
+            "Assassin Scarf"
         };
 
         public static readonly string[] BackNames =
@@ -52,6 +79,16 @@ namespace Shaderwing
             "Cánh Thiên Thần Trắng",
             "Cánh Ác Quỷ Hắc Ám",
             "Vòng Hào Quang Thần"
+        };
+
+        public static readonly string[] BackNamesEn =
+        {
+            "Class Default",
+            "War God Crimson Cape",
+            "Obsidian Gold Cape",
+            "White Angel Wings",
+            "Shadow Demon Wings",
+            "Divine Halo Ring"
         };
 
         public static readonly string[] OutfitColorNames =
@@ -66,6 +103,18 @@ namespace Shaderwing
             "Xanh Ngọc Lục"
         };
 
+        public static readonly string[] OutfitColorNamesEn =
+        {
+            "Class Default",
+            "Blood Dragon Red",
+            "Glacier Blue",
+            "Void Purple",
+            "Royal Gold",
+            "Platinum White",
+            "Obsidian Black",
+            "Emerald Jade"
+        };
+
         public static readonly string[] HairColorNames =
         {
             "Mặc định Hệ",
@@ -76,6 +125,24 @@ namespace Shaderwing
             "Xanh Lam",
             "Tím Huyền"
         };
+
+        public static readonly string[] HairColorNamesEn =
+        {
+            "Class Default",
+            "Jet Black",
+            "Platinum Silver",
+            "Blazing Red",
+            "Golden",
+            "Azure Blue",
+            "Mystic Violet"
+        };
+
+        public static string GetHatName(int i) => GameSettingsManager.IsEnglish ? HatNamesEn[Mathf.Clamp(i, 0, HatNamesEn.Length - 1)] : HatNames[Mathf.Clamp(i, 0, HatNames.Length - 1)];
+        public static string GetHeadbandName(int i) => GameSettingsManager.IsEnglish ? HeadbandNamesEn[Mathf.Clamp(i, 0, HeadbandNamesEn.Length - 1)] : HeadbandNames[Mathf.Clamp(i, 0, HeadbandNames.Length - 1)];
+        public static string GetFaceName(int i) => GameSettingsManager.IsEnglish ? FaceNamesEn[Mathf.Clamp(i, 0, FaceNamesEn.Length - 1)] : FaceNames[Mathf.Clamp(i, 0, FaceNames.Length - 1)];
+        public static string GetBackName(int i) => GameSettingsManager.IsEnglish ? BackNamesEn[Mathf.Clamp(i, 0, BackNamesEn.Length - 1)] : BackNames[Mathf.Clamp(i, 0, BackNames.Length - 1)];
+        public static string GetOutfitColorName(int i) => GameSettingsManager.IsEnglish ? OutfitColorNamesEn[Mathf.Clamp(i, 0, OutfitColorNamesEn.Length - 1)] : OutfitColorNames[Mathf.Clamp(i, 0, OutfitColorNames.Length - 1)];
+        public static string GetHairColorName(int i) => GameSettingsManager.IsEnglish ? HairColorNamesEn[Mathf.Clamp(i, 0, HairColorNamesEn.Length - 1)] : HairColorNames[Mathf.Clamp(i, 0, HairColorNames.Length - 1)];
 
         private const string PrefPrefix = "Shaderwing_Wardrobe_";
 
