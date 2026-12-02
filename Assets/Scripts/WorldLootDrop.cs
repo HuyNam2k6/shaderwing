@@ -22,6 +22,7 @@ namespace Shaderwing
 
         public WorldDropCategory category;
         public RedItemKind redItemKind;
+        public GearRarity gearRarity = GearRarity.Red;
         public int goldAmount;
 
         // Chủ sở hữu (người kết liễu Boss) — chỉ áp dụng cho RedEquipment trong 60 giây đầu
@@ -52,11 +53,11 @@ namespace Shaderwing
         {
             ActiveDrops.Clear();
             _iconMatCache.Clear();
-            _sharedGoldCoinMat = null;
             _sharedGoldGlowMat = null;
             _sharedRedGemMat = null;
             _sharedRedEquipMat = null;
-            _sharedRedBeamMat = null;
+            _sharedGreenEquipMat = null;
+            _sharedBlueEquipMat = null;
         }
 
         public static WorldLootDrop SpawnGoldCoin(Vector3 origin, Vector3 landOffset, int goldValue)
@@ -64,7 +65,7 @@ namespace Shaderwing
             var go = new GameObject($"Drop_DragonGoldCoin_{goldValue}");
             go.hideFlags = HideFlags.DontSave;
             var drop = go.AddComponent<WorldLootDrop>();
-            drop.Init(WorldDropCategory.DragonGoldCoin, RedItemKind.RedDiamond, goldValue, origin, origin + landOffset, "", 0f);
+            drop.Init(WorldDropCategory.DragonGoldCoin, RedItemKind.RedDiamond, GearRarity.Red, goldValue, origin, origin + landOffset, "", 0f);
             return drop;
         }
 
@@ -74,24 +75,26 @@ namespace Shaderwing
             go.hideFlags = HideFlags.DontSave;
             var drop = go.AddComponent<WorldLootDrop>();
             // Kim Cương Đỏ ai nhanh tay nhặt cũng được (ownerLock = 0)
-            drop.Init(WorldDropCategory.RedDiamond, RedItemKind.RedDiamond, 0, origin, origin + landOffset, "", 0f);
+            drop.Init(WorldDropCategory.RedDiamond, RedItemKind.RedDiamond, GearRarity.Red, 0, origin, origin + landOffset, "", 0f);
             return drop;
         }
 
-        public static WorldLootDrop SpawnRedEquipment(Vector3 origin, Vector3 landOffset, RedItemKind equipKind, string killerId)
+        public static WorldLootDrop SpawnRedEquipment(Vector3 origin, Vector3 landOffset, RedItemKind equipKind, string killerId, GearRarity rarity = GearRarity.Red)
         {
-            var go = new GameObject($"Drop_RedEquip_{equipKind}");
+            var go = new GameObject($"Drop_{rarity}Equip_{equipKind}");
             go.hideFlags = HideFlags.DontSave;
             var drop = go.AddComponent<WorldLootDrop>();
-            // Trang bị Đỏ: khóa 60 giây cho người kết liễu, sau 60s ai nhanh tay nhất nhặt được!
-            drop.Init(WorldDropCategory.RedEquipment, equipKind, 0, origin, origin + landOffset, killerId, 60f);
+            // Đồ Đỏ từ Boss khóa 60s cho người kết liễu; đồ Xanh Lá / Xanh Dương từ quái thường nhặt tự do ngay!
+            float lockSec = rarity == GearRarity.Red && !string.IsNullOrEmpty(killerId) ? 60f : 0f;
+            drop.Init(WorldDropCategory.RedEquipment, equipKind, rarity, 0, origin, origin + landOffset, killerId, lockSec);
             return drop;
         }
 
-        private void Init(WorldDropCategory cat, RedItemKind kind, int gold, Vector3 start, Vector3 target, string ownerId, float lockSeconds)
+        private void Init(WorldDropCategory cat, RedItemKind kind, GearRarity rarity, int gold, Vector3 start, Vector3 target, string ownerId, float lockSeconds)
         {
             category = cat;
             redItemKind = kind;
+            gearRarity = rarity;
             goldAmount = gold;
             killerOwnerId = ownerId;
             ownerLockRemaining = lockSeconds;
@@ -123,11 +126,11 @@ namespace Shaderwing
             return 2.0f;
         }
 
-        private static Material _sharedGoldCoinMat;
         private static Material _sharedGoldGlowMat;
         private static Material _sharedRedGemMat;
         private static Material _sharedRedEquipMat;
-        private static Material _sharedRedBeamMat;
+        private static Material _sharedGreenEquipMat;
+        private static Material _sharedBlueEquipMat;
 
         private void BuildVisual()
         {
@@ -136,122 +139,165 @@ namespace Shaderwing
 
             if (category == WorldDropCategory.DragonGoldCoin)
             {
-                // Hiển thị rõ Đồng Xu Vàng hình Con Rồng (ảnh icon thật luôn hướng Camera + khung viền vàng kim!)
-                var quad = BuildLootIconCard(
-                    "GoldCoinCard",
-                    RedLootInventory.GetGoldCoinIcon(),
-                    "gold_coin",
-                    0.92f,
-                    new Color(1.0f, 0.84f, 0.16f),
-                    out Shader safeLit);
+                // Đồng Xu Vàng hình Con Rồng NẰM BẸT TRÊN MẶT ĐẤT (có thân đồng xu vàng kim mỏng 3D + mặt trên dán ảnh PNG tách nền trong suốt!)
+                float randomYaw = Random.Range(0f, 360f);
+                float tiltX = Random.Range(-4f, 4f);
+                float tiltZ = Random.Range(-4f, 4f);
 
-                // Đĩa hào quang vàng nhỏ dưới đất
-                var halo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                Destroy(halo.GetComponent<Collider>());
-                halo.transform.SetParent(transform, false);
-                halo.transform.localPosition = new Vector3(0f, -0.34f, 0f);
-                halo.transform.localScale = new Vector3(0.88f, 0.02f, 0.88f);
+                var coinRoot = new GameObject("GoldCoinFlat").transform;
+                coinRoot.SetParent(_visualRoot, false);
+                coinRoot.localPosition = new Vector3(0f, -0.31f, 0f);
+                coinRoot.localRotation = Quaternion.Euler(tiltX, randomYaw, tiltZ);
+
+                // Thân đồng xu 3D bằng vàng kim mỏng nằm ngang tạo độ dày cạnh thật
+                var body = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                Destroy(body.GetComponent<Collider>());
+                body.name = "CoinBody3D";
+                body.transform.SetParent(coinRoot, false);
+                body.transform.localPosition = Vector3.zero;
+                body.transform.localScale = new Vector3(0.76f, 0.032f, 0.76f);
+                Shader safeLit = ResolveSafeLitShader(body.GetComponent<Renderer>());
                 if (_sharedGoldGlowMat == null)
-                    _sharedGoldGlowMat = CreateGlowMat(safeLit, new Color(1.0f, 0.86f, 0.24f), new Color(1.0f, 0.72f, 0.12f) * 1.5f, 0.2f, 0.9f);
-                halo.GetComponent<Renderer>().sharedMaterial = _sharedGoldGlowMat;
-                _beamTr = halo.transform;
+                    _sharedGoldGlowMat = CreateGlowMat(safeLit, new Color(1.0f, 0.84f, 0.20f), new Color(1.0f, 0.72f, 0.10f) * 1.15f, 0.85f, 0.88f);
+                body.GetComponent<Renderer>().sharedMaterial = _sharedGoldGlowMat;
 
-                CreateFloatingLabel($"+{goldAmount:N0} {GameSettingsManager.L("Vàng", "Gold")}", new Color(1.0f, 0.90f, 0.28f), 1.05f, 0.062f);
+                // Mặt trên đồng xu: ảnh PNG đồng xu rồng đã tách nền tròn xoe nằm phẳng ngay sát mặt trên thân xu
+                var face = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                Destroy(face.GetComponent<Collider>());
+                face.name = "GoldCoinTopFace";
+                face.transform.SetParent(coinRoot, false);
+                face.transform.localPosition = new Vector3(0f, 0.036f, 0f);
+                face.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                face.transform.localScale = Vector3.one * 0.94f;
+                face.GetComponent<Renderer>().sharedMaterial = GetOrCreateTransparentIconMat("gold_coin", RedLootInventory.GetGoldCoinIcon());
+
+                // Không gán _iconCardTr để đồng xu luôn NẰM NGANG trên mặt đất thay vì dựng đứng theo Camera!
+                _iconCardTr = null;
+                _beamTr = null;
+
+                CreateFloatingLabel($"+{goldAmount:N0} {GameSettingsManager.L("Vàng", "Gold")}", new Color(1.0f, 0.90f, 0.28f), 0.45f, 0.056f);
             }
             else if (category == WorldDropCategory.RedDiamond)
             {
-                // Hiển thị rõ Viên Kim Cương Đỏ Đột Phá (ảnh icon thật + viền đỏ ruby + đĩa hào quang dưới đất, không gắn cột trụ thô!)
+                // Hiển thị rõ Xích Long Pháp Châu (Crimson Dragon Orb — nguyên liệu chế tạo & nâng cấp Đồ Đỏ!)
                 BuildLootIconCard(
-                    "RedDiamondCard",
+                    "CrimsonOrbMatCard",
                     RedLootInventory.GetIcon(RedItemKind.RedDiamond),
-                    "red_diamond",
-                    1.15f,
-                    new Color(1.0f, 0.16f, 0.20f),
+                    "crimson_dragon_orb",
+                    1.26f,
                     out Shader safeLit);
 
                 var halo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                 Destroy(halo.GetComponent<Collider>());
                 halo.transform.SetParent(transform, false);
                 halo.transform.localPosition = new Vector3(0f, -0.35f, 0f);
-                halo.transform.localScale = new Vector3(1.22f, 0.025f, 1.22f);
+                halo.transform.localScale = new Vector3(1.18f, 0.022f, 1.18f);
                 if (_sharedRedGemMat == null)
-                    _sharedRedGemMat = CreateGlowMat(safeLit, new Color(1.0f, 0.18f, 0.22f), new Color(1.0f, 0.14f, 0.16f) * 1.8f, 0.2f, 0.9f);
+                    _sharedRedGemMat = CreateGlowMat(safeLit, new Color(1.0f, 0.24f, 0.14f), new Color(1.0f, 0.20f, 0.12f) * 1.8f, 0.2f, 0.9f);
                 halo.GetComponent<Renderer>().sharedMaterial = _sharedRedGemMat;
                 _beamTr = halo.transform;
 
-                CreateFloatingLabel(GameSettingsManager.L("◆ KIM CƯƠNG ĐỎ (x1)", "◆ RED DIAMOND (x1)"), new Color(1.0f, 0.36f, 0.38f), 1.48f, 0.082f);
+                CreateFloatingLabel(GameSettingsManager.L("🔥 XÍCH LONG PHÁP CHÂU (x1)", "🔥 CRIMSON DRAGON ORB (x1)"), new Color(1.0f, 0.48f, 0.26f), 1.48f, 0.082f);
             }
             else
             {
-                // Trang Bị Đỏ Hiếm: Hiển thị rõ ảnh thật đúng món đồ + khung đỏ-vàng + 2 vòng hào quang rực trên đất (bỏ hẳn cột trụ thẳng đứng!)
+                // Trang Bị Đỏ Hiếm: Hiển thị rõ ảnh PNG đã tách nền trong suốt (bỏ khung vuông đặc) + vòng hào quang rực trên đất!
                 BuildLootIconCard(
                     $"RedEquipCard_{redItemKind}",
                     RedLootInventory.GetIcon(redItemKind),
                     $"red_{redItemKind}",
-                    1.48f,
-                    new Color(1.0f, 0.18f, 0.12f),
+                    1.58f,
                     out Shader safeLit);
 
                 var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                 Destroy(ring.GetComponent<Collider>());
                 ring.transform.SetParent(transform, false);
                 ring.transform.localPosition = new Vector3(0f, -0.36f, 0f);
-                ring.transform.localScale = new Vector3(2.15f, 0.025f, 2.15f);
-                if (_sharedRedEquipMat == null)
-                    _sharedRedEquipMat = CreateGlowMat(safeLit, new Color(1.0f, 0.22f, 0.10f), new Color(1.0f, 0.28f, 0.08f) * 2.0f, 0.25f, 0.92f);
-                ring.GetComponent<Renderer>().sharedMaterial = _sharedRedEquipMat;
+                ring.transform.localScale = new Vector3(2.05f, 0.025f, 2.05f);
+
+                Color rCol = RedLootInventory.GetRarityColor(gearRarity);
+                Material ringMat;
+                if (gearRarity == GearRarity.Green)
+                {
+                    if (_sharedGreenEquipMat == null)
+                        _sharedGreenEquipMat = CreateGlowMat(safeLit, rCol, rCol * 1.9f, 0.25f, 0.90f);
+                    ringMat = _sharedGreenEquipMat;
+                }
+                else if (gearRarity == GearRarity.Blue)
+                {
+                    if (_sharedBlueEquipMat == null)
+                        _sharedBlueEquipMat = CreateGlowMat(safeLit, rCol, rCol * 2.0f, 0.25f, 0.92f);
+                    ringMat = _sharedBlueEquipMat;
+                }
+                else
+                {
+                    if (_sharedRedEquipMat == null)
+                        _sharedRedEquipMat = CreateGlowMat(safeLit, new Color(1.0f, 0.22f, 0.10f), new Color(1.0f, 0.28f, 0.08f) * 2.0f, 0.25f, 0.92f);
+                    ringMat = _sharedRedEquipMat;
+                }
+                ring.GetComponent<Renderer>().sharedMaterial = ringMat;
                 _beamTr = ring.transform;
 
-                CreateFloatingLabel(BuildRedEquipLabelText(), new Color(1.0f, 0.30f, 0.24f), 1.72f, 0.088f);
+                // Cột tia sáng mảnh màu Xanh Lá / Xanh Dương / Đỏ chiếu lên trời để nhận biết phẩm chất từ xa!
+                var beam = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                Destroy(beam.GetComponent<Collider>());
+                beam.name = "RarityBeam";
+                beam.transform.SetParent(transform, false);
+                float beamH = gearRarity == GearRarity.Red ? 4.2f : (gearRarity == GearRarity.Blue ? 3.2f : 2.4f);
+                beam.transform.localPosition = new Vector3(0f, beamH * 0.5f - 0.3f, 0f);
+                beam.transform.localScale = new Vector3(0.18f, beamH * 0.5f, 0.18f);
+                beam.GetComponent<Renderer>().sharedMaterial = CreateSafeBeamMat(safeLit, new Color(rCol.r, rCol.g, rCol.b, 0.42f));
+
+                CreateFloatingLabel(BuildRedEquipLabelText(), rCol, 1.72f, 0.088f);
             }
         }
 
-        private GameObject BuildLootIconCard(string name, Texture2D iconTex, string cacheKey, float cardSize, Color frameColor, out Shader safeLit)
+        private GameObject BuildLootIconCard(string name, Texture2D iconTex, string cacheKey, float cardSize, out Shader safeLit)
         {
             var cardRoot = new GameObject(name);
             cardRoot.transform.SetParent(_visualRoot, false);
-            cardRoot.transform.localPosition = new Vector3(0f, cardSize * 0.42f, 0f);
+            cardRoot.transform.localPosition = new Vector3(0f, cardSize * 0.44f, 0f);
             _iconCardTr = cardRoot.transform;
 
-            // Khung viền phát sáng sau ảnh icon (tạo viền Đỏ / Vàng sắc nét)
-            var frame = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            Destroy(frame.GetComponent<Collider>());
-            frame.name = "IconFrame";
-            frame.transform.SetParent(cardRoot.transform, false);
-            frame.transform.localPosition = new Vector3(0f, 0f, 0.02f);
-            frame.transform.localScale = Vector3.one * (cardSize * 1.12f);
-            safeLit = ResolveSafeLitShader(frame.GetComponent<Renderer>());
-            var frameMat = CreateGlowMat(safeLit, frameColor, frameColor * 1.6f, 0.2f, 0.9f);
-            frame.GetComponent<Renderer>().sharedMaterial = frameMat;
-
-            // Tấm ảnh Icon thật của vật phẩm
+            // Tấm ảnh Icon PNG đã tách nền trong suốt (không gắn khung vuông đặc che phía sau!)
             var face = GameObject.CreatePrimitive(PrimitiveType.Quad);
             Destroy(face.GetComponent<Collider>());
             face.name = "IconFace";
             face.transform.SetParent(cardRoot.transform, false);
             face.transform.localPosition = Vector3.zero;
             face.transform.localScale = Vector3.one * cardSize;
+            safeLit = ResolveSafeLitShader(face.GetComponent<Renderer>());
+            face.GetComponent<Renderer>().sharedMaterial = GetOrCreateTransparentIconMat(cacheKey, iconTex);
+            return cardRoot;
+        }
 
+        private static Material GetOrCreateTransparentIconMat(string cacheKey, Texture2D iconTex)
+        {
             if (!_iconMatCache.TryGetValue(cacheKey, out Material iconMat) || iconMat == null)
             {
-                // Dùng trực tiếp URP/Lit có BaseMap + EmissionMap để ảnh Icon luôn sáng rõ 100%, tuyệt đối không bao giờ bị tím Magenta trên URP!
-                iconMat = new Material(safeLit);
-                iconMat.SetColor("_BaseColor", Color.white);
+                // Dùng Sprites/Default (có sẵn trên URP, hỗ trợ Alpha trong suốt mượt 100%, giữ nguyên màu gốc sắc nét, không bao giờ tím Magenta!)
+                Shader sh = Shader.Find("Sprites/Default")
+                         ?? Shader.Find("Universal Render Pipeline/Unlit")
+                         ?? Shader.Find("Universal Render Pipeline/Lit");
+                iconMat = new Material(sh);
                 iconMat.color = Color.white;
-                iconMat.SetFloat("_Metallic", 0f);
-                iconMat.SetFloat("_Smoothness", 0.1f);
+                if (iconMat.HasProperty("_BaseColor")) iconMat.SetColor("_BaseColor", Color.white);
+                if (iconMat.HasProperty("_Surface"))
+                {
+                    iconMat.SetFloat("_Surface", 1f); // Transparent
+                    iconMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                    iconMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                    iconMat.SetInt("_ZWrite", 0);
+                    iconMat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+                }
                 if (iconTex != null)
                 {
                     iconMat.mainTexture = iconTex;
                     if (iconMat.HasProperty("_BaseMap")) iconMat.SetTexture("_BaseMap", iconTex);
-                    iconMat.EnableKeyword("_EMISSION");
-                    if (iconMat.HasProperty("_EmissionMap")) iconMat.SetTexture("_EmissionMap", iconTex);
-                    iconMat.SetColor("_EmissionColor", Color.white * 0.92f);
                 }
                 _iconMatCache[cacheKey] = iconMat;
             }
-            face.GetComponent<Renderer>().sharedMaterial = iconMat;
-            return cardRoot;
+            return iconMat;
         }
 
         private void CreateFloatingLabel(string text, Color col, float yOffset = 1.55f, float charSize = 0.085f)
@@ -291,11 +337,14 @@ namespace Shaderwing
         private string BuildRedEquipLabelText()
         {
             string itemName = RedLootInventory.GetItemName(redItemKind);
+            string prefix = gearRarity == GearRarity.Red ? "★ " : $"[{RedLootInventory.GetRarityTag(gearRarity)}] ";
             if (ownerLockRemaining > 0.01f && !string.IsNullOrEmpty(killerOwnerId))
             {
-                return $"★ {itemName}\n[{GameSettingsManager.L("Bảo vệ kết liễu", "Killer Lock")}: {Mathf.CeilToInt(ownerLockRemaining)}s]";
+                return $"{prefix}{itemName}\n[{GameSettingsManager.L("Bảo vệ kết liễu", "Killer Lock")}: {Mathf.CeilToInt(ownerLockRemaining)}s]";
             }
-            return $"★ {itemName}\n[{GameSettingsManager.L("TỰ DO NHẶT", "FREE LOOT")}]";
+            return gearRarity == GearRarity.Red
+                ? $"{prefix}{itemName}\n[{GameSettingsManager.L("TỰ DO NHẶT", "FREE LOOT")}]"
+                : $"{prefix}{itemName}";
         }
 
         private static Material CreateGlowMat(Shader sh, Color baseCol, Color emCol, float metallic, float smoothness)
@@ -370,7 +419,10 @@ namespace Shaderwing
             }
             else if (_visualRoot != null)
             {
-                _visualRoot.localPosition = new Vector3(0f, Mathf.Sin(Time.time * 3.6f) * 0.14f, 0f);
+                if (category == WorldDropCategory.DragonGoldCoin)
+                    _visualRoot.localPosition = Vector3.zero; // Đồng xu nằm yên trên mặt đất, không bay lơ lửng
+                else
+                    _visualRoot.localPosition = new Vector3(0f, Mathf.Sin(Time.time * 3.6f) * 0.14f, 0f);
             }
 
             if (Camera.main != null)
@@ -430,9 +482,9 @@ namespace Shaderwing
                 }
                 else if (category == WorldDropCategory.RedEquipment)
                 {
-                    RedLootInventory.AddEquipment(redItemKind);
+                    var added = RedLootInventory.AddEquipment(redItemKind, gearRarity);
                     ProceduralSfxManager.PlayRedLootDrop();
-                    _playerStats.NotifyNewWardrobeItem($"★ {RedLootInventory.GetItemName(redItemKind)}");
+                    _playerStats.NotifyNewWardrobeItem(added != null ? RedLootInventory.GetItemDisplayName(added) : RedLootInventory.GetItemName(redItemKind));
                 }
             }
 

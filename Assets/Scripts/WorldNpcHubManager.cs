@@ -1,0 +1,1827 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using Shaderwing.Procedural;
+
+namespace Shaderwing
+{
+    public enum WorldNpcKind
+    {
+        None = 0,
+        SakuraMerchant = 1,   // Dưới gốc Cây Anh Đào — Mua & Bán vật phẩm
+        SkillMaster = 2,      // Hang Núi Tuyết (Bắc – Tây Bắc) — Nâng cấp Kỹ năng, Chỉ số & Cảnh Giới
+        DragonBlacksmith = 3, // Hang Đá Lửa (Đông Nam) — Nâng cấp Sao & Chế tạo Trang bị
+        Map2Portal = 4        // Cổng Dịch Chuyển chuẩn bị sang Map 2 (Scene mới)
+    }
+
+    /// <summary>
+    /// Quản lý 3 NPC 3D Procedural cố định tại 3 địa danh biểu tượng trên Đảo Bay:
+    /// 1. Thương Nhân Anh Đào (Dưới gốc Cây Anh Đào — Mua & Bán)
+    /// 2. Sư Phụ Võ Đạo (Hang Núi Tuyết Tây Bắc — Nâng cấp Kỹ năng & Đột phá Cảnh Giới)
+    /// 3. Thợ Rèn Long Hỏa (Hang Đá Lửa Đông Nam — Nâng cấp Sao & Chế tạo Trang bị)
+    /// </summary>
+    public class WorldNpcHubManager : MonoBehaviour
+    {
+        public static WorldNpcHubManager Instance { get; private set; }
+
+        // Tọa độ grid chuẩn của 3 NPC & Cổng Portal Map 2 — tự nhân theo ProceduralSkyIslandMap.cellSizeXZ thực tế của Scene (2m hay 4m đều chuẩn xác!)
+        public static Vector3 MerchantBasePos => GridToWorld(4f, 3f, -4f);       // Quảng trường Cây Anh Đào
+        public static Vector3 SkillMasterBasePos => GridToWorld(-49f, 7f, 54f);  // Trong Hang Núi Tuyết Tây Bắc (cx=-49, cz=54, trước dãy đèn sáng)
+        public static Vector3 BlacksmithBasePos => GridToWorld(67f, 5f, -39f);   // Trong Hang Đá Lửa Đông Nam (rx=67, rz=-39)
+        public static Vector3 Map2PortalBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
+            ? GridToWorld(10f, 4f, 14f)   // Trên Map 2 (Xích Viêm Cốc): đặt ngay gần trung tâm để quay về Map 1 dễ dàng
+            : GridToWorld(22f, 4f, 34f);  // Trên Map 1 (Đảo Anh Đào): lối đi Đông Bắc — Cổng Dịch Chuyển sang Map 2
+
+        private static Vector3 GridToWorld(float gx, float gy, float gz)
+        {
+            var map = ProceduralSkyIslandMap.ActiveInstance ?? FindAnyObjectByType<ProceduralSkyIslandMap>();
+            float cellXZ = map != null ? map.cellSizeXZ : 4.0f;
+            float cellY = map != null ? map.cellSizeY : 1.0f;
+            Vector3 origin = map != null ? map.transform.position : Vector3.zero;
+            return origin + new Vector3(gx * cellXZ, gy * cellY, gz * cellXZ);
+        }
+
+        public const float InteractRadius = 7.5f;
+        private const string ContainerName = "__WorldNpcHub";
+
+        private MultiClassPlayerController _player;
+        private PlayerStats _stats;
+        private Transform _npcRoot;
+
+        private struct NpcRuntime
+        {
+            public WorldNpcKind Kind;
+            public Transform Root;
+            public Transform BodyVisual;
+            public Transform AuraRing;
+            public Transform ToolPivot;
+            public Vector3 WorldPos;
+            public Color ThemeColor;
+        }
+
+        private readonly List<NpcRuntime> _npcs = new List<NpcRuntime>();
+        private WorldNpcKind _nearbyNpc = WorldNpcKind.None;
+        private WorldNpcKind _activePanelNpc = WorldNpcKind.None;
+        private int _merchantTab = 0;   // 0 = Vật Phẩm, 1 = Rương Đặc Biệt, 2 = Bán Đồ (Chưa Mặc)
+        private int _merchantSelectedIndex = 0;
+        private int _blacksmithTab = 0; // 0 = Nâng Cấp Sao, 1 = Chế Tạo Đồ Đỏ
+        private Vector2 _panelScrollPos = Vector2.zero;
+
+        private string _toastMessage = "";
+        private float _toastTimer = 0f;
+        private Color _toastColor = new Color(1.0f, 0.88f, 0.36f);
+
+        private Rect _interactBtnRect;
+        private bool _interactBtnVisible;
+        private Rect _activeWindowRect;
+
+        private Texture2D _roundRectTex;
+        private Texture2D _circleTex;
+        private Texture2D _pillTex;
+        private Texture2D _panelGradTex;
+        private Texture2D _goldGlowTex;
+        private Texture2D _selectedCardTex;
+        private Texture2D _glossyBluePillTex;
+        private Texture2D _glossyGoldPillTex;
+        private Texture2D _glossyDarkPillTex;
+        private Texture2D _glossyRedCloseTex;
+        private Texture2D _woodBannerTex;
+        private Texture2D _purpleIconBoxTex;
+        private Texture2D _shopFrameTex;
+        private Texture2D _shopHeartIcon;
+        private Texture2D _shopStarIcon;
+        private Texture2D _shopBoltIcon;
+        private Texture2D _shopCartIcon;
+        private GUIStyle _titleStyle;
+        private GUIStyle _labelStyle;
+        private GUIStyle _btnStyle;
+        private GUIStyle _badgeStyle;
+
+        public static bool IsAnyNpcPanelOpen => Instance != null && Instance._activePanelNpc != WorldNpcKind.None;
+
+        public static void EnsureInitialized(MultiClassPlayerController player, PlayerStats stats)
+        {
+            if (Instance != null)
+            {
+                Instance._player = player;
+                Instance._stats = stats;
+                return;
+            }
+
+            var existing = FindAnyObjectByType<WorldNpcHubManager>();
+            if (existing != null)
+            {
+                Instance = existing;
+                Instance._player = player;
+                Instance._stats = stats;
+                return;
+            }
+
+            var go = new GameObject("__WorldNpcHubManager");
+            var mgr = go.AddComponent<WorldNpcHubManager>();
+            mgr._player = player;
+            mgr._stats = stats;
+        }
+
+        public static void ShowNpcDirectionToast(WorldNpcKind targetNpc, string customPrefix = null)
+        {
+            if (Instance == null) return;
+            Vector3 targetPos = Instance.GetNpcWorldPos(targetNpc);
+            string distTxt = "";
+            if (Instance._player != null)
+            {
+                float d = Vector3.Distance(Instance._player.transform.position, targetPos);
+                distTxt = $" ({Mathf.RoundToInt(d)}m)";
+            }
+
+            string npcInfo = targetNpc switch
+            {
+                WorldNpcKind.SakuraMerchant => L(
+                    $"Hãy đến gặp Thương Nhân dưới gốc Cây Anh Đào{distTxt} để Mua / Bán vật phẩm!",
+                    $"Visit the Sakura Merchant under the Cherry Blossom Tree{distTxt} to Buy / Sell!"),
+                WorldNpcKind.SkillMaster => L(
+                    $"Hãy đến Hang Núi Tuyết (Tây Bắc){distTxt} gặp Sư Phụ Võ Đạo để nâng cấp Kỹ Năng!",
+                    $"Visit the Skill Master in the North-West Snow Cave{distTxt} to upgrade Skills!"),
+                WorldNpcKind.DragonBlacksmith => L(
+                    $"Hãy đến Hang Đá Lửa (Đông Nam){distTxt} gặp Thợ Rèn Long Hỏa để Nâng cấp / Chế tạo Trang bị!",
+                    $"Visit the Dragon Blacksmith in the South-East Fire Cave{distTxt} to Upgrade / Craft Gear!"),
+                _ => ""
+            };
+
+            string msg = string.IsNullOrEmpty(customPrefix) ? npcInfo : $"{customPrefix} — {npcInfo}";
+            Color col = targetNpc == WorldNpcKind.SkillMaster
+                ? new Color(0.55f, 0.90f, 1.0f)
+                : (targetNpc == WorldNpcKind.DragonBlacksmith ? new Color(1.0f, 0.68f, 0.32f) : new Color(1.0f, 0.72f, 0.88f));
+            Instance.ShowToast(msg, col, 4.2f);
+        }
+
+        public static bool IsPointOverNpcUi(Vector2 guiPos)
+        {
+            if (Instance == null) return false;
+            if (Instance._activePanelNpc != WorldNpcKind.None) return true;
+            if (Instance._interactBtnVisible && Instance._interactBtnRect.Contains(guiPos)) return true;
+            return false;
+        }
+
+        public static void CloseAllNpcPanels()
+        {
+            if (Instance != null)
+                Instance._activePanelNpc = WorldNpcKind.None;
+        }
+
+        private void Awake()
+        {
+            if (Instance != null && Instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            Instance = this;
+        }
+
+        private void Start()
+        {
+            if (_player == null) _player = FindAnyObjectByType<MultiClassPlayerController>();
+            if (_stats == null) _stats = FindAnyObjectByType<PlayerStats>();
+            BuildAllNpcs();
+        }
+
+        private void OnDestroy()
+        {
+            if (Instance == this) Instance = null;
+            if (_roundRectTex != null) Destroy(_roundRectTex);
+            if (_circleTex != null) Destroy(_circleTex);
+            if (_pillTex != null) Destroy(_pillTex);
+            if (_panelGradTex != null) Destroy(_panelGradTex);
+            if (_goldGlowTex != null) Destroy(_goldGlowTex);
+            if (_selectedCardTex != null) Destroy(_selectedCardTex);
+            if (_glossyBluePillTex != null) Destroy(_glossyBluePillTex);
+            if (_glossyGoldPillTex != null) Destroy(_glossyGoldPillTex);
+            if (_glossyDarkPillTex != null) Destroy(_glossyDarkPillTex);
+            if (_glossyRedCloseTex != null) Destroy(_glossyRedCloseTex);
+            if (_woodBannerTex != null) Destroy(_woodBannerTex);
+            if (_purpleIconBoxTex != null) Destroy(_purpleIconBoxTex);
+        }
+
+        private Vector3 GetNpcWorldPos(WorldNpcKind kind)
+        {
+            for (int i = 0; i < _npcs.Count; i++)
+                if (_npcs[i].Kind == kind) return _npcs[i].WorldPos;
+
+            return kind switch
+            {
+                WorldNpcKind.SakuraMerchant => MerchantBasePos,
+                WorldNpcKind.SkillMaster => SkillMasterBasePos,
+                WorldNpcKind.DragonBlacksmith => BlacksmithBasePos,
+                _ => Vector3.zero
+            };
+        }
+
+        private float SampleSafeGroundY(Vector3 pos, float fallbackY, bool insideCave)
+        {
+            // Nếu đứng trong hang, chỉ bắn ray từ độ cao thấp (+4.5m) để không bắt nhầm lên nóc núi!
+            float rayStartOffset = insideCave ? 4.5f : 35f;
+            float rayDist = insideCave ? 12f : 70f;
+            Vector3 origin = new Vector3(pos.x, fallbackY + rayStartOffset, pos.z);
+            if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, rayDist))
+            {
+                if (!insideCave || Mathf.Abs(hit.point.y - fallbackY) <= 5.5f)
+                    return hit.point.y;
+            }
+            return fallbackY;
+        }
+
+        private void BuildAllNpcs()
+        {
+            if (_npcRoot != null)
+            {
+                Destroy(_npcRoot.gameObject);
+                _npcRoot = null;
+            }
+            _npcs.Clear();
+
+            var container = new GameObject(ContainerName);
+            container.hideFlags = HideFlags.DontSave;
+            container.transform.SetParent(transform, false);
+            _npcRoot = container.transform;
+
+            // 1. NPC Thương Nhân Anh Đào — Dưới gốc Cây Anh Đào
+            Vector3 mPos = MerchantBasePos;
+            mPos.y = SampleSafeGroundY(mPos, mPos.y, false);
+            SpawnNpc(WorldNpcKind.SakuraMerchant, "NPC_SakuraMerchant", mPos, 215f,
+                new Color(0.96f, 0.45f, 0.68f), new Color(1.0f, 0.82f, 0.30f));
+
+            // 2. NPC Sư Phụ Võ Đạo — Trong Hang Núi Tuyết (Bắc – Tây Bắc)
+            Vector3 sPos = SkillMasterBasePos;
+            sPos.y = SampleSafeGroundY(sPos, sPos.y, true);
+            SpawnNpc(WorldNpcKind.SkillMaster, "NPC_SkillMaster", sPos, 180f,
+                new Color(0.32f, 0.78f, 1.0f), new Color(0.86f, 0.96f, 1.0f));
+
+            // 3. NPC Thợ Rèn Long Hỏa — Trong Hang Đá Lửa (Đông Nam)
+            Vector3 bPos = BlacksmithBasePos;
+            bPos.y = SampleSafeGroundY(bPos, bPos.y, true);
+            SpawnNpc(WorldNpcKind.DragonBlacksmith, "NPC_DragonBlacksmith", bPos, 180f,
+                new Color(1.0f, 0.42f, 0.14f), new Color(1.0f, 0.78f, 0.24f));
+
+            // 4. Cổng Dịch Chuyển (Portal) chuẩn bị sang Map 2 (Scene mới)
+            Vector3 pPos = Map2PortalBasePos;
+            pPos.y = SampleSafeGroundY(pPos, pPos.y, false);
+            SpawnMap2Portal(pPos);
+        }
+
+        private void SpawnMap2Portal(Vector3 pos)
+        {
+            var root = new GameObject("Portal_Map2Gateway");
+            root.hideFlags = HideFlags.DontSave;
+            root.transform.SetParent(_npcRoot, false);
+            root.transform.position = pos;
+            root.transform.rotation = Quaternion.Euler(0f, 220f, 0f);
+
+            bool onMap2 = ProceduralSkyIslandMap.IsVolcanicMap2;
+            Material stoneMat = MakeLitMat(onMap2 ? new Color(0.24f, 0.22f, 0.28f) : new Color(0.20f, 0.22f, 0.30f), 0.25f, 0.15f);
+            Color runeCol = onMap2 ? new Color(1.0f, 0.56f, 0.80f) : new Color(1.0f, 0.52f, 0.16f);
+            Color vortexCol = onMap2 ? new Color(0.42f, 0.84f, 1.0f) : new Color(0.76f, 0.28f, 1.0f);
+            Material runeMat = MakeEmissiveMat(runeCol, 2.4f);
+            Material vortexMat = MakeEmissiveMat(vortexCol, 2.6f);
+
+            // Bệ đá bậc thang & vòng hào quang bệ
+            CreatePart(PrimitiveType.Cylinder, "PortalBase", root.transform, new Vector3(0f, 0.18f, 0f), new Vector3(4.8f, 0.18f, 4.8f), stoneMat);
+            var aura = CreatePart(PrimitiveType.Cylinder, "AuraRing", root.transform, new Vector3(0f, 0.38f, 0f), new Vector3(4.1f, 0.04f, 4.1f), runeMat);
+
+            // 2 Trụ đá cổ + vòm cổng trên đỉnh
+            CreatePart(PrimitiveType.Cube, "PillarL", root.transform, new Vector3(-2.1f, 2.9f, 0f), new Vector3(0.75f, 5.4f, 0.85f), stoneMat);
+            CreatePart(PrimitiveType.Cube, "PillarR", root.transform, new Vector3(2.1f, 2.9f, 0f), new Vector3(0.75f, 5.4f, 0.85f), stoneMat);
+            CreatePart(PrimitiveType.Cube, "ArchTop", root.transform, new Vector3(0f, 5.7f, 0f), new Vector3(5.2f, 0.75f, 0.95f), stoneMat);
+            CreatePart(PrimitiveType.Cube, "RuneL", root.transform, new Vector3(-2.1f, 3.0f, 0.44f), new Vector3(0.18f, 4.0f, 0.08f), runeMat);
+            CreatePart(PrimitiveType.Cube, "RuneR", root.transform, new Vector3(2.1f, 3.0f, 0.44f), new Vector3(0.18f, 4.0f, 0.08f), runeMat);
+
+            // Lõi xoáy năng lượng tím-lam đứng giữa cổng + cột sáng dẫn đường
+            var core = new GameObject("PortalVortex").transform;
+            core.SetParent(root.transform, false);
+            core.localPosition = new Vector3(0f, 2.95f, 0f);
+            CreatePart(PrimitiveType.Cylinder, "VortexDisc", core, Vector3.zero, new Vector3(3.1f, 0.06f, 3.1f), vortexMat)
+                .transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            CreatePart(PrimitiveType.Sphere, "VortexCore", core, Vector3.zero, new Vector3(0.95f, 0.95f, 0.35f), runeMat);
+            CreatePart(PrimitiveType.Cylinder, "BeaconLight", root.transform, new Vector3(0f, 9.0f, 0f), new Vector3(0.24f, 9.0f, 0.24f), MakeEmissiveMat(new Color(0.62f, 0.42f, 1.0f), 1.3f));
+
+            _npcs.Add(new NpcRuntime
+            {
+                Kind = WorldNpcKind.Map2Portal,
+                Root = root.transform,
+                BodyVisual = core,
+                AuraRing = aura.transform,
+                ToolPivot = null,
+                WorldPos = pos,
+                ThemeColor = new Color(0.68f, 0.42f, 1.0f)
+            });
+        }
+
+        private void SpawnNpc(WorldNpcKind kind, string goName, Vector3 pos, float yawDeg, Color primaryCol, Color accentCol)
+        {
+            var root = new GameObject(goName);
+            root.hideFlags = HideFlags.DontSave;
+            root.transform.SetParent(_npcRoot, false);
+            root.transform.position = pos;
+            root.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
+
+            Material robeMat = MakeLitMat(primaryCol, 0.25f, 0.2f);
+            Material accentMat = MakeLitMat(accentCol, 0.55f, 0.45f);
+            Material skinMat = MakeLitMat(new Color(0.98f, 0.84f, 0.72f), 0.15f, 0.0f);
+            Material darkMat = MakeLitMat(new Color(0.14f, 0.12f, 0.18f), 0.2f, 0.15f);
+            Material glowMat = MakeEmissiveMat(primaryCol, 2.2f);
+
+            // Vòng tròn hào quang dưới chân NPC (không collider)
+            var aura = CreatePart(PrimitiveType.Cylinder, "AuraRing", root.transform,
+                new Vector3(0f, 0.06f, 0f), new Vector3(2.8f, 0.04f, 2.8f), glowMat);
+
+            // Cột ánh sáng mảnh dịu chiếu lên trời/vòm hang để dễ thấy từ xa
+            CreatePart(PrimitiveType.Cylinder, "BeaconLight", root.transform,
+                new Vector3(0f, 4.5f, 0f), new Vector3(0.18f, 4.5f, 0.18f), MakeEmissiveMat(accentCol, 1.4f));
+
+            // Thân nhân vật Voxel 3D
+            var body = new GameObject("BodyVisual").transform;
+            body.SetParent(root.transform, false);
+
+            // Chân
+            CreatePart(PrimitiveType.Cube, "LegL", body, new Vector3(-0.22f, 0.45f, 0f), new Vector3(0.32f, 0.90f, 0.34f), darkMat);
+            CreatePart(PrimitiveType.Cube, "LegR", body, new Vector3(0.22f, 0.45f, 0f), new Vector3(0.32f, 0.90f, 0.34f), darkMat);
+            // Thân áo choàng
+            CreatePart(PrimitiveType.Cube, "Torso", body, new Vector3(0f, 1.38f, 0f), new Vector3(0.86f, 1.02f, 0.50f), robeMat);
+            CreatePart(PrimitiveType.Cube, "Sash", body, new Vector3(0f, 1.02f, 0f), new Vector3(0.90f, 0.18f, 0.54f), accentMat);
+            // Cầu vai
+            CreatePart(PrimitiveType.Cube, "ShoulderL", body, new Vector3(-0.56f, 1.72f, 0f), new Vector3(0.32f, 0.34f, 0.44f), accentMat);
+            CreatePart(PrimitiveType.Cube, "ShoulderR", body, new Vector3(0.56f, 1.72f, 0f), new Vector3(0.32f, 0.34f, 0.44f), accentMat);
+            // Tay
+            CreatePart(PrimitiveType.Cube, "ArmL", body, new Vector3(-0.56f, 1.24f, 0.08f), new Vector3(0.26f, 0.72f, 0.28f), robeMat);
+            var toolPivot = new GameObject("ToolPivot").transform;
+            toolPivot.SetParent(body, false);
+            toolPivot.localPosition = new Vector3(0.56f, 1.56f, 0.08f);
+            CreatePart(PrimitiveType.Cube, "ArmR", toolPivot, new Vector3(0f, -0.32f, 0f), new Vector3(0.26f, 0.72f, 0.28f), robeMat);
+
+            // Đầu & Mắt
+            CreatePart(PrimitiveType.Cube, "Head", body, new Vector3(0f, 2.24f, 0f), new Vector3(0.68f, 0.68f, 0.68f), skinMat);
+            CreatePart(PrimitiveType.Cube, "EyeL", body, new Vector3(-0.15f, 2.26f, 0.35f), new Vector3(0.11f, 0.09f, 0.04f), darkMat);
+            CreatePart(PrimitiveType.Cube, "EyeR", body, new Vector3(0.15f, 2.26f, 0.35f), new Vector3(0.11f, 0.09f, 0.04f), darkMat);
+
+            // Phụ kiện đặc trưng từng NPC
+            if (kind == WorldNpcKind.SakuraMerchant)
+            {
+                // Nón thương nhân viền vàng + Quầy hàng gỗ + 2 đèn lồng phát sáng
+                CreatePart(PrimitiveType.Cylinder, "HatBrim", body, new Vector3(0f, 2.62f, 0f), new Vector3(1.25f, 0.07f, 1.25f), accentMat);
+                CreatePart(PrimitiveType.Cylinder, "HatTop", body, new Vector3(0f, 2.78f, 0f), new Vector3(0.62f, 0.16f, 0.62f), robeMat);
+
+                Material woodMat = MakeLitMat(new Color(0.42f, 0.24f, 0.14f), 0.15f, 0.05f);
+                Material lanternMat = MakeEmissiveMat(new Color(1.0f, 0.78f, 0.30f), 2.5f);
+                CreatePart(PrimitiveType.Cube, "StallCounter", root.transform, new Vector3(0f, 0.55f, 1.55f), new Vector3(3.2f, 1.1f, 0.95f), woodMat);
+                CreatePart(PrimitiveType.Cube, "StallCloth", root.transform, new Vector3(0f, 1.12f, 1.55f), new Vector3(3.3f, 0.10f, 1.05f), robeMat);
+                CreatePart(PrimitiveType.Cube, "PostL", root.transform, new Vector3(-1.45f, 1.75f, 1.55f), new Vector3(0.18f, 3.5f, 0.18f), woodMat);
+                CreatePart(PrimitiveType.Cube, "PostR", root.transform, new Vector3(1.45f, 1.75f, 1.55f), new Vector3(0.18f, 3.5f, 0.18f), woodMat);
+                CreatePart(PrimitiveType.Cube, "Canopy", root.transform, new Vector3(0f, 3.55f, 1.45f), new Vector3(3.8f, 0.24f, 1.85f), robeMat);
+                CreatePart(PrimitiveType.Cube, "LanternL", root.transform, new Vector3(-1.45f, 3.05f, 2.1f), new Vector3(0.36f, 0.46f, 0.36f), lanternMat);
+                CreatePart(PrimitiveType.Cube, "LanternR", root.transform, new Vector3(1.45f, 3.05f, 2.1f), new Vector3(0.36f, 0.46f, 0.36f), lanternMat);
+            }
+            else if (kind == WorldNpcKind.SkillMaster)
+            {
+                // Râu trắng + Vương miện đạo sư + Trượng linh lực phát sáng băng lam
+                Material beardMat = MakeLitMat(new Color(0.92f, 0.95f, 1.0f), 0.1f, 0f);
+                CreatePart(PrimitiveType.Cube, "Hair", body, new Vector3(0f, 2.58f, -0.04f), new Vector3(0.74f, 0.22f, 0.74f), beardMat);
+                CreatePart(PrimitiveType.Cube, "Beard", body, new Vector3(0f, 1.86f, 0.34f), new Vector3(0.30f, 0.48f, 0.14f), beardMat);
+                CreatePart(PrimitiveType.Cylinder, "Staff", toolPivot, new Vector3(0f, -0.30f, 0.28f), new Vector3(0.10f, 1.45f, 0.10f), accentMat);
+                CreatePart(PrimitiveType.Sphere, "StaffOrb", toolPivot, new Vector3(0f, 1.18f, 0.28f), new Vector3(0.36f, 0.36f, 0.36f), glowMat);
+            }
+            else if (kind == WorldNpcKind.DragonBlacksmith)
+            {
+                // Băng trán thợ rèn + Búa rèn rực lửa + Đe sắt + Lò rèn dung nham
+                CreatePart(PrimitiveType.Cube, "Headband", body, new Vector3(0f, 2.48f, 0f), new Vector3(0.74f, 0.16f, 0.74f), robeMat);
+                CreatePart(PrimitiveType.Cylinder, "HammerHandle", toolPivot, new Vector3(0f, -0.45f, 0.38f), new Vector3(0.10f, 0.65f, 0.10f), darkMat);
+                CreatePart(PrimitiveType.Cube, "HammerHead", toolPivot, new Vector3(0f, -0.45f, 0.85f), new Vector3(0.34f, 0.34f, 0.62f), glowMat);
+
+                Material ironMat = MakeLitMat(new Color(0.24f, 0.24f, 0.28f), 0.65f, 0.75f);
+                Material magmaMat = MakeEmissiveMat(new Color(1.0f, 0.34f, 0.08f), 3.0f);
+                CreatePart(PrimitiveType.Cube, "AnvilBase", root.transform, new Vector3(1.45f, 0.42f, 1.15f), new Vector3(0.85f, 0.84f, 0.65f), ironMat);
+                CreatePart(PrimitiveType.Cube, "AnvilTop", root.transform, new Vector3(1.45f, 0.92f, 1.15f), new Vector3(1.25f, 0.24f, 0.72f), ironMat);
+                CreatePart(PrimitiveType.Cube, "ForgeStone", root.transform, new Vector3(-1.75f, 1.0f, 0.65f), new Vector3(1.65f, 2.0f, 1.45f), darkMat);
+                CreatePart(PrimitiveType.Cube, "ForgeMagma", root.transform, new Vector3(-1.75f, 0.85f, 1.25f), new Vector3(1.05f, 0.85f, 0.35f), magmaMat);
+            }
+
+            // Đèn PointLight ấm chiếu nổi bật NPC
+            var lightGo = new GameObject("NpcLight");
+            lightGo.transform.SetParent(root.transform, false);
+            lightGo.transform.localPosition = new Vector3(0f, 3.2f, 1.2f);
+            var pt = lightGo.AddComponent<Light>();
+            pt.type = LightType.Point;
+            pt.color = Color.Lerp(primaryCol, Color.white, 0.35f);
+            pt.intensity = 4.5f;
+            pt.range = 14f;
+
+            _npcs.Add(new NpcRuntime
+            {
+                Kind = kind,
+                Root = root.transform,
+                BodyVisual = body,
+                AuraRing = aura.transform,
+                ToolPivot = toolPivot,
+                WorldPos = pos,
+                ThemeColor = primaryCol
+            });
+        }
+
+        private GameObject CreatePart(PrimitiveType type, string partName, Transform parent, Vector3 localPos, Vector3 localScale, Material mat)
+        {
+            var go = GameObject.CreatePrimitive(type);
+            go.name = partName;
+            go.hideFlags = HideFlags.DontSave;
+            var col = go.GetComponent<Collider>();
+            if (col != null) Destroy(col);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localScale = localScale;
+            var mr = go.GetComponent<MeshRenderer>();
+            if (mr != null) mr.sharedMaterial = mat;
+            return go;
+        }
+
+        private Material MakeLitMat(Color color, float smoothness, float metallic)
+        {
+            Shader sh = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            var m = new Material(sh);
+            m.hideFlags = HideFlags.DontSave;
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", color);
+            else m.color = color;
+            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", smoothness);
+            if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", metallic);
+            return m;
+        }
+
+        private Material MakeEmissiveMat(Color color, float intensity)
+        {
+            Shader sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
+            var m = new Material(sh);
+            m.hideFlags = HideFlags.DontSave;
+            Color hdr = color * intensity;
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", hdr);
+            else m.color = hdr;
+            return m;
+        }
+
+        private void Update()
+        {
+            if (_toastTimer > 0f)
+                _toastTimer = Mathf.Max(0f, _toastTimer - Time.unscaledDeltaTime);
+
+            float t = Time.time;
+            WorldNpcKind closest = WorldNpcKind.None;
+            float bestDist = InteractRadius;
+
+            for (int i = 0; i < _npcs.Count; i++)
+            {
+                var n = _npcs[i];
+                if (n.BodyVisual != null)
+                {
+                    if (n.Kind == WorldNpcKind.Map2Portal)
+                        n.BodyVisual.Rotate(0f, 0f, 55f * Time.deltaTime, Space.Self);
+                    else
+                        n.BodyVisual.localPosition = new Vector3(0f, Mathf.Sin(t * 2.4f + i * 1.3f) * 0.06f, 0f);
+                }
+                if (n.AuraRing != null)
+                    n.AuraRing.Rotate(0f, 32f * Time.deltaTime, 0f, Space.Self);
+                if (n.ToolPivot != null)
+                {
+                    float swing = n.Kind == WorldNpcKind.DragonBlacksmith
+                        ? Mathf.Sin(t * 4.5f) * 22f
+                        : Mathf.Sin(t * 2.0f + i) * 8f;
+                    n.ToolPivot.localRotation = Quaternion.Euler(swing, 0f, 0f);
+                }
+
+                if (_player != null)
+                {
+                    float d = Vector3.Distance(_player.transform.position, n.WorldPos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        closest = n.Kind;
+                    }
+                }
+            }
+
+            _nearbyNpc = closest;
+
+            // Tự đóng bảng NPC nếu người chơi đi quá xa
+            if (_activePanelNpc != WorldNpcKind.None && _nearbyNpc != _activePanelNpc)
+                _activePanelNpc = WorldNpcKind.None;
+
+            // Xử lý phím New Input System (F để tương tác, ESC để đóng)
+            var kb = Keyboard.current;
+            if (kb != null)
+            {
+                if (kb.escapeKey.wasPressedThisFrame && _activePanelNpc != WorldNpcKind.None)
+                {
+                    _activePanelNpc = WorldNpcKind.None;
+                }
+                else if (kb.fKey.wasPressedThisFrame && _nearbyNpc != WorldNpcKind.None && _activePanelNpc == WorldNpcKind.None)
+                {
+                    if (_player == null || (!_player.IsWardrobeOpen && !_player.IsSkillPanelOpen))
+                        OpenNpcInteraction(_nearbyNpc);
+                }
+            }
+        }
+
+        public void OpenNpcInteraction(WorldNpcKind kind)
+        {
+            if (_stats != null) _stats.activePopup = PlayerStats.HudPopupKind.None;
+            _panelScrollPos = Vector2.zero;
+
+            if (kind == WorldNpcKind.Map2Portal)
+            {
+                _activePanelNpc = WorldNpcKind.None;
+                if (ScenePortalTransition.IsTransitioning) return;
+
+                if (ProceduralSkyIslandMap.IsVolcanicMap2)
+                {
+                    ScenePortalTransition.TravelToScene(
+                        ScenePortalTransition.SceneMap1Sakura,
+                        L("🌸 ĐẢO ANH ĐÀO — MAP 1", "🌸 SAKURA SKY ISLAND — MAP 1"),
+                        L("Đang dịch chuyển trở về Đảo Anh Đào...", "Teleporting back to Sakura Sky Island..."));
+                }
+                else
+                {
+                    ScenePortalTransition.TravelToScene(
+                        ScenePortalTransition.SceneMap2Volcanic,
+                        L("🌋 XÍCH VIÊM CỐC — MAP 2", "🌋 VOLCANIC ABYSS — MAP 2"),
+                        L("Đang mở cổng không gian tới Xích Viêm Cốc...", "Opening dimensional rift to Volcanic Abyss..."));
+                }
+                return;
+            }
+
+            if (kind == WorldNpcKind.SkillMaster)
+            {
+                _activePanelNpc = WorldNpcKind.None;
+                if (_player != null)
+                    _player.OpenSkillPanelFromNpc();
+                return;
+            }
+
+            _activePanelNpc = kind;
+            if (_player != null)
+                _player.CloseOtherPanelsForNpc();
+        }
+
+        private void ShowToast(string msg, Color col, float duration = 3.2f)
+        {
+            _toastMessage = msg;
+            _toastColor = col;
+            _toastTimer = duration;
+        }
+
+        private static string L(string vi, string en) => GameSettingsManager.L(vi, en);
+
+        private void EnsureGuiStyles()
+        {
+            if (_roundRectTex == null)
+            {
+                _roundRectTex = BuildRoundedTexture(64, 16);
+                _circleTex = BuildCircleTexture(64);
+                _pillTex = BuildRoundedTexture(64, 31);
+                _panelGradTex = BuildVerticalGradientRoundedTexture(128, 22, new Color(0.20f, 0.23f, 0.44f, 0.98f), new Color(0.09f, 0.11f, 0.25f, 0.99f));
+                _goldGlowTex = BuildRadialGlowTexture(128, new Color(1.0f, 0.84f, 0.36f, 0.92f));
+                _selectedCardTex = BuildHorizontalGradientRoundedTexture(384, 72, 16, new Color(0.24f, 0.22f, 0.34f, 0.96f), new Color(0.78f, 0.54f, 0.24f, 0.95f));
+                _glossyBluePillTex = BuildGlossyPillTexture(128, 64, new Color(0.34f, 0.72f, 1.0f, 1f), new Color(0.14f, 0.42f, 0.88f, 1f));
+                _glossyGoldPillTex = BuildGlossyPillTexture(128, 64, new Color(1.0f, 0.78f, 0.24f, 1f), new Color(0.88f, 0.46f, 0.10f, 1f));
+                _glossyDarkPillTex = BuildGlossyPillTexture(128, 64, new Color(0.24f, 0.28f, 0.50f, 0.96f), new Color(0.12f, 0.15f, 0.30f, 0.96f));
+                _glossyRedCloseTex = BuildGlossyPillTexture(64, 64, new Color(0.98f, 0.36f, 0.34f, 1f), new Color(0.76f, 0.14f, 0.16f, 1f));
+                _woodBannerTex = BuildGlossyPillTexture(128, 48, new Color(0.56f, 0.26f, 0.18f, 0.99f), new Color(0.34f, 0.13f, 0.10f, 0.99f));
+                _purpleIconBoxTex = BuildVerticalGradientRoundedTexture(96, 20, new Color(0.46f, 0.22f, 0.76f, 0.98f), new Color(0.22f, 0.10f, 0.42f, 0.99f));
+                _shopFrameTex = Resources.Load<Texture2D>("ShopUi/sakura_shop_frame");
+                _shopHeartIcon = Resources.Load<Texture2D>("ShopUi/icon_heart");
+                _shopStarIcon = Resources.Load<Texture2D>("ShopUi/icon_star");
+                _shopBoltIcon = Resources.Load<Texture2D>("ShopUi/icon_bolt");
+                _shopCartIcon = Resources.Load<Texture2D>("ShopUi/icon_cart");
+            }
+            if (_titleStyle == null)
+            {
+                _titleStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = false,
+                    clipping = TextClipping.Overflow
+                };
+            }
+            if (_labelStyle == null)
+            {
+                _labelStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleLeft,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = true
+                };
+            }
+            if (_btnStyle == null)
+            {
+                _btnStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = false,
+                    clipping = TextClipping.Overflow
+                };
+            }
+            if (_badgeStyle == null)
+            {
+                _badgeStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = false,
+                    clipping = TextClipping.Overflow
+                };
+            }
+        }
+
+        private void DrawBox(Rect r, Color col)
+        {
+            Color prev = GUI.color;
+            GUI.color = col;
+            GUI.DrawTexture(r, _roundRectTex, ScaleMode.StretchToFill, true);
+            GUI.color = prev;
+        }
+
+        private void OnGUI()
+        {
+            if (_stats != null && _stats.hideHud) return;
+            EnsureGuiStyles();
+
+            float sw = Screen.width;
+            float sh = Screen.height;
+            float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.72f, 1.35f);
+
+            // 1. Nhãn tên NPC nổi trên đầu trong không gian 3D (chỉ hiện khi không mở bảng che màn hình)
+            bool hideWorldTags = _activePanelNpc != WorldNpcKind.None
+                || (_player != null && (_player.IsWardrobeOpen || _player.IsSkillPanelOpen))
+                || (_stats != null && _stats.IsAnyPopupOpen);
+
+            if (!hideWorldTags)
+                DrawFloatingNpcNameplates(sw, sh, uiScale);
+
+            // 2. Nút Tương Tác khi đứng gần NPC
+            _interactBtnVisible = false;
+            if (!hideWorldTags && _nearbyNpc != WorldNpcKind.None)
+            {
+                float bw = 270f * uiScale;
+                float bh = 46f * uiScale;
+                _interactBtnRect = new Rect((sw - bw) * 0.5f, sh - 122f * uiScale, bw, bh);
+                _interactBtnVisible = true;
+
+                Color borderCol = _nearbyNpc == WorldNpcKind.SkillMaster
+                    ? new Color(0.40f, 0.86f, 1.0f, 0.96f)
+                    : (_nearbyNpc == WorldNpcKind.DragonBlacksmith
+                        ? new Color(1.0f, 0.54f, 0.18f, 0.96f)
+                        : new Color(1.0f, 0.76f, 0.30f, 0.96f));
+
+                DrawBox(new Rect(_interactBtnRect.x - 2f, _interactBtnRect.y - 2f, _interactBtnRect.width + 4f, _interactBtnRect.height + 4f), borderCol);
+                DrawBox(_interactBtnRect, new Color(0.08f, 0.09f, 0.22f, 0.94f));
+
+                _btnStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14.5f * uiScale));
+                GUI.color = new Color(1.0f, 0.95f, 0.80f);
+                GUI.Label(_interactBtnRect, GetInteractPromptText(_nearbyNpc), _btnStyle);
+
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(_interactBtnRect, ""))
+                    OpenNpcInteraction(_nearbyNpc);
+                GUI.color = Color.white;
+            }
+
+            // 3. Giao diện bảng Thương Nhân / Thợ Rèn khi đang mở
+            if (_activePanelNpc == WorldNpcKind.SakuraMerchant)
+                DrawMerchantWindow(sw, sh, uiScale);
+            else if (_activePanelNpc == WorldNpcKind.DragonBlacksmith)
+                DrawBlacksmithWindow(sw, sh, uiScale);
+
+            // 4. Thông báo Toast chỉ đường / kết quả giao dịch
+            if (_toastTimer > 0f && !string.IsNullOrEmpty(_toastMessage))
+            {
+                float alpha = Mathf.Clamp01(_toastTimer * 1.8f);
+                _titleStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13.5f * uiScale));
+                float tw = Mathf.Min(sw - 40f, _titleStyle.CalcSize(new GUIContent(_toastMessage)).x + 36f * uiScale);
+                float th = 38f * uiScale;
+                Rect tr = new Rect((sw - tw) * 0.5f, 86f * uiScale, tw, th);
+                DrawBox(new Rect(tr.x - 1.5f, tr.y - 1.5f, tr.width + 3f, tr.height + 3f), new Color(_toastColor.r, _toastColor.g, _toastColor.b, 0.85f * alpha));
+                DrawBox(tr, new Color(0.06f, 0.08f, 0.18f, 0.94f * alpha));
+                GUI.color = new Color(_toastColor.r, _toastColor.g, _toastColor.b, alpha);
+                GUI.Label(tr, _toastMessage, _titleStyle);
+                GUI.color = Color.white;
+            }
+        }
+
+        private void DrawFloatingNpcNameplates(float sw, float sh, float uiScale)
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return;
+
+            for (int i = 0; i < _npcs.Count; i++)
+            {
+                var n = _npcs[i];
+                float dist = _player != null ? Vector3.Distance(_player.transform.position, n.WorldPos) : 0f;
+                if (dist > 78f) continue;
+
+                Vector3 headWorld = n.WorldPos + new Vector3(0f, 3.65f, 0f);
+                Vector3 sp = cam.WorldToScreenPoint(headWorld);
+                if (sp.z <= 0.5f) continue;
+
+                float gx = sp.x;
+                float gy = sh - sp.y;
+                if (gx < -120f || gx > sw + 120f || gy < 10f || gy > sh - 10f) continue;
+
+                string title = GetNpcDisplayName(n.Kind);
+                string sub = GetNpcSubtitle(n.Kind);
+                _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.2f * uiScale));
+                float w = Mathf.Max(148f * uiScale, _badgeStyle.CalcSize(new GUIContent(title)).x + 22f * uiScale);
+                float h = 36f * uiScale;
+                Rect r = new Rect(gx - w * 0.5f, gy - h, w, h);
+
+                DrawBox(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(n.ThemeColor.r, n.ThemeColor.g, n.ThemeColor.b, 0.80f));
+                DrawBox(r, new Color(0.06f, 0.08f, 0.18f, 0.86f));
+                GUI.color = Color.Lerp(n.ThemeColor, Color.white, 0.55f);
+                GUI.Label(new Rect(r.x, r.y + 2f, r.width, 18f * uiScale), title, _badgeStyle);
+                _badgeStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.2f * uiScale));
+                GUI.color = new Color(0.86f, 0.90f, 0.98f);
+                GUI.Label(new Rect(r.x, r.y + 18f * uiScale, r.width, 16f * uiScale), $"{sub} ({Mathf.RoundToInt(dist)}m)", _badgeStyle);
+                GUI.color = Color.white;
+            }
+        }
+
+        private string GetNpcDisplayName(WorldNpcKind kind) => kind switch
+        {
+            WorldNpcKind.SakuraMerchant => L("🌸 Thương Nhân Anh Đào", "🌸 Sakura Merchant"),
+            WorldNpcKind.SkillMaster => L("❄ Sư Phụ Võ Đạo", "❄ Skill Master"),
+            WorldNpcKind.DragonBlacksmith => L("🔥 Thợ Rèn Long Hỏa", "🔥 Dragon Blacksmith"),
+            WorldNpcKind.Map2Portal => ProceduralSkyIslandMap.IsVolcanicMap2
+                ? L("🌸 Cổng Về — Đảo Anh Đào (Map 1)", "🌸 Return Portal — Map 1")
+                : L("🌀 Cổng Dịch Chuyển — Xích Viêm Cốc (Map 2)", "🌀 Portal — Volcanic Abyss (Map 2)"),
+            _ => ""
+        };
+
+        private string GetNpcSubtitle(WorldNpcKind kind) => kind switch
+        {
+            WorldNpcKind.SakuraMerchant => L("Mua & Bán Vật Phẩm", "Buy & Sell Items"),
+            WorldNpcKind.SkillMaster => L("Nâng Cấp Kỹ Năng & Cảnh Giới", "Skills & Breakthrough"),
+            WorldNpcKind.DragonBlacksmith => L("Rèn & Nâng Cấp Trang Bị", "Craft & Upgrade Gear"),
+            WorldNpcKind.Map2Portal => ProceduralSkyIslandMap.IsVolcanicMap2
+                ? L("Dịch Chuyển Về Map 1 Ngay", "Return to Map 1 Instantly")
+                : L("Dịch Chuyển Sang Map 2 Ngay", "Travel to Map 2 Instantly"),
+            _ => ""
+        };
+
+        private string GetInteractPromptText(WorldNpcKind kind) => kind switch
+        {
+            WorldNpcKind.SakuraMerchant => L("[F] Mở Cửa Hàng Anh Đào", "[F] Open Sakura Shop"),
+            WorldNpcKind.SkillMaster => L("[F] Gặp Sư Phụ Kỹ Năng", "[F] Talk to Skill Master"),
+            WorldNpcKind.DragonBlacksmith => L("[F] Mở Lò Rèn Long Hỏa", "[F] Open Dragon Forge"),
+            WorldNpcKind.Map2Portal => ProceduralSkyIslandMap.IsVolcanicMap2
+                ? L("[F] Quay Về Map 1 (Đảo Anh Đào)", "[F] Return to Map 1 (Sakura Island)")
+                : L("[F] Dịch Chuyển Sang Map 2 (Xích Viêm Cốc)", "[F] Teleport to Map 2 (Volcanic Abyss)"),
+            _ => ""
+        };
+
+        // =========================================================================
+        // 1. GIAO DIỆN CỬA HÀNG THƯƠNG NHÂN ANH ĐÀO — PHONG CÁCH NGỌC RỒNG (DRAGON BOY)
+        // =========================================================================
+        private struct DragonBoyShopItem
+        {
+            public string Name;
+            public string Tag;
+            public string Desc;
+            public int GoldPrice;
+            public int BlueDiamondPrice;
+            public bool AllowBuyFive;
+            public Texture2D Icon;
+            public string Emoji;
+            public Action<int> OnBuy;
+        }
+
+        private List<DragonBoyShopItem> BuildDragonBoyShopCatalog(int tab)
+        {
+            var list = new List<DragonBoyShopItem>();
+            if (tab == 0)
+            {
+                list.Add(new DragonBoyShopItem
+                {
+                    Name = L("Bình Hồi Phục Đại", "Grand Recovery Potion"),
+                    Tag = L("Tiêu hao • Hồi phục", "Consumable • Recovery"),
+                    Desc = L("Uống vào lập tức hồi đầy 100% HP và 100% Nội Năng.\nRất cần khi chuẩn bị đánh Boss Rồng!", "Instantly restores 100% HP and 100% Energy.\nEssential before Dragon Boss fights!"),
+                    GoldPrice = 2500,
+                    AllowBuyFive = false,
+                    Icon = _shopHeartIcon,
+                    Emoji = "❤",
+                    OnBuy = (_) =>
+                    {
+                        if (_stats == null || _stats.goldCoins < 2500) return;
+                        _stats.goldCoins -= 2500;
+                        _stats.currentHp = _stats.maxHp;
+                        _stats.currentEnergy = _stats.maxEnergy;
+                        ShowToast(L("Đã dùng Bình Hồi Phục Đại — Hồi đầy 100% HP & Nội Năng!", "Full HP & Energy restored!"), new Color(0.45f, 1.0f, 0.65f));
+                    }
+                });
+                list.Add(new DragonBoyShopItem
+                {
+                    Name = L("Linh Đan Tụ Khí", "Spirit Essence Pill"),
+                    Tag = L("Tu luyện • +2,000 Linh Lực", "Training • +2,000 Essence"),
+                    Desc = L("Hấp thụ ngay +2,000 điểm Linh Lực.\nDùng để nâng 4 Chiêu thức & Chỉ số tại Sư Phụ Hang Núi Tuyết.", "Grants +2,000 Spirit Essence immediately.\nUse at the Snow Cave Skill Master."),
+                    GoldPrice = 8000,
+                    AllowBuyFive = true,
+                    Icon = _shopStarIcon,
+                    Emoji = "✦",
+                    OnBuy = (qty) =>
+                    {
+                        int cost = 8000 * qty;
+                        if (_stats == null || _stats.goldCoins < cost) return;
+                        _stats.goldCoins -= cost;
+                        _stats.skillPoints += 2000L * qty;
+                        ShowToast(L($"Đã mua x{qty} Linh Đan: +{2000 * qty:N0} Linh Lực!", $"Purchased x{qty} Spirit Pill: +{2000 * qty:N0} Essence!"), new Color(0.55f, 0.90f, 1.0f));
+                    }
+                });
+                list.Add(new DragonBoyShopItem
+                {
+                    Name = L("Đại Linh Đan (+10,000)", "Supreme Spirit Pill (+10,000)"),
+                    Tag = L("Tu luyện cao cấp", "High-Tier Training"),
+                    Desc = L("Dược phẩm tinh luyện cộng thẳng +10,000 Linh Lực, tiết kiệm thời gian cày quái.", "Refined elixir granting +10,000 Spirit Essence directly."),
+                    GoldPrice = 36000,
+                    AllowBuyFive = true,
+                    Icon = _shopBoltIcon,
+                    Emoji = "⚡",
+                    OnBuy = (qty) =>
+                    {
+                        int cost = 36000 * qty;
+                        if (_stats == null || _stats.goldCoins < cost) return;
+                        _stats.goldCoins -= cost;
+                        _stats.skillPoints += 10000L * qty;
+                        ShowToast(L($"Đã mua x{qty} Đại Linh Đan: +{10000 * qty:N0} Linh Lực!", $"Purchased x{qty} Supreme Pill!"), new Color(0.60f, 0.94f, 1.0f));
+                    }
+                });
+            }
+            else if (tab == 1)
+            {
+                list.Add(new DragonBoyShopItem
+                {
+                    Name = L("Rương Bí Ẩn Xích Long", "Crimson Dragon Mystery Chest"),
+                    Tag = L("Trang Bị Đỏ ngẫu nhiên", "Random Mythic Gear"),
+                    Desc = L("Mở ngay 1 món Trang Bị Đỏ bất kỳ (Vũ Khí / Áo / Quần / Giày / Cánh) với chỉ số ngẫu nhiên vào Túi Đồ.", "Grants 1 random Crimson Dragon Mythic Gear piece with random stats."),
+                    GoldPrice = 35000,
+                    AllowBuyFive = false,
+                    Icon = RedLootInventory.GetIcon(RedItemKind.CrimsonDragonArmor),
+                    Emoji = "🎁",
+                    OnBuy = (_) =>
+                    {
+                        if (_stats == null || _stats.goldCoins < 35000) return;
+                        if (RedLootInventory.Items.Count >= 40)
+                        {
+                            ShowToast(L("Túi Đồ đã đầy (40/40)! Hãy bán bớt đồ dư trước.", "Bag is full (40/40)! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
+                            return;
+                        }
+                        _stats.goldCoins -= 35000;
+                        RedItemKind[] pool =
+                        {
+                            RedItemKind.CrimsonDragonGauntlets, RedItemKind.CrimsonDragonBlade, RedItemKind.CrimsonDragonOrb,
+                            RedItemKind.CrimsonDragonArmor, RedItemKind.CrimsonDragonPants, RedItemKind.CrimsonDragonBoots,
+                            RedItemKind.CrimsonDragonWings
+                        };
+                        var item = RedLootInventory.AddEquipment(pool[UnityEngine.Random.Range(0, pool.Length)]);
+                        _stats.unreadWardrobeItems++;
+                        ShowToast(L($"Mở Rương nhận: {RedLootInventory.GetItemName(item.kind)}!", $"Opened: {RedLootInventory.GetItemName(item.kind)}!"), new Color(1.0f, 0.82f, 0.32f));
+                    }
+                });
+                list.Add(new DragonBoyShopItem
+                {
+                    Name = L("Rương Vũ Khí Đúng Hệ", "Class Weapon Mythic Chest"),
+                    Tag = L("Đảm bảo đúng Hệ đang dùng", "Guaranteed Current Class"),
+                    Desc = L("Mở ra ngay Vũ Khí Đỏ tương ứng với Hệ nhân vật hiện tại của bạn (Tu La / Kiếm Thánh / Long Tộc).", "Guaranteed Mythic Weapon matching your active hero class."),
+                    BlueDiamondPrice = 300,
+                    AllowBuyFive = false,
+                    Icon = RedLootInventory.GetIcon(_player != null && _player.currentClass == HeroClass.KiemThanh ? RedItemKind.CrimsonDragonBlade : (_player != null && _player.currentClass == HeroClass.LongToc ? RedItemKind.CrimsonDragonOrb : RedItemKind.CrimsonDragonGauntlets)),
+                    Emoji = "⚔",
+                    OnBuy = (_) =>
+                    {
+                        if (_stats == null || _stats.diamonds < 300) return;
+                        if (RedLootInventory.Items.Count >= 40)
+                        {
+                            ShowToast(L("Túi Đồ đã đầy (40/40)! Hãy bán bớt đồ dư trước.", "Bag is full (40/40)! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
+                            return;
+                        }
+                        _stats.diamonds -= 300;
+                        RedItemKind wk = _player != null && _player.currentClass == HeroClass.KiemThanh
+                            ? RedItemKind.CrimsonDragonBlade
+                            : (_player != null && _player.currentClass == HeroClass.LongToc ? RedItemKind.CrimsonDragonOrb : RedItemKind.CrimsonDragonGauntlets);
+                        var item = RedLootInventory.AddEquipment(wk);
+                        _stats.unreadWardrobeItems++;
+                        ShowToast(L($"Nhận Vũ Khí Đỏ: {RedLootInventory.GetItemName(item.kind)}!", $"Received: {RedLootInventory.GetItemName(item.kind)}!"), new Color(1.0f, 0.82f, 0.32f));
+                    }
+                });
+            }
+            return list;
+        }
+
+        private void DrawPill(Rect r, Color col)
+        {
+            Color prev = GUI.color;
+            GUI.color = col;
+            if (r.width <= r.height + 1f)
+            {
+                GUI.DrawTexture(r, _circleTex, ScaleMode.StretchToFill, true);
+            }
+            else
+            {
+                float d = r.height;
+                float rad = d * 0.5f;
+                GUI.DrawTexture(new Rect(r.x, r.y, d, d), _circleTex, ScaleMode.StretchToFill, true);
+                GUI.DrawTexture(new Rect(r.xMax - d, r.y, d, d), _circleTex, ScaleMode.StretchToFill, true);
+                GUI.DrawTexture(new Rect(r.x + rad, r.y, r.width - d, d), Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            }
+            GUI.color = prev;
+        }
+
+        private void DrawMerchantWindow(float sw, float sh, float uiScale)
+        {
+            // Nền tối dịu ngoài cửa sổ
+            DrawBox(new Rect(0f, 0f, sw, sh), new Color(0.02f, 0.02f, 0.07f, 0.56f));
+
+            // Giữ đúng 100% tỉ lệ khung ảnh mẫu sakura_shop_frame.png (997 x 660 -> aspect = 1.5106)
+            const float frameAspect = 997f / 660f;
+            float h = Mathf.Min(sh * 0.88f, 610f * uiScale);
+            float w = h * frameAspect;
+            if (w > sw * 0.92f)
+            {
+                w = sw * 0.92f;
+                h = w / frameAspect;
+            }
+            float rx = (sw - w) * 0.5f;
+            float ry = (sh - h) * 0.50f;
+            _activeWindowRect = new Rect(rx, ry, w, h);
+            float k = h / 660f; // Tỉ lệ chuẩn hóa theo khung ảnh gốc
+
+            // Vẽ toàn bộ khung Sakura Shop 2D vẽ tay 100% chuẩn ảnh mẫu
+            if (_shopFrameTex != null)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(_activeWindowRect, _shopFrameTex, ScaleMode.StretchToFill, true);
+            }
+            else
+            {
+                DrawBox(new Rect(rx - 2.5f, ry - 2.5f, w + 5f, h + 5f), new Color(0.98f, 0.82f, 0.42f, 0.98f));
+                GUI.color = Color.white;
+                GUI.DrawTexture(_activeWindowRect, _panelGradTex, ScaleMode.StretchToFill, true);
+            }
+
+            // 1. Tiêu đề nằm chính giữa bảng gỗ hoa anh đào + icon xe đẩy trắng sắc nét
+            Rect titleRect = new Rect(rx + w * 0.21f, ry + h * 0.024f, w * 0.58f, h * 0.088f);
+            string titleTxt = L("CỬA HÀNG ANH ĐÀO — MUA & BÁN", "SAKURA SHOP — BUY & SELL");
+            _titleStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(25f * k));
+            float tTextW = _titleStyle.CalcSize(new GUIContent(titleTxt)).x;
+            float cartS = 28f * k;
+            float titleTotalW = (_shopCartIcon != null ? cartS + 10f * k : 0f) + tTextW;
+            float txStart = titleRect.x + (titleRect.width - titleTotalW) * 0.5f;
+            if (_shopCartIcon != null)
+            {
+                GUI.color = new Color(1.0f, 0.96f, 0.88f);
+                GUI.DrawTexture(new Rect(txStart, titleRect.y + (titleRect.height - cartS) * 0.5f, cartS, cartS), _shopCartIcon, ScaleMode.ScaleToFit, true);
+                txStart += cartS + 10f * k;
+            }
+            GUI.color = new Color(1.0f, 0.96f, 0.86f);
+            _titleStyle.alignment = TextAnchor.MiddleLeft;
+            GUI.Label(new Rect(txStart, titleRect.y, tTextW + 10f, titleRect.height), titleTxt, _titleStyle);
+            _titleStyle.alignment = TextAnchor.MiddleCenter;
+
+            // 2. Nút đóng X đỏ bóng viền trắng góc trên phải (khớp vị trí ảnh mẫu)
+            float closeS = 44f * k;
+            Rect closeRect = new Rect(rx + w * 0.920f, ry + h * 0.072f, closeS, closeS);
+            DrawBox(new Rect(closeRect.x - 2.2f, closeRect.y - 2.2f, closeS + 4.4f, closeS + 4.4f), new Color(1.0f, 0.96f, 0.96f, 0.98f));
+            GUI.color = Color.white;
+            GUI.DrawTexture(closeRect, _glossyRedCloseTex, ScaleMode.StretchToFill, true);
+            _btnStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(20f * k));
+            GUI.color = Color.white;
+            GUI.Label(closeRect, "✕", _btnStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(closeRect, "")) _activePanelNpc = WorldNpcKind.None;
+            GUI.color = Color.white;
+
+            // 3. Thanh tiền tệ dạng viên thuốc bo tròn 2 đầu chuẩn ảnh mẫu — CHỈ HIỂN THỊ Gold | Blue Diamonds (bỏ Dragon Orbs!)
+            if (_stats != null)
+            {
+                Texture2D gTex = RedLootInventory.GetGoldCoinIcon();
+                Texture2D bTex = RedLootInventory.GetBlueDiamondIcon();
+                string goldStr = L($"Vàng: {_stats.goldCoins:N0}", $"Gold: {_stats.goldCoins:N0}");
+                string diaStr = L($"Kim Cương: {_stats.diamonds:N0}", $"Blue Diamonds: {_stats.diamonds:N0}");
+
+                _badgeStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(15.5f * k));
+                float icoS = 22f * k;
+                float gTextW = _badgeStyle.CalcSize(new GUIContent(goldStr)).x;
+                float dTextW = _badgeStyle.CalcSize(new GUIContent(diaStr)).x;
+                float sidePad = 24f * k;
+                float midGap = 28f * k;
+                float contentW = (icoS + 6f * k + gTextW) + midGap + (icoS + 6f * k + dTextW);
+                float curPillW = Mathf.Min(w * 0.74f, Mathf.Max(w * 0.44f, contentW + sidePad * 2f));
+                float curPillH = h * 0.058f;
+                Rect curPillRect = new Rect(rx + (w - curPillW) * 0.5f, ry + h * 0.127f, curPillW, curPillH);
+
+                DrawPill(new Rect(curPillRect.x - 1.5f, curPillRect.y - 1.5f, curPillRect.width + 3f, curPillRect.height + 3f), new Color(0.96f, 0.80f, 0.38f, 0.62f));
+                DrawPill(curPillRect, new Color(0.06f, 0.07f, 0.16f, 0.96f));
+
+                float cx = curPillRect.x + (curPillRect.width - contentW) * 0.5f;
+                float cy = curPillRect.y;
+
+                // Mục 1: Gold
+                if (gTex != null)
+                {
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(new Rect(cx, cy + (curPillH - icoS) * 0.5f, icoS, icoS), gTex, ScaleMode.ScaleToFit, true);
+                }
+                cx += icoS + 6f * k;
+                _badgeStyle.alignment = TextAnchor.MiddleLeft;
+                GUI.color = new Color(1.0f, 0.90f, 0.46f);
+                GUI.Label(new Rect(cx, cy, gTextW + 6f, curPillH), goldStr, _badgeStyle);
+                cx += gTextW + midGap * 0.5f;
+
+                // Vạch phân cách | mảnh chính giữa
+                GUI.color = new Color(0.85f, 0.86f, 0.95f, 0.48f);
+                GUI.DrawTexture(new Rect(cx, cy + 7f * k, 1.4f, curPillH - 14f * k), Texture2D.whiteTexture);
+                cx += midGap * 0.5f;
+
+                // Mục 2: Blue Diamonds
+                if (bTex != null)
+                {
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(new Rect(cx, cy + (curPillH - icoS) * 0.5f, icoS, icoS), bTex, ScaleMode.ScaleToFit, true);
+                }
+                cx += icoS + 6f * k;
+                GUI.color = new Color(1.0f, 0.94f, 0.72f);
+                GUI.Label(new Rect(cx, cy, dTextW + 6f, curPillH), diaStr, _badgeStyle);
+                _badgeStyle.alignment = TextAnchor.MiddleCenter;
+                GUI.color = Color.white;
+            }
+
+            // 4. 3 Tab viên thuốc bóng bẩy nổi khối nằm đúng vùng đỉnh khung (Items | Chests | Sell Spare)
+            float tabY = ry + h * 0.200f;
+            float tabH = h * 0.074f;
+            float tabGap = w * 0.018f;
+            float tabTotalW = w * 0.745f;
+            float tabStartX = rx + (w - tabTotalW) * 0.5f;
+            float tabW = (tabTotalW - tabGap * 2f) / 3f;
+
+            DrawSakuraPillTab(new Rect(tabStartX, tabY, tabW, tabH), L("Vật Phẩm", "Items"), _merchantTab == 0, k, () => { _merchantTab = 0; _merchantSelectedIndex = 0; _panelScrollPos = Vector2.zero; });
+            DrawSakuraPillTab(new Rect(tabStartX + tabW + tabGap, tabY, tabW, tabH), L("Rương", "Chests"), _merchantTab == 1, k, () => { _merchantTab = 1; _merchantSelectedIndex = 0; _panelScrollPos = Vector2.zero; });
+            DrawSakuraPillTab(new Rect(tabStartX + (tabW + tabGap) * 2f, tabY, tabW, tabH), L("Bán Đồ Dư", "Sell Spare"), _merchantTab == 2, k, () => { _merchantTab = 2; _merchantSelectedIndex = 0; _panelScrollPos = Vector2.zero; });
+
+            // 5. Cột trái & Cột phải khớp lọt lòng 2 khung mảnh có sẵn trong sakura_shop_frame.png!
+            Rect leftRect = new Rect(rx + w * 0.050f, ry + h * 0.326f, w * 0.464f, h * 0.556f);
+            Rect rightRect = new Rect(rx + w * 0.554f, ry + h * 0.316f, w * 0.402f, h * 0.628f);
+
+            if (_merchantTab == 2)
+                DrawDragonBoySellSplit(leftRect, rightRect, k * 1.12f);
+            else
+                DrawDragonBoyBuySplit(leftRect, rightRect, k * 1.12f);
+
+            GUI.color = Color.white;
+        }
+
+        private void DrawCurrencyInlineSegment(Rect r, Texture2D icon, float icoS, string text, Color textCol)
+        {
+            float tx = r.x + 12f;
+            if (icon != null)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(tx, r.y + (r.height - icoS) * 0.5f, icoS, icoS), icon, ScaleMode.ScaleToFit, true);
+                tx += icoS + 5f;
+            }
+            GUI.color = textCol;
+            _badgeStyle.alignment = TextAnchor.MiddleLeft;
+            GUI.Label(new Rect(tx, r.y, r.xMax - tx - 6f, r.height), text, _badgeStyle);
+            _badgeStyle.alignment = TextAnchor.MiddleCenter;
+        }
+
+        private void DrawSakuraPillTab(Rect r, string label, bool selected, float uiScale, Action onClick)
+        {
+            if (selected)
+            {
+                DrawPill(new Rect(r.x - 3f, r.y - 3f, r.width + 6f, r.height + 6f), new Color(1.0f, 0.86f, 0.36f, 0.42f));
+                DrawPill(new Rect(r.x - 1.5f, r.y - 1.5f, r.width + 3f, r.height + 3f), new Color(1.0f, 0.94f, 0.64f, 0.98f));
+                GUI.color = Color.white;
+                GUI.DrawTexture(r, _glossyGoldPillTex, ScaleMode.StretchToFill, true);
+            }
+            else
+            {
+                DrawPill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(0.46f, 0.52f, 0.78f, 0.48f));
+                GUI.color = Color.white;
+                GUI.DrawTexture(r, _glossyDarkPillTex, ScaleMode.StretchToFill, true);
+            }
+
+            _btnStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14f * uiScale));
+            GUI.color = selected ? Color.white : new Color(0.84f, 0.88f, 0.98f);
+            GUI.Label(r, label, _btnStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(r, "")) onClick?.Invoke();
+            GUI.color = Color.white;
+        }
+
+        private void DrawDragonBoyBuySplit(Rect leftRect, Rect rightRect, float uiScale)
+        {
+            var catalog = BuildDragonBoyShopCatalog(_merchantTab);
+            if (catalog.Count == 0) return;
+            _merchantSelectedIndex = Mathf.Clamp(_merchantSelectedIndex, 0, catalog.Count - 1);
+
+            // Cột trái: Vẽ trực tiếp bên trong khung mảnh có sẵn của sakura_shop_frame.png
+            float rowH = 74f * uiScale;
+            float gap = 10f * uiScale;
+            float pad = 8f * uiScale;
+            Rect innerView = new Rect(leftRect.x + pad, leftRect.y + pad, leftRect.width - pad * 2f, leftRect.height - pad * 2f);
+            Rect contentRect = new Rect(0f, 0f, innerView.width - 10f, catalog.Count * (rowH + gap));
+
+            Texture2D goldTex = RedLootInventory.GetGoldCoinIcon();
+            Texture2D blueTex = RedLootInventory.GetBlueDiamondIcon();
+
+            _panelScrollPos = GUI.BeginScrollView(innerView, _panelScrollPos, contentRect);
+            for (int i = 0; i < catalog.Count; i++)
+            {
+                var item = catalog[i];
+                bool sel = (i == _merchantSelectedIndex);
+                Rect r = new Rect(8f, i * (rowH + gap) + 5f, contentRect.width - 16f, rowH - 8f);
+
+                if (sel)
+                {
+                    DrawBox(new Rect(r.x - 4f, r.y - 4f, r.width + 8f, r.height + 8f), new Color(1.0f, 0.86f, 0.38f, 0.34f));
+                    DrawBox(new Rect(r.x - 1.8f, r.y - 1.8f, r.width + 3.6f, r.height + 3.6f), new Color(1.0f, 0.90f, 0.48f, 0.98f));
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(r, _selectedCardTex, ScaleMode.StretchToFill, true);
+                }
+                else
+                {
+                    DrawBox(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(0.40f, 0.46f, 0.68f, 0.42f));
+                    DrawBox(r, new Color(0.18f, 0.21f, 0.38f, 0.90f));
+                }
+
+                float icoS = rowH - 22f * uiScale;
+                Rect icoR = new Rect(r.x + 10f * uiScale, r.y + (r.height - icoS) * 0.5f, icoS, icoS);
+                DrawBox(new Rect(icoR.x - 1.5f, icoR.y - 1.5f, icoS + 3f, icoS + 3f), sel ? new Color(1.0f, 0.88f, 0.42f, 0.98f) : new Color(0.72f, 0.64f, 0.46f, 0.65f));
+                DrawBox(icoR, new Color(0.12f, 0.14f, 0.28f, 0.96f));
+                if (item.Icon != null)
+                {
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(new Rect(icoR.x + 4f, icoR.y + 4f, icoR.width - 8f, icoR.height - 8f), item.Icon, ScaleMode.ScaleToFit, true);
+                }
+                else
+                {
+                    _titleStyle.fontSize = Mathf.Max(20, Mathf.RoundToInt(25f * uiScale));
+                    GUI.color = new Color(1.0f, 0.86f, 0.26f);
+                    GUI.Label(icoR, item.Emoji, _titleStyle);
+                }
+
+                float tx = icoR.xMax + 14f * uiScale;
+                float tw = r.width - (tx - r.x) - 10f * uiScale;
+                _labelStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14.2f * uiScale));
+                GUI.color = Color.white;
+                GUI.Label(new Rect(tx, r.y + 11f * uiScale, tw, 24f * uiScale), item.Name, _labelStyle);
+
+                float pIcoS = 16f * uiScale;
+                float py = r.y + 39f * uiScale;
+                Texture2D pTex = item.BlueDiamondPrice > 0 ? blueTex : goldTex;
+                if (pTex != null)
+                {
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(new Rect(tx, py + 2f, pIcoS, pIcoS), pTex, ScaleMode.ScaleToFit, true);
+                }
+                string priceStr = item.BlueDiamondPrice > 0
+                    ? L($"{item.BlueDiamondPrice:N0} KC Xanh", $"{item.BlueDiamondPrice:N0} Diamonds")
+                    : L($"{item.GoldPrice:N0} Vàng", $"{item.GoldPrice:N0} Gold");
+                _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.2f * uiScale));
+                GUI.color = item.BlueDiamondPrice > 0 ? new Color(0.58f, 0.96f, 1.0f) : new Color(1.0f, 0.88f, 0.36f);
+                GUI.Label(new Rect(tx + pIcoS + 6f * uiScale, py, tw - pIcoS - 6f, 22f * uiScale), priceStr, _labelStyle);
+
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(r, "")) _merchantSelectedIndex = i;
+                GUI.color = Color.white;
+            }
+            GUI.EndScrollView();
+
+            // Cột phải: Vẽ trực tiếp bên trong khung phải có sẵn của sakura_shop_frame.png
+            var cur = catalog[_merchantSelectedIndex];
+            float rx = rightRect.x + 18f * uiScale;
+            float rw = rightRect.width - 36f * uiScale;
+            float ry = rightRect.y + 20f * uiScale;
+
+            // Hào quang vàng xoay tỏa mềm phía sau khung icon tím nổi khối
+            float bigIco = 76f * uiScale;
+            Vector2 bigCenter = new Vector2(rightRect.x + rightRect.width * 0.5f, ry + bigIco * 0.5f);
+            float glowS = bigIco * 2.10f;
+            GUI.color = new Color(1f, 1f, 1f, 0.75f + 0.14f * Mathf.Sin(Time.time * 3.2f));
+            GUI.DrawTexture(new Rect(bigCenter.x - glowS * 0.5f, bigCenter.y - glowS * 0.5f, glowS, glowS), _goldGlowTex, ScaleMode.ScaleToFit, true);
+            GUI.color = Color.white;
+
+            Rect bigIcoR = new Rect(bigCenter.x - bigIco * 0.5f, ry, bigIco, bigIco);
+            DrawBox(new Rect(bigIcoR.x - 2.8f, bigIcoR.y - 2.8f, bigIco + 5.6f, bigIco + 5.6f), new Color(1.0f, 0.86f, 0.42f, 0.98f));
+            GUI.color = Color.white;
+            GUI.DrawTexture(bigIcoR, _purpleIconBoxTex, ScaleMode.StretchToFill, true);
+            if (cur.Icon != null)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(bigIcoR.x + 6f, bigIcoR.y + 6f, bigIco - 12f, bigIco - 12f), cur.Icon, ScaleMode.ScaleToFit, true);
+            }
+            else
+            {
+                _titleStyle.fontSize = Mathf.Max(28, Mathf.RoundToInt(36f * uiScale));
+                GUI.color = new Color(1.0f, 0.88f, 0.24f);
+                GUI.Label(bigIcoR, cur.Emoji, _titleStyle);
+            }
+
+            // Tên món vàng kem lớn căn giữa
+            ry += bigIco + 14f * uiScale;
+            _titleStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(17.5f * uiScale));
+            GUI.color = new Color(1.0f, 0.95f, 0.68f);
+            GUI.Label(new Rect(rx, ry, rw, 26f * uiScale), cur.Name, _titleStyle);
+
+            // Nhãn Tag viên thuốc tím có 2 ngôi sao ✦ ... ✦
+            ry += 28f * uiScale;
+            string tagTxt = $"✦   {cur.Tag}   ✦";
+            _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.6f * uiScale));
+            float tagW = Mathf.Min(rw, _badgeStyle.CalcSize(new GUIContent(tagTxt)).x + 30f * uiScale);
+            Rect tagR = new Rect(rightRect.x + (rightRect.width - tagW) * 0.5f, ry, tagW, 25f * uiScale);
+            DrawPill(tagR, new Color(0.36f, 0.24f, 0.62f, 0.95f));
+            GUI.color = new Color(0.95f, 0.90f, 1.0f);
+            GUI.Label(tagR, tagTxt, _badgeStyle);
+
+            // Mô tả căn trái gọn gàng (chuẩn bố cục ảnh mẫu)
+            ry += 34f * uiScale;
+            _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.2f * uiScale));
+            GUI.color = new Color(0.88f, 0.92f, 0.99f);
+            GUI.Label(new Rect(rx + 6f, ry, rw - 12f, 76f * uiScale), cur.Desc, _labelStyle);
+
+            // Đường kẻ ngang mờ + viên thoi vàng ◆ ở giữa
+            float btnH = 44f * uiScale;
+            float btnY = rightRect.yMax - btnH - 18f * uiScale;
+            float sepY = btnY - 46f * uiScale;
+            GUI.color = new Color(0.88f, 0.76f, 0.42f, 0.32f);
+            GUI.DrawTexture(new Rect(rx + 8f, sepY, rw - 16f, 1.2f), Texture2D.whiteTexture);
+            GUI.color = new Color(1.0f, 0.86f, 0.42f, 0.96f);
+            _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.5f * uiScale));
+            GUI.Label(new Rect(rightRect.x + rightRect.width * 0.5f - 10f, sepY - 9f, 20f, 18f), "◆", _badgeStyle);
+
+            // Dòng Giá căn giữa có icon xu vàng / kim cương thật ngay giữa!
+            string priceLblPrefix = L("Giá:", "Price:");
+            string priceNum = cur.BlueDiamondPrice > 0
+                ? L($"{cur.BlueDiamondPrice:N0} KC Xanh", $"{cur.BlueDiamondPrice:N0} Diamonds")
+                : L($"{cur.GoldPrice:N0} Vàng", $"{cur.GoldPrice:N0} Gold");
+            _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(13.8f * uiScale));
+            float preW = _titleStyle.CalcSize(new GUIContent(priceLblPrefix)).x;
+            float numW = _titleStyle.CalcSize(new GUIContent(priceNum)).x;
+            float pIcoSize = 18f * uiScale;
+            float totalPriceW = preW + 8f + pIcoSize + 5f + numW;
+            float pxStart = rightRect.x + (rightRect.width - totalPriceW) * 0.5f;
+            float pyPrice = btnY - 32f * uiScale;
+
+            GUI.color = new Color(0.92f, 0.94f, 1.0f);
+            GUI.Label(new Rect(pxStart, pyPrice, preW + 4f, 24f * uiScale), priceLblPrefix, _titleStyle);
+            Texture2D curPTex = cur.BlueDiamondPrice > 0 ? blueTex : goldTex;
+            if (curPTex != null)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(pxStart + preW + 6f, pyPrice + (24f * uiScale - pIcoSize) * 0.5f, pIcoSize, pIcoSize), curPTex, ScaleMode.ScaleToFit, true);
+            }
+            GUI.color = cur.BlueDiamondPrice > 0 ? new Color(0.58f, 0.96f, 1.0f) : new Color(1.0f, 0.90f, 0.44f);
+            GUI.Label(new Rect(pxStart + preW + 6f + pIcoSize + 5f, pyPrice, numW + 6f, 24f * uiScale), priceNum, _titleStyle);
+
+            bool can1 = cur.BlueDiamondPrice > 0
+                ? (_stats != null && _stats.diamonds >= cur.BlueDiamondPrice)
+                : (_stats != null && _stats.goldCoins >= cur.GoldPrice);
+
+            if (cur.AllowBuyFive)
+            {
+                bool can5 = _stats != null && _stats.goldCoins >= cur.GoldPrice * 5;
+                float bw = (rw - 14f * uiScale) * 0.5f;
+                DrawSakuraPillActionBtn(new Rect(rx, btnY, bw, btnH), L("MUA x1", "BUY x1"), can1, true, uiScale, () => cur.OnBuy?.Invoke(1));
+                DrawSakuraPillActionBtn(new Rect(rx + bw + 14f * uiScale, btnY, bw, btnH), L("MUA x5", "BUY x5"), can5, false, uiScale, () => cur.OnBuy?.Invoke(5));
+            }
+            else
+            {
+                DrawSakuraPillActionBtn(new Rect(rx + rw * 0.12f, btnY, rw * 0.76f, btnH), L("MUA NGAY", "BUY NOW"), can1, false, uiScale, () => cur.OnBuy?.Invoke(1));
+            }
+        }
+
+        private void DrawDragonBoySellSplit(Rect leftRect, Rect rightRect, float uiScale)
+        {
+            // CHỈ HIỆN TRANG BỊ CHƯA MẶC — ẨN TUYỆT ĐỐI TOÀN BỘ ĐỒ ĐANG MẶC TRÊN NGƯỜI!
+            var items = RedLootInventory.Items;
+            var sellables = new List<RedItemInstance>();
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i] != null && !RedLootInventory.IsEquipped(items[i].uid))
+                    sellables.Add(items[i]);
+            }
+
+            if (sellables.Count == 0)
+            {
+                _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(13.5f * uiScale));
+                GUI.color = new Color(0.78f, 0.84f, 0.94f);
+                GUI.Label(leftRect, L("Không có trang bị chưa mặc để bán.\n(Đồ đang mặc trên người được ẩn an toàn)", "No unequipped items to sell.\n(Equipped gear is safely hidden)"), _titleStyle);
+                return;
+            }
+
+            _merchantSelectedIndex = Mathf.Clamp(_merchantSelectedIndex, 0, sellables.Count - 1);
+
+            float rowH = 72f * uiScale;
+            float gap = 9f * uiScale;
+            float pad = 12f * uiScale;
+            Rect innerView = new Rect(leftRect.x + pad, leftRect.y + pad, leftRect.width - pad * 2f, leftRect.height - pad * 2f);
+            Rect contentRect = new Rect(0f, 0f, innerView.width - 10f, sellables.Count * (rowH + gap));
+
+            _panelScrollPos = GUI.BeginScrollView(innerView, _panelScrollPos, contentRect);
+            for (int i = 0; i < sellables.Count; i++)
+            {
+                var it = sellables[i];
+                bool sel = (i == _merchantSelectedIndex);
+                RedLootInventory.GetTradeSellValue(it, out int gVal, out int dVal);
+                Rect r = new Rect(8f, i * (rowH + gap) + 5f, contentRect.width - 16f, rowH - 8f);
+
+                if (sel)
+                {
+                    DrawBox(new Rect(r.x - 3f, r.y - 3f, r.width + 6f, r.height + 6f), new Color(1.0f, 0.86f, 0.38f, 0.32f));
+                    DrawBox(new Rect(r.x - 1.8f, r.y - 1.8f, r.width + 3.6f, r.height + 3.6f), new Color(1.0f, 0.90f, 0.48f, 0.98f));
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(r, _selectedCardTex, ScaleMode.StretchToFill, true);
+                }
+                else
+                {
+                    DrawBox(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(0.40f, 0.46f, 0.68f, 0.42f));
+                    DrawBox(r, new Color(0.18f, 0.21f, 0.38f, 0.90f));
+                }
+
+                float icoS = rowH - 18f * uiScale;
+                Rect icoR = new Rect(r.x + 9f * uiScale, r.y + (r.height - icoS) * 0.5f, icoS, icoS);
+                DrawBox(icoR, new Color(0.11f, 0.09f, 0.20f, 0.95f));
+                Texture2D tex = RedLootInventory.GetIcon(it.kind);
+                if (tex != null)
+                {
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(new Rect(icoR.x + 3f, icoR.y + 3f, icoR.width - 6f, icoR.height - 6f), tex, ScaleMode.ScaleToFit, true);
+                }
+
+                float tx = icoR.xMax + 12f * uiScale;
+                float tw = r.width - (tx - r.x) - 8f * uiScale;
+                _labelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13.2f * uiScale));
+                GUI.color = it.rarity == GearRarity.Red ? Color.white : RedLootInventory.GetRarityColor(it.rarity);
+                GUI.Label(new Rect(tx, r.y + 9f * uiScale, tw, 22f * uiScale), $"{RedLootInventory.GetItemDisplayName(it)} ★{it.stars}", _labelStyle);
+
+                _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.6f * uiScale));
+                GUI.color = new Color(1.0f, 0.88f, 0.36f);
+                string valStr = dVal > 0 ? L($"+{gVal:N0} Vàng  •  +{dVal} Châu", $"+{gVal:N0} Gold  •  +{dVal} Orbs") : L($"+{gVal:N0} Vàng", $"+{gVal:N0} Gold");
+                GUI.Label(new Rect(tx, r.y + 36f * uiScale, tw, 20f * uiScale), valStr, _labelStyle);
+
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(r, "")) _merchantSelectedIndex = i;
+                GUI.color = Color.white;
+            }
+            GUI.EndScrollView();
+
+            // Cột phải: Chi tiết món đang chọn để bán
+            var selIt = sellables[_merchantSelectedIndex];
+            RedLootInventory.GetTradeSellValue(selIt, out int sellGold, out int sellDia);
+            float rx = rightRect.x + 18f * uiScale;
+            float rw = rightRect.width - 36f * uiScale;
+            float ry = rightRect.y + 20f * uiScale;
+
+            float bigIco = 76f * uiScale;
+            Vector2 bigCenter = new Vector2(rightRect.x + rightRect.width * 0.5f, ry + bigIco * 0.5f);
+            float glowS = bigIco * 1.95f;
+            GUI.color = new Color(1f, 1f, 1f, 0.68f);
+            GUI.DrawTexture(new Rect(bigCenter.x - glowS * 0.5f, bigCenter.y - glowS * 0.5f, glowS, glowS), _goldGlowTex, ScaleMode.ScaleToFit, true);
+            GUI.color = Color.white;
+
+            Rect bigIcoR = new Rect(bigCenter.x - bigIco * 0.5f, ry, bigIco, bigIco);
+            Color selRarityCol = selIt.rarity == GearRarity.Red ? new Color(1.0f, 0.62f, 0.30f, 0.98f) : RedLootInventory.GetRarityColor(selIt.rarity);
+            DrawBox(new Rect(bigIcoR.x - 2.8f, bigIcoR.y - 2.8f, bigIco + 5.6f, bigIco + 5.6f), selRarityCol);
+            GUI.color = Color.white;
+            GUI.DrawTexture(bigIcoR, _purpleIconBoxTex, ScaleMode.StretchToFill, true);
+            Texture2D selTex = RedLootInventory.GetIcon(selIt.kind);
+            if (selTex != null)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(bigIcoR.x + 5f, bigIcoR.y + 5f, bigIco - 10f, bigIco - 10f), selTex, ScaleMode.ScaleToFit, true);
+            }
+
+            ry += bigIco + 14f * uiScale;
+            _titleStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(16.5f * uiScale));
+            GUI.color = selIt.rarity == GearRarity.Red ? new Color(1.0f, 0.94f, 0.64f) : selRarityCol;
+            GUI.Label(new Rect(rx, ry, rw, 26f * uiScale), $"{RedLootInventory.GetItemDisplayName(selIt)} ★{selIt.stars}", _titleStyle);
+
+            ry += 28f * uiScale;
+            string clsTag = $"✦   {RedLootInventory.GetClassRequirementTag(selIt.kind)}   ✦";
+            _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.6f * uiScale));
+            float tagW = Mathf.Min(rw, _badgeStyle.CalcSize(new GUIContent(clsTag)).x + 30f * uiScale);
+            Rect tagR = new Rect(rightRect.x + (rightRect.width - tagW) * 0.5f, ry, tagW, 25f * uiScale);
+            DrawPill(tagR, new Color(0.36f, 0.24f, 0.62f, 0.95f));
+            GUI.color = new Color(0.95f, 0.90f, 1.0f);
+            GUI.Label(tagR, clsTag, _badgeStyle);
+
+            ry += 34f * uiScale;
+            _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.2f * uiScale));
+            GUI.color = new Color(0.88f, 0.92f, 0.99f);
+            GUI.Label(new Rect(rx + 6f, ry, rw - 12f, 76f * uiScale), RedLootInventory.GetItemStatSummary(selIt), _labelStyle);
+
+            float btnH = 44f * uiScale;
+            float btnY = rightRect.yMax - btnH - 18f * uiScale;
+            string recvStr = sellDia > 0
+                ? L($"Thu về: +{sellGold:N0} Vàng & +{sellDia} Pháp Châu", $"Receive: +{sellGold:N0} Gold & +{sellDia} Orbs")
+                : L($"Thu về: +{sellGold:N0} Xu Vàng", $"Receive: +{sellGold:N0} Gold");
+            _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(13.5f * uiScale));
+            GUI.color = new Color(1.0f, 0.90f, 0.42f);
+            GUI.Label(new Rect(rx, btnY - 32f * uiScale, rw, 24f * uiScale), recvStr, _titleStyle);
+
+            string uidCopy = selIt.uid;
+            DrawSakuraPillActionBtn(new Rect(rx + rw * 0.10f, btnY, rw * 0.80f, btnH), L("BÁN MÓN NÀY", "SELL THIS ITEM"), true, false, uiScale, () =>
+            {
+                if (_stats != null && RedLootInventory.TrySellOrTradeItem(uidCopy, _stats, out int g, out int d))
+                {
+                    ShowToast(L($"Đã bán nhận +{g:N0} Xu Vàng" + (d > 0 ? $" & +{d} Xích Long Pháp Châu!" : "!"),
+                        $"Sold for +{g:N0} Gold" + (d > 0 ? $" & +{d} Crimson Dragon Orbs!" : "!")), new Color(1.0f, 0.86f, 0.34f));
+                }
+            });
+        }
+
+        private void DrawSakuraPillActionBtn(Rect r, string label, bool interactable, bool isBlueStyle, float uiScale, Action onClick)
+        {
+            if (interactable)
+            {
+                Color borderCol = isBlueStyle ? new Color(0.68f, 0.90f, 1.0f, 0.98f) : new Color(1.0f, 0.92f, 0.56f, 0.98f);
+                DrawPill(new Rect(r.x - 2f, r.y - 2f, r.width + 4f, r.height + 4f), borderCol);
+                GUI.color = Color.white;
+                GUI.DrawTexture(r, isBlueStyle ? _glossyBluePillTex : _glossyGoldPillTex, ScaleMode.StretchToFill, true);
+            }
+            else
+            {
+                DrawPill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(0.36f, 0.38f, 0.48f, 0.55f));
+                DrawPill(r, new Color(0.18f, 0.20f, 0.28f, 0.88f));
+            }
+            _btnStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14.5f * uiScale));
+            GUI.color = interactable ? Color.white : new Color(0.60f, 0.62f, 0.72f);
+            if (_shopCartIcon != null)
+            {
+                float cS = 18f * uiScale;
+                float lW = _btnStyle.CalcSize(new GUIContent(label)).x;
+                float totW = cS + 6f * uiScale + lW;
+                float sx = r.x + (r.width - totW) * 0.5f;
+                GUI.DrawTexture(new Rect(sx, r.y + (r.height - cS) * 0.5f, cS, cS), _shopCartIcon, ScaleMode.ScaleToFit, true);
+                _btnStyle.alignment = TextAnchor.MiddleLeft;
+                GUI.Label(new Rect(sx + cS + 6f * uiScale, r.y, lW + 6f, r.height), label, _btnStyle);
+                _btnStyle.alignment = TextAnchor.MiddleCenter;
+            }
+            else
+            {
+                GUI.Label(r, label, _btnStyle);
+            }
+            if (interactable)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(r, "")) onClick?.Invoke();
+            }
+            GUI.color = Color.white;
+        }
+
+        // =========================================================================
+        // 2. GIAO DIỆN NPC THỢ RÈN LONG HỎA (NÂNG CẤP SAO & CHẾ TẠO TRANG BỊ)
+        // =========================================================================
+        private void DrawBlacksmithWindow(float sw, float sh, float uiScale)
+        {
+            DrawBox(new Rect(0f, 0f, sw, sh), new Color(0.02f, 0.02f, 0.06f, 0.64f));
+
+            float w = Mathf.Min(sw - 36f, 700f * uiScale);
+            float h = Mathf.Min(sh - 48f, 485f * uiScale);
+            _activeWindowRect = new Rect((sw - w) * 0.5f, (sh - h) * 0.5f, w, h);
+
+            DrawBox(new Rect(_activeWindowRect.x - 2.5f, _activeWindowRect.y - 2.5f, w + 5f, h + 5f), new Color(1.0f, 0.52f, 0.18f, 0.96f));
+            DrawBox(_activeWindowRect, new Color(0.11f, 0.07f, 0.14f, 0.97f));
+
+            float pad = 16f * uiScale;
+            float x = _activeWindowRect.x + pad;
+            float y = _activeWindowRect.y + pad;
+            float innerW = w - pad * 2f;
+
+            _titleStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(18f * uiScale));
+            GUI.color = new Color(1.0f, 0.78f, 0.42f);
+            GUI.Label(new Rect(x, y, innerW, 30f * uiScale), L("🔥 LÒ RÈN LONG HỎA — NÂNG CẤP & CHẾ TẠO TRANG BỊ", "🔥 DRAGON FORGE — UPGRADE & CRAFT GEAR"), _titleStyle);
+
+            Rect closeRect = new Rect(_activeWindowRect.xMax - 40f * uiScale, _activeWindowRect.y + 10f * uiScale, 30f * uiScale, 30f * uiScale);
+            DrawBox(closeRect, new Color(0.84f, 0.22f, 0.28f, 0.95f));
+            _btnStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14f * uiScale));
+            GUI.color = Color.white;
+            GUI.Label(closeRect, "✕", _btnStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(closeRect, "")) _activePanelNpc = WorldNpcKind.None;
+            GUI.color = Color.white;
+
+            y += 34f * uiScale;
+            string curTxt = _stats != null
+                ? L($"Xu Vàng: {_stats.goldCoins:N0}   •   Pháp Châu: {RedLootInventory.RedDiamondCount:N0}   •   Túi Đồ: {RedLootInventory.Items.Count}/40",
+                    $"Gold: {_stats.goldCoins:N0}   •   Dragon Orbs: {RedLootInventory.RedDiamondCount:N0}   •   Bag: {RedLootInventory.Items.Count}/40")
+                : "";
+            _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12f * uiScale));
+            GUI.color = new Color(1.0f, 0.88f, 0.48f);
+            GUI.Label(new Rect(x, y, innerW, 22f * uiScale), curTxt, _badgeStyle);
+
+            y += 28f * uiScale;
+            float tabW = (innerW - 10f * uiScale) * 0.5f;
+            float tabH = 34f * uiScale;
+            DrawTabButton(new Rect(x, y, tabW, tabH), L("★ NÂNG CẤP SAO TRANG BỊ", "★ UPGRADE GEAR STARS"), _blacksmithTab == 0, uiScale, () => { _blacksmithTab = 0; _panelScrollPos = Vector2.zero; });
+            DrawTabButton(new Rect(x + tabW + 10f * uiScale, y, tabW, tabH), L("⚒ CHẾ TẠO (RÈN) TRANG BỊ", "⚒ CRAFT MYTHIC GEAR"), _blacksmithTab == 1, uiScale, () => { _blacksmithTab = 1; _panelScrollPos = Vector2.zero; });
+
+            y += tabH + 12f * uiScale;
+            float listH = _activeWindowRect.yMax - y - pad;
+            Rect viewRect = new Rect(x, y, innerW, listH);
+
+            if (_blacksmithTab == 0)
+                DrawBlacksmithUpgradeTab(viewRect, uiScale);
+            else
+                DrawBlacksmithCraftTab(viewRect, uiScale);
+
+            GUI.color = Color.white;
+        }
+
+        private void DrawBlacksmithUpgradeTab(Rect viewRect, float uiScale)
+        {
+            var items = RedLootInventory.Items;
+            if (items.Count == 0)
+            {
+                _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14f * uiScale));
+                GUI.color = new Color(0.78f, 0.78f, 0.86f);
+                GUI.Label(viewRect, L("Bạn chưa có Trang Bị Đỏ nào.\nHãy chuyển sang tab '⚒ Chế Tạo' hoặc săn Boss Rồng để sở hữu!", "No Mythic Gear yet.\nSwitch to '⚒ Craft' or hunt Bosses!"), _titleStyle);
+                return;
+            }
+
+            float rowH = 68f * uiScale;
+            float gap = 7f * uiScale;
+            Rect contentRect = new Rect(0f, 0f, viewRect.width - 18f, items.Count * (rowH + gap));
+            _panelScrollPos = GUI.BeginScrollView(viewRect, _panelScrollPos, contentRect);
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                if (it == null) continue;
+
+                bool eq = RedLootInventory.IsEquipped(it.uid);
+                RedLootInventory.GetStarUpgradeCost(it, out int dCost, out int gCost);
+                bool canUp = dCost > 0 && _stats != null && RedLootInventory.RedDiamondCount >= dCost && _stats.goldCoins >= gCost;
+
+                string eqBadge = eq ? L(" [ĐANG MẶC]", " [EQUIPPED]") : "";
+                string title = $"{RedLootInventory.GetItemName(it.kind)} ★{it.stars}/5{eqBadge}";
+                string desc = RedLootInventory.GetItemStatSummary(it);
+                string btnTxt = dCost > 0 ? $"★ +1 ({dCost} {L("Châu", "Orbs")} / {gCost:N0}G)" : "MAX ★5";
+
+                string uidCopy = it.uid;
+                DrawShopRow(i, rowH, gap, contentRect.width, uiScale, title, desc, btnTxt, canUp, () =>
+                {
+                    if (_stats != null && RedLootInventory.TryUpgradeItemStar(uidCopy, _stats))
+                    {
+                        ShowToast(L($"Đột phá thành công {RedLootInventory.GetItemName(it.kind)} lên ★{it.stars}!",
+                            $"Upgraded {RedLootInventory.GetItemName(it.kind)} to ★{it.stars}!"), new Color(1.0f, 0.82f, 0.30f));
+                    }
+                }, RedLootInventory.GetIcon(it.kind));
+            }
+
+            GUI.EndScrollView();
+        }
+
+        private void DrawBlacksmithCraftTab(Rect viewRect, float uiScale)
+        {
+            RedItemKind[] recipes =
+            {
+                RedItemKind.CrimsonDragonGauntlets,
+                RedItemKind.CrimsonDragonBlade,
+                RedItemKind.CrimsonDragonOrb,
+                RedItemKind.CrimsonDragonArmor,
+                RedItemKind.CrimsonDragonPants,
+                RedItemKind.CrimsonDragonBoots,
+                RedItemKind.CrimsonDragonWings
+            };
+            int[] goldCosts = { 25000, 25000, 25000, 22000, 18000, 18000, 30000 };
+            int[] redCosts = { 2, 2, 2, 2, 1, 1, 3 };
+
+            float rowH = 68f * uiScale;
+            float gap = 7f * uiScale;
+            Rect contentRect = new Rect(0f, 0f, viewRect.width - 18f, recipes.Length * (rowH + gap));
+            _panelScrollPos = GUI.BeginScrollView(viewRect, _panelScrollPos, contentRect);
+
+            for (int i = 0; i < recipes.Length; i++)
+            {
+                RedItemKind kind = recipes[i];
+                int gCost = goldCosts[i];
+                int dCost = redCosts[i];
+                bool bagHasRoom = RedLootInventory.Items.Count < 40;
+                bool canCraft = bagHasRoom && _stats != null && _stats.goldCoins >= gCost && RedLootInventory.RedDiamondCount >= dCost;
+
+                string title = $"{RedLootInventory.GetItemName(kind)} ({RedLootInventory.GetClassRequirementTag(kind)})";
+                string desc = bagHasRoom
+                    ? L("Rèn mới 100% với chỉ số ngẫu nhiên (random roll) — có cơ hội nổ dòng cực cao!", "Forges a fresh Mythic item with random rolled stats!")
+                    : L("Túi Đồ đã đầy (40/40) — hãy bán bớt đồ dư dưới gốc Cây Anh Đào!", "Bag full (40/40) — sell spare gear at the Sakura Merchant!");
+                string btnTxt = $"⚒ {gCost:N0}G + {dCost} {L("Châu", "Orbs")}";
+
+                DrawShopRow(i, rowH, gap, contentRect.width, uiScale, title, desc, btnTxt, canCraft, () =>
+                {
+                    if (_stats == null || _stats.goldCoins < gCost || RedLootInventory.RedDiamondCount < dCost) return;
+                    _stats.goldCoins -= gCost;
+                    RedLootInventory.AddRedDiamonds(-dCost);
+                    var crafted = RedLootInventory.AddEquipment(kind);
+                    _stats.unreadWardrobeItems++;
+                    ShowToast(L($"Rèn thành công: {RedLootInventory.GetItemName(crafted.kind)} ({RedLootInventory.GetItemStatSummary(crafted)})!",
+                        $"Forged: {RedLootInventory.GetItemName(crafted.kind)}!"), new Color(1.0f, 0.72f, 0.28f), 4.2f);
+                }, RedLootInventory.GetIcon(kind));
+            }
+
+            GUI.EndScrollView();
+        }
+
+        private void DrawTabButton(Rect r, string label, bool selected, float uiScale, Action onClick)
+        {
+            DrawBox(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), selected ? new Color(1.0f, 0.82f, 0.28f, 0.96f) : new Color(0.45f, 0.48f, 0.65f, 0.45f));
+            DrawBox(r, selected ? new Color(0.32f, 0.16f, 0.42f, 0.96f) : new Color(0.11f, 0.12f, 0.24f, 0.90f));
+            _btnStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13f * uiScale));
+            GUI.color = selected ? new Color(1.0f, 0.94f, 0.72f) : new Color(0.76f, 0.80f, 0.92f);
+            GUI.Label(r, label, _btnStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(r, "")) onClick?.Invoke();
+            GUI.color = Color.white;
+        }
+
+        private void DrawShopRow(int index, float rowH, float gap, float width, float uiScale,
+            string title, string desc, string actionText, bool interactable, Action onClick, Texture2D icon = null)
+        {
+            float y = index * (rowH + gap);
+            Rect r = new Rect(0f, y, width, rowH);
+            DrawBox(new Rect(r.x, r.y, r.width, r.height), new Color(0.13f, 0.15f, 0.28f, 0.92f));
+
+            float leftPad = 10f * uiScale;
+            if (icon != null)
+            {
+                float icoSize = rowH - 14f * uiScale;
+                Rect icoRect = new Rect(leftPad, r.y + 7f * uiScale, icoSize, icoSize);
+                DrawBox(icoRect, new Color(0.08f, 0.08f, 0.16f, 0.90f));
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(icoRect.x + 2f, icoRect.y + 2f, icoRect.width - 4f, icoRect.height - 4f), icon, ScaleMode.ScaleToFit, true);
+                leftPad += icoSize + 10f * uiScale;
+            }
+
+            float btnW = 158f * uiScale;
+            float btnH = rowH - 20f * uiScale;
+            float textW = width - leftPad - btnW - 18f * uiScale;
+
+            _labelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13f * uiScale));
+            GUI.color = new Color(1.0f, 0.90f, 0.56f);
+            GUI.Label(new Rect(leftPad, r.y + 6f * uiScale, textW, 24f * uiScale), title, _labelStyle);
+
+            _labelStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.8f * uiScale));
+            GUI.color = new Color(0.80f, 0.86f, 0.96f);
+            GUI.Label(new Rect(leftPad, r.y + 30f * uiScale, textW, rowH - 34f * uiScale), desc, _labelStyle);
+
+            Rect bRect = new Rect(width - btnW - 10f * uiScale, r.y + 10f * uiScale, btnW, btnH);
+            DrawBox(bRect, interactable ? new Color(0.92f, 0.64f, 0.16f, 0.96f) : new Color(0.24f, 0.24f, 0.30f, 0.86f));
+            _btnStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.8f * uiScale));
+            GUI.color = interactable ? new Color(0.12f, 0.06f, 0.02f) : new Color(0.62f, 0.64f, 0.72f);
+            GUI.Label(bRect, actionText, _btnStyle);
+
+            if (interactable)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(bRect, "")) onClick?.Invoke();
+            }
+            GUI.color = Color.white;
+        }
+
+        private static Texture2D BuildRoundedTexture(int size, int radius)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            var px = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    int dx = x < radius ? radius - x : (x >= size - radius ? x - (size - radius - 1) : 0);
+                    int dy = y < radius ? radius - y : (y >= size - radius ? y - (size - radius - 1) : 0);
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01(radius - dist + 0.5f);
+                    px[y * size + x] = new Color(1f, 1f, 1f, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D BuildCircleTexture(int size)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            var px = new Color[size * size];
+            float half = size * 0.5f;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float d = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), new Vector2(half, half));
+                    float a = Mathf.Clamp01(half - d);
+                    px[y * size + x] = new Color(1f, 1f, 1f, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D BuildVerticalGradientRoundedTexture(int size, int radius, Color topCol, Color botCol)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            var px = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float t = y / (float)(size - 1);
+                Color rowCol = Color.Lerp(botCol, topCol, t);
+                for (int x = 0; x < size; x++)
+                {
+                    int dx = x < radius ? radius - x : (x >= size - radius ? x - (size - radius - 1) : 0);
+                    int dy = y < radius ? radius - y : (y >= size - radius ? y - (size - radius - 1) : 0);
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01(radius - dist + 0.5f) * rowCol.a;
+                    px[y * size + x] = new Color(rowCol.r, rowCol.g, rowCol.b, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D BuildHorizontalGradientRoundedTexture(int width, int height, int radius, Color leftCol, Color rightCol)
+        {
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
+            var px = new Color[width * height];
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    float t = x / (float)(width - 1);
+                    Color c = Color.Lerp(leftCol, rightCol, t);
+                    int dx = x < radius ? radius - x : (x >= width - radius ? x - (width - radius - 1) : 0);
+                    int dy = y < radius ? radius - y : (y >= height - radius ? y - (height - radius - 1) : 0);
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01(radius - dist + 0.5f) * c.a;
+                    px[y * width + x] = new Color(c.r, c.g, c.b, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D BuildRadialGlowTexture(int size, Color col)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            var px = new Color[size * size];
+            float half = size * 0.5f;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float d = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), new Vector2(half, half)) / half;
+                    float glow = Mathf.Pow(Mathf.Clamp01(1f - d), 2.2f);
+                    px[y * size + x] = new Color(col.r, col.g, col.b, glow * col.a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D BuildGlossyPillTexture(int width, int height, Color topCol, Color botCol)
+        {
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
+            var px = new Color[width * height];
+            float rad = height * 0.5f;
+            for (int y = 0; y < height; y++)
+            {
+                float t = y / (float)(height - 1); // 0 = bottom, 1 = top
+                Color baseCol = Color.Lerp(botCol, topCol, t);
+                // Ánh bóng glossy nhẹ ở nửa trên nút (t > 0.55) tạo cảm giác nổi khối 3D chuẩn ảnh mẫu!
+                float gloss = t > 0.54f ? Mathf.Pow((t - 0.54f) / 0.46f, 1.4f) * 0.28f : 0f;
+                Color finalCol = new Color(
+                    Mathf.Clamp01(baseCol.r + gloss),
+                    Mathf.Clamp01(baseCol.g + gloss),
+                    Mathf.Clamp01(baseCol.b + gloss),
+                    baseCol.a);
+
+                for (int x = 0; x < width; x++)
+                {
+                    float dx = x < rad ? rad - (x + 0.5f) : (x >= width - rad ? (x + 0.5f) - (width - rad) : 0f);
+                    float dy = (y + 0.5f) - rad;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01(rad - dist + 0.5f) * finalCol.a;
+                    px[y * width + x] = new Color(finalCol.r, finalCol.g, finalCol.b, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+    }
+}

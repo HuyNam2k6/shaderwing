@@ -19,10 +19,14 @@ namespace Shaderwing.Procedural
     [ExecuteAlways]
     public class ProceduralSkyIslandMap : MonoBehaviour
     {
-        [Header("Kích thước chuẩn 512 × 512 m")]
-        public int gridHalfSize = 128;      // 128 * 2 = 256 ô -> 256 * 2m = 512m x 512m!
-        public float cellSizeXZ = 2.0f;     // Mỗi ô ngang 2m -> bản đồ thật 512m x 512m, siêu nhẹ Mobile
+        [Header("Kích thước siêu lớn 1,024 × 1,024 m (tối ưu 64 Chunk Mobile)")]
+        public int gridHalfSize = 128;      // 128 * 2 = 256 ô -> 256 * 4m = 1,024m x 1,024m!
+        public float cellSizeXZ = 4.0f;     // Mỗi ô ngang 4m -> đại lục 1,024m x 1,024m siêu rộng mà nhẹ RAM/FPS Mobile
         public float cellSizeY = 1.0f;      // Mỗi bậc cao 1m -> nhân vật bước cầu thang/đồi cực mượt
+
+        [Header("Chủ đề Bản Đồ (0 = Map 1: Đảo Anh Đào, 1 = Map 2: Xích Viêm Cốc)")]
+        public int mapThemeId = 0;
+        public static bool IsVolcanicMap2 => ActiveInstance != null && ActiveInstance.mapThemeId == 1;
 
         [Header("Tùy chọn")]
         public bool generateColliderForRaycast = true;
@@ -33,16 +37,40 @@ namespace Shaderwing.Procedural
         [Range(0f, 1f)] public float timeOfDay = 0.56f; // 0.00=Bình Minh, 0.25=Trưa Nắng, 0.56=Hoàng Hôn, 0.84=Đêm Trăng Sao
         public float fullDayDurationSeconds = 900f;     // 1 ngày đêm đầy đủ 15 phút (~4.5 phút Ban Đêm cho Boss Rồng, bấm [T] đổi nhanh!)
 
+        public const float NightStartTime = 0.68f;
+        public const float NightEndTime = 0.98f;
+        public const float BossWarningLeadSeconds = 60f;
+
         public bool IsNightTime
         {
             get
             {
                 float t = Mathf.Repeat(timeOfDay, 1f);
-                return t >= 0.68f && t < 0.98f;
+                return t >= NightStartTime && t < NightEndTime;
             }
         }
 
         public static bool IsCurrentlyNight => ActiveInstance != null && ActiveInstance.IsNightTime;
+
+        /// <summary>
+        /// Số giây còn lại cho tới khi Ban Đêm bắt đầu (World Boss Xích Diễm Long Vương xuất hiện).
+        /// Trả về 0 nếu đang là Ban Đêm, hoặc -1 nếu chu kỳ ngày đêm đang tắt.
+        /// </summary>
+        public float SecondsUntilNightBoss
+        {
+            get
+            {
+                if (!enableDayNightCycle || fullDayDurationSeconds <= 5f) return -1f;
+                if (IsNightTime) return 0f;
+                float t = Mathf.Repeat(timeOfDay, 1f);
+                float dtNorm = t < NightStartTime ? (NightStartTime - t) : (1f - t + NightStartTime);
+                return Mathf.Max(0f, dtNorm * fullDayDurationSeconds);
+            }
+        }
+
+        public static float CurrentSecondsUntilNightBoss => ActiveInstance != null ? ActiveInstance.SecondsUntilNightBoss : -1f;
+
+        private bool _bossWarningSentThisCycle;
 
         [Header("Custom Realism Shader")]
         public Shader customVoxelShader;
@@ -350,6 +378,7 @@ namespace Shaderwing.Procedural
                 if (enableDayNightCycle && fullDayDurationSeconds > 5f)
                 {
                     timeOfDay = (timeOfDay + Time.deltaTime / fullDayDurationSeconds) % 1f;
+                    UpdateNightBossCountdownAlert();
                 }
             }
 
@@ -716,10 +745,58 @@ namespace Shaderwing.Procedural
             SpawnTreeAtCell(-6, 3, -39, BlockType.GreenLeaf, BlockType.GreenLeafDark, 6);
         }
 
+        private void BuildToriiGate(Vector3 baseCenter, float yawDeg)
+        {
+            Quaternion rot = Quaternion.Euler(0f, yawDeg, 0f);
+            Vector3 P(float lx, float ly, float lz) => baseCenter + rot * new Vector3(lx, ly, lz);
+
+            // Chân đế đá đen 2 bên
+            AddExtraWorldBox(BlockType.StoneDark, P(-4.2f, 0.7f, 0f), rot, new Vector3(1.5f, 1.4f, 1.5f));
+            AddExtraWorldBox(BlockType.StoneDark, P(4.2f, 0.7f, 0f), rot, new Vector3(1.5f, 1.4f, 1.5f));
+            // 2 trụ gỗ đỏ son cao 10.5m
+            AddExtraWorldBox(BlockType.RedMesa, P(-4.2f, 5.8f, 0f), rot, new Vector3(1.05f, 9.8f, 1.05f));
+            AddExtraWorldBox(BlockType.RedMesa, P(4.2f, 5.8f, 0f), rot, new Vector3(1.05f, 9.8f, 1.05f));
+            // Xà ngang dưới (Nuki) đỏ son
+            AddExtraWorldBox(BlockType.RedMesa, P(0f, 8.6f, 0f), rot, new Vector3(11.4f, 0.85f, 0.85f));
+            // Thanh chống giữa (Gakuzuka)
+            AddExtraWorldBox(BlockType.StoneDark, P(0f, 9.6f, 0f), rot, new Vector3(1.1f, 1.4f, 0.9f));
+            // Xà mái trên (Kasagi) đen-đỏ cong nhẹ 2 đầu
+            AddExtraWorldBox(BlockType.RedMesa, P(0f, 10.4f, 0f), rot, new Vector3(12.6f, 0.95f, 1.35f));
+            AddExtraWorldBox(BlockType.StoneDark, P(0f, 11.05f, 0f), rot, new Vector3(13.8f, 0.65f, 1.55f));
+            // 2 Đèn lồng phát sáng treo cạnh 2 trụ cổng Torii
+            AddExtraWorldBox(BlockType.LanternGlow, P(-5.4f, 7.3f, 0f), rot, new Vector3(0.75f, 1.05f, 0.75f));
+            AddExtraWorldBox(BlockType.LanternGlow, P(5.4f, 7.3f, 0f), rot, new Vector3(0.75f, 1.05f, 0.75f));
+        }
+
         private void BuildCentralSakuraZone80x80()
         {
-            // Khu trung tâm 80x80m: bán kính 24 ô sạch cây thường để tôn vinh Cây Thần Hoa Anh Đào Cổ Thụ tuyệt đẹp ~32-34m
+            // Khu trung tâm mở rộng (Quảng trường Thần Thụ Anh Đào + 4 Cổng Torii Đỏ-Vàng chuẩn ảnh concept!)
             MarkBlocked(0, 0, 24);
+
+            // 0. Lát Quảng trường Đá Tròn giật cấp đồng tâm (bán kính 13 ô = 52m) + 4 Cổng Torii Đỏ-Vàng ở 4 hướng chính
+            int plazaY = Mathf.Max(GetSurfaceY(0, 0), 2);
+            for (int px = -14; px <= 14; px++)
+            {
+                for (int pz = -14; pz <= 14; pz++)
+                {
+                    float r = Mathf.Sqrt(px * px + pz * pz);
+                    if (r > 13.6f) continue;
+                    BlockType tile = (r > 12.2f || (r > 7.4f && r < 8.6f))
+                        ? BlockType.StoneDark
+                        : (((px + pz) & 1) == 0 ? BlockType.StoneLight : BlockType.Stone);
+                    SetCell(px, plazaY, pz, tile);
+                    for (int cy = plazaY + 1; cy <= plazaY + 3; cy++)
+                        SetCell(px, cy, pz, BlockType.Air);
+                }
+            }
+
+            // 4 Cổng Torii Đỏ-Vàng đặt tại 4 hướng (Bắc, Nam, Đông, Tây) của Quảng trường Anh Đào
+            float toriiDist = 34f;
+            float toriiBaseY = plazaY + 0.5f;
+            BuildToriiGate(new Vector3(0f, toriiBaseY, toriiDist), 0f);
+            BuildToriiGate(new Vector3(0f, toriiBaseY, -toriiDist), 180f);
+            BuildToriiGate(new Vector3(toriiDist, toriiBaseY, 0f), 90f);
+            BuildToriiGate(new Vector3(-toriiDist, toriiBaseY, 0f), 270f);
 
             System.Random rng = new System.Random(8888);
 
@@ -1296,17 +1373,36 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            // Ánh lửa rực sáng & đèn đuốc trong Hang Boss Rồng
+            // Ánh sáng xanh băng & đèn đuốc trong Hang Núi Tuyết (Hang Sư Phụ Võ Đạo) + Bậc thang đá rộng dẫn lên cửa hang!
             for (int cx = -52; cx <= -46; cx += 2)
-                SetCell(cx, 7, 62, BlockType.CaveFireGlow);
+                SetCell(cx, 7, 62, BlockType.LanternGlow);
+            for (int cx = -54; cx <= -44; cx++)
+            {
+                int dx = Mathf.Abs(cx + 49);
+                int archY = 23 - Mathf.RoundToInt(dx * dx * 0.28f);
+                if (archY >= 8)
+                    SetCell(cx, archY, 46, BlockType.WaterFoam); // Viền băng tuyết phát sáng nhẹ quanh vòm cổng hang
+            }
             SetCell(-55, 11, 46, BlockType.LanternGlow);
             SetCell(-43, 11, 46, BlockType.LanternGlow);
 
-            // Thác nước lớn đổ từ dưới Hang Boss Rồng xuống đầu sông Tây
-            for (int y = -1; y <= 12; y++)
+            // Bậc thang đá rộng dẫn êm từ chân núi lên thẳng nền Hang Núi Tuyết (cz = 38..46, y = 3..7)
+            for (int cz = 38; cz <= 46; cz++)
             {
-                for (int wx = -47; wx <= -44; wx++)
-                    SetCell(wx, y, 44, y <= 0 ? BlockType.WaterFoam : BlockType.Water);
+                int stepY = Mathf.Clamp(3 + (cz - 38) / 2, 3, 7);
+                for (int cx = -53; cx <= -45; cx++)
+                {
+                    MarkBlocked(cx, cz, 0);
+                    for (int y = 2; y <= stepY; y++)
+                        SetCell(cx, y, cz, (cx == -53 || cx == -45) ? BlockType.StoneDark : BlockType.StoneLight);
+                    for (int y = stepY + 1; y <= stepY + 6; y++)
+                        SetCell(cx, y, cz, BlockType.Air);
+                }
+                if ((cz & 1) == 0)
+                {
+                    SetCell(-53, stepY + 1, cz, BlockType.LanternGlow);
+                    SetCell(-45, stepY + 1, cz, BlockType.LanternGlow);
+                }
             }
         }
 
@@ -1348,25 +1444,68 @@ namespace Shaderwing.Procedural
                     SetCell(wx, y, az - 2, y <= 5 ? BlockType.WaterFoam : BlockType.Water);
             }
 
-            // Điểm nhấn 2: Đấu trường Boss rộng phẳng có trụ tinh thể tím (cx = 46, cz = 58 => 92m, 116m)
+            // Điểm nhấn 2: Đấu trường Hắc Long tròn nâng cao lát đá cổ + Bậc thang + 8 Trụ Tinh Thể Tím + Vòm Đá Cổ (cx = 46, cz = 58 => 184m, 232m)
             int bx = 46, bz = 58;
-            MarkBlocked(bx, bz, 18);
-            int by = Mathf.Max(GetSurfaceY(bx, bz), 5);
-            for (int dx = -12; dx <= 12; dx++)
+            MarkBlocked(bx, bz, 22);
+            int by = Mathf.Max(GetSurfaceY(bx, bz), 6);
+            for (int dx = -15; dx <= 15; dx++)
             {
-                for (int dz = -12; dz <= 12; dz++)
+                for (int dz = -15; dz <= 15; dz++)
                 {
-                    if (dx * dx + dz * dz <= 144)
-                        SetCell(bx + dx, by, bz + dz, (dx * dx + dz * dz > 110) ? BlockType.CrystalPurple : BlockType.StoneLight);
+                    float r = Mathf.Sqrt(dx * dx + dz * dz);
+                    if (r > 15.2f) continue;
+                    // Nền đá nâng cao vững chắc
+                    for (int y = by - 3; y < by; y++)
+                        SetCell(bx + dx, y, bz + dz, BlockType.StoneDark);
+
+                    BlockType floorBt = r > 13.8f
+                        ? BlockType.StoneDark
+                        : ((r > 9.4f && r < 10.6f) || (r > 4.2f && r < 5.0f))
+                            ? BlockType.CrystalPurple
+                            : (((dx + dz) & 1) == 0 ? BlockType.StoneLight : BlockType.Stone);
+                    SetCell(bx + dx, by, bz + dz, floorBt);
+                    for (int cy = by + 1; cy <= by + 8; cy++)
+                        SetCell(bx + dx, cy, bz + dz, BlockType.Air);
                 }
             }
-            for (int i = 0; i < 6; i++)
+
+            // Bậc thang đá rộng phía Tây Nam dẫn lên Đấu trường Hắc Long
+            for (int step = 0; step < 6; step++)
             {
-                float ang = i * 60f * Mathf.Deg2Rad;
-                int px = bx + Mathf.RoundToInt(Mathf.Cos(ang) * 11f);
-                int pz = bz + Mathf.RoundToInt(Mathf.Sin(ang) * 11f);
-                for (int py = 1; py <= 5; py++)
-                    SetCell(px, by + py, pz, py == 5 ? BlockType.LanternGlow : BlockType.StoneDark);
+                int sy = by - step;
+                int sz = bz - 15 - step;
+                for (int sx = bx - 4; sx <= bx + 4; sx++)
+                {
+                    SetCell(sx, sy, sz, (sx == bx - 4 || sx == bx + 4) ? BlockType.StoneDark : BlockType.StoneLight);
+                    for (int cy = sy + 1; cy <= sy + 6; cy++)
+                        SetCell(sx, cy, sz, BlockType.Air);
+                }
+            }
+
+            // 8 Trụ Tinh Thể Tím phát sáng khổng lồ xếp đều quanh viền Đấu trường (chuẩn ảnh concept!)
+            for (int i = 0; i < 8; i++)
+            {
+                float ang = (i * 45f + 22.5f) * Mathf.Deg2Rad;
+                int px = bx + Mathf.RoundToInt(Mathf.Cos(ang) * 13.5f);
+                int pz = bz + Mathf.RoundToInt(Mathf.Sin(ang) * 13.5f);
+                for (int py = 1; py <= 8; py++)
+                {
+                    BlockType pBt = py <= 2 ? BlockType.StoneDark : (py == 8 ? BlockType.LanternGlow : BlockType.CrystalPurple);
+                    SetCell(px, by + py, pz, pBt);
+                }
+            }
+
+            // Cổng Vòm Đá Cổ khổng lồ ở rìa Đông Bắc của Đấu trường
+            int gateX = bx + 9, gateZ = bz + 9;
+            for (int gy = 1; gy <= 11; gy++)
+            {
+                SetCell(gateX - 3, by + gy, gateZ, BlockType.StoneDark);
+                SetCell(gateX + 3, by + gy, gateZ, BlockType.StoneDark);
+            }
+            for (int gx = gateX - 4; gx <= gateX + 4; gx++)
+            {
+                SetCell(gx, by + 11, gateZ, BlockType.StoneLight);
+                SetCell(gx, by + 12, gateZ, BlockType.StoneDark);
             }
         }
 
@@ -1436,6 +1575,21 @@ namespace Shaderwing.Procedural
             SetCell(rx + 2, ry + 1, rz, BlockType.CaveFireGlow);
             SetCell(rx - 5, ry + 3, rz - 6, BlockType.LanternGlow);
             SetCell(rx + 5, ry + 3, rz - 6, BlockType.LanternGlow);
+
+            // Vùng Đá Hắc Diện + Khe Dung Nham rực lửa trải dài phía trước Hang Thợ Rèn (chuẩn ảnh concept góc Đông Nam!)
+            for (int cx = rx - 16; cx <= rx + 14; cx++)
+            {
+                for (int cz = rz - 18; cz <= rz - 5; cz++)
+                {
+                    float dist = Vector2.Distance(new Vector2(cx - rx, cz - (rz - 10)), Vector2.zero);
+                    if (dist > 16f) continue;
+                    int sy = GetSurfaceY(cx, cz);
+                    if (sy < 1) continue;
+                    float crack = Mathf.PerlinNoise(cx * 0.24f + 7.3f, cz * 0.24f + 3.1f);
+                    BlockType lavaBt = (crack > 0.64f && dist < 13.5f) ? BlockType.CaveFireGlow : BlockType.StoneDark;
+                    SetCell(cx, sy, cz, lavaBt);
+                }
+            }
         }
 
         private void BuildBridgesAndGazebos()
@@ -1803,13 +1957,15 @@ namespace Shaderwing.Procedural
             FinalizeExtraProps(container.transform, _sharedMats);
             CreateFloatingSkyLanterns(container.transform, _sharedMats);
 
-            // PointLight ánh lửa ấm trong Hang Boss Rồng, Hang Đông Nam, Đình Gỗ & 3 đèn vàng dưới tán Đại thụ Anh Đào
-            CreateWarmPointLight(container.transform, "SakuraCanopyLight_Center", new Vector3(0f, 11.8f, 0f), new Color(1f, 0.74f, 0.30f), 30f, 45f);
-            CreateWarmPointLight(container.transform, "SakuraCanopyLight_West", new Vector3(-9f, 11.5f, 3f), new Color(1f, 0.70f, 0.34f), 22f, 22f);
-            CreateWarmPointLight(container.transform, "SakuraCanopyLight_East", new Vector3(9f, 11.5f, -3f), new Color(1f, 0.72f, 0.32f), 22f, 22f);
-            CreateWarmPointLight(container.transform, "DragonCaveLight", new Vector3(-98f, 17f, 118f), new Color(1f, 0.55f, 0.18f), 55f, 90f);
-            CreateWarmPointLight(container.transform, "SouthEastCaveLight", new Vector3(134f, 9f, -72f), new Color(1f, 0.58f, 0.20f), 32f, 50f);
-            CreateWarmPointLight(container.transform, "GazeboLight", new Vector3(72f, 6f, -92f), new Color(1f, 0.72f, 0.30f), 24f, 26f);
+            // PointLight ánh sáng theo quy mô đại lục 1,024 x 1,024 m (Quảng trường Anh Đào, Hang Núi Tuyết xanh băng, Hang Lò Rèn đỏ lửa, Đấu trường Tinh Thể Tím)
+            float sc = cellSizeXZ * 0.5f;
+            CreateWarmPointLight(container.transform, "SakuraCanopyLight_Center", new Vector3(0f, 11.8f, 0f), new Color(1f, 0.74f, 0.30f), 34f, 55f);
+            CreateWarmPointLight(container.transform, "SakuraCanopyLight_West", new Vector3(-9f * sc, 11.5f, 3f * sc), new Color(1f, 0.70f, 0.34f), 26f, 34f);
+            CreateWarmPointLight(container.transform, "SakuraCanopyLight_East", new Vector3(9f * sc, 11.5f, -3f * sc), new Color(1f, 0.72f, 0.32f), 26f, 34f);
+            CreateWarmPointLight(container.transform, "SnowCaveLight", new Vector3(-98f * sc, 16f, 112f * sc), new Color(0.45f, 0.85f, 1.0f), 65f, 110f);
+            CreateWarmPointLight(container.transform, "SouthEastCaveLight", new Vector3(134f * sc, 9f, -76f * sc), new Color(1f, 0.45f, 0.14f), 55f, 85f);
+            CreateWarmPointLight(container.transform, "DragonArenaCrystalLight", new Vector3(92f * sc, 14f, 116f * sc), new Color(0.76f, 0.36f, 1.0f), 65f, 120f);
+            CreateWarmPointLight(container.transform, "GazeboLight", new Vector3(72f * sc, 6f, -92f * sc), new Color(1f, 0.72f, 0.30f), 28f, 36f);
 
             // VFX cánh hoa Anh Đào rơi & Bầu trời hoàng hôn bao quanh 512x512m
             CreateSakuraPetalsVFX(container.transform);
@@ -1942,12 +2098,49 @@ namespace Shaderwing.Procedural
                 go.AddComponent<MeshFilter>().sharedMesh = mesh;
                 go.AddComponent<MeshRenderer>().sharedMaterial = _sharedMats[kvp.Key];
 
-                if (generateColliderForRaycast && kvp.Key != BlockType.Water && kvp.Key != BlockType.WaterFoam)
+                if (generateColliderForRaycast && IsSolidColliderBlock(kvp.Key))
                     go.AddComponent<MeshCollider>().sharedMesh = mesh;
             }
 
             if (syncTransforms && Application.isPlaying)
                 Physics.SyncTransforms();
+        }
+
+        private static bool IsSolidColliderBlock(BlockType bt)
+        {
+            return bt != BlockType.Air
+                && bt != BlockType.Water
+                && bt != BlockType.WaterFoam
+                && bt != BlockType.SakuraLeaf
+                && bt != BlockType.SakuraLeafLight
+                && bt != BlockType.SakuraLeafDeep
+                && bt != BlockType.GreenLeaf
+                && bt != BlockType.GreenLeafDark
+                && bt != BlockType.PineLeaf
+                && bt != BlockType.VineGreen
+                && bt != BlockType.FlowerYellow
+                && bt != BlockType.FlowerPink
+                && bt != BlockType.FlowerWhite
+                && bt != BlockType.Cloud
+                && bt != BlockType.CloudPink
+                && bt != BlockType.SunGlow;
+        }
+
+        /// <summary>
+        /// Trả về cao độ mặt đất thật (không tính cây cối, tán lá, công trình trang trí) tại tọa độ thế giới (x, z).
+        /// </summary>
+        public bool TryGetTerrainSurfaceY(Vector3 worldPos, out float surfaceY)
+        {
+            surfaceY = worldPos.y;
+            if (_surfaceY == null) return false;
+            Vector3 local = worldPos - transform.position;
+            int cx = Mathf.RoundToInt(local.x / Mathf.Max(0.1f, cellSizeXZ));
+            int cz = Mathf.RoundToInt(local.z / Mathf.Max(0.1f, cellSizeXZ));
+            int ix = cx + gridHalfSize;
+            int iz = cz + gridHalfSize;
+            if (ix < 0 || ix >= _sizeX || iz < 0 || iz >= _sizeZ) return false;
+            surfaceY = transform.position.y + (_surfaceY[ix, iz] + 1) * cellSizeY;
+            return true;
         }
 
         private void MarkDirtyChunksForCell(int gx, int gz, HashSet<Vector2Int> dirtyChunks)
@@ -2626,18 +2819,7 @@ namespace Shaderwing.Procedural
                 var mr = go.AddComponent<MeshRenderer>();
                 mr.sharedMaterial = sharedMats[kvp.Key];
 
-                bool isWalkableOrSolidProp = kvp.Key != BlockType.Cloud &&
-                                             kvp.Key != BlockType.CloudPink &&
-                                             kvp.Key != BlockType.SunGlow &&
-                                             kvp.Key != BlockType.FlowerYellow &&
-                                             kvp.Key != BlockType.FlowerPink &&
-                                             kvp.Key != BlockType.FlowerWhite &&
-                                             kvp.Key != BlockType.SakuraLeaf &&
-                                             kvp.Key != BlockType.SakuraLeafLight &&
-                                             kvp.Key != BlockType.SakuraLeafDeep &&
-                                             kvp.Key != BlockType.VineGreen &&
-                                             kvp.Key != BlockType.Water &&
-                                             kvp.Key != BlockType.WaterFoam;
+                bool isWalkableOrSolidProp = IsSolidColliderBlock(kvp.Key);
 
                 if (!isWalkableOrSolidProp)
                     mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -3275,10 +3457,100 @@ namespace Shaderwing.Procedural
                     break;
             }
 
+            if (mapThemeId == 1)
+                ApplyVolcanicThemeOverrides(type, mat, ref baseCol);
+
             mat.color = baseCol;
             if (mat.HasProperty("_BaseColor"))
                 mat.SetColor("_BaseColor", baseCol);
             return mat;
+        }
+
+        private void ApplyVolcanicThemeOverrides(BlockType type, Material mat, ref Color baseCol)
+        {
+            switch (type)
+            {
+                case BlockType.Grass:
+                    baseCol = new Color(0.18f, 0.14f, 0.16f);
+                    break;
+                case BlockType.GrassLight:
+                    baseCol = new Color(0.26f, 0.17f, 0.16f);
+                    break;
+                case BlockType.GrassDark:
+                    baseCol = new Color(0.11f, 0.09f, 0.12f);
+                    break;
+                case BlockType.DirtPath:
+                case BlockType.DirtRim:
+                    baseCol = new Color(0.28f, 0.14f, 0.10f);
+                    break;
+                case BlockType.Sand:
+                    baseCol = new Color(0.32f, 0.18f, 0.13f);
+                    break;
+                case BlockType.RedMesa:
+                    baseCol = new Color(0.46f, 0.14f, 0.09f);
+                    break;
+                case BlockType.RedMesaDark:
+                    baseCol = new Color(0.25f, 0.08f, 0.07f);
+                    break;
+                case BlockType.Stone:
+                case BlockType.StoneLight:
+                    baseCol = new Color(0.16f, 0.13f, 0.18f);
+                    break;
+                case BlockType.StoneDark:
+                    baseCol = new Color(0.09f, 0.08f, 0.12f);
+                    break;
+                case BlockType.Snow:
+                    baseCol = new Color(0.28f, 0.18f, 0.24f);
+                    break;
+                case BlockType.Water:
+                    baseCol = new Color(1.0f, 0.34f, 0.06f);
+                    if (mat.HasProperty("_EmissionColor"))
+                    {
+                        mat.EnableKeyword("_EMISSION");
+                        mat.SetColor("_EmissionColor", new Color(1.45f, 0.38f, 0.05f));
+                    }
+                    break;
+                case BlockType.WaterFoam:
+                    baseCol = new Color(1.0f, 0.72f, 0.18f);
+                    if (mat.HasProperty("_EmissionColor"))
+                    {
+                        mat.EnableKeyword("_EMISSION");
+                        mat.SetColor("_EmissionColor", new Color(1.8f, 0.85f, 0.18f));
+                    }
+                    break;
+                case BlockType.SakuraLeaf:
+                case BlockType.SakuraLeafLight:
+                case BlockType.SakuraLeafDeep:
+                    baseCol = type == BlockType.SakuraLeafLight
+                        ? new Color(1.0f, 0.54f, 0.14f)
+                        : (type == BlockType.SakuraLeaf ? new Color(0.88f, 0.26f, 0.08f) : new Color(0.55f, 0.11f, 0.07f));
+                    if (mat.HasProperty("_EmissionColor"))
+                    {
+                        mat.EnableKeyword("_EMISSION");
+                        mat.SetColor("_EmissionColor", baseCol * 0.45f);
+                    }
+                    break;
+                case BlockType.GreenLeaf:
+                case BlockType.GreenLeafDark:
+                case BlockType.PineLeaf:
+                case BlockType.VineGreen:
+                    baseCol = new Color(0.42f, 0.14f, 0.09f);
+                    break;
+                case BlockType.FlowerPink:
+                case BlockType.FlowerYellow:
+                case BlockType.FlowerWhite:
+                    baseCol = new Color(1.0f, 0.48f, 0.12f);
+                    if (mat.HasProperty("_EmissionColor"))
+                    {
+                        mat.EnableKeyword("_EMISSION");
+                        mat.SetColor("_EmissionColor", new Color(1.1f, 0.36f, 0.06f));
+                    }
+                    break;
+                case BlockType.Cloud:
+                case BlockType.CloudPink:
+                    baseCol = new Color(0.28f, 0.16f, 0.18f);
+                    break;
+            }
         }
 
         private void SetPropIfPresent(Material mat, string prop, float value)
@@ -3473,23 +3745,51 @@ namespace Shaderwing.Procedural
             }
             else if (t < 0.46f)
             {
-                timeOfDay = 0.56f;
-                label = GameSettingsManager.L("HOÀNG HÔN RỰC RỠ (17:45)", "GOLDEN SUNSET (17:45)");
+                // Đặt Hoàng Hôn ngay trước Ban Đêm đúng 60 giây để kích hoạt thông báo & đếm ngược Boss 01:00!
+                float leadNorm = Mathf.Clamp(BossWarningLeadSeconds / Mathf.Max(60f, fullDayDurationSeconds), 0.01f, 0.14f);
+                timeOfDay = Mathf.Clamp(NightStartTime - leadNorm + 0.0002f, 0.50f, NightStartTime - 0.002f);
+                _bossWarningSentThisCycle = false;
+                label = GameSettingsManager.L("HOÀNG HÔN RỰC RỠ (17:59)", "GOLDEN SUNSET (17:59)");
             }
             else if (t < 0.68f)
             {
                 timeOfDay = 0.70f; // Bắt đầu từ ĐẦU ĐÊM (>= 0.68) để lần bấm kế tiếp nhảy ngay sang Bình Minh, không bị kẹt!
+                _bossWarningSentThisCycle = false;
                 label = GameSettingsManager.L("ĐÊM TRĂNG SAO (00:00)", "STARRY NIGHT (00:00)");
             }
             else
             {
                 timeOfDay = 0.01f;
+                _bossWarningSentThisCycle = false;
                 label = GameSettingsManager.L("BÌNH MINH SƯƠNG SỚM (06:00)", "MISTY DAWN (06:00)");
             }
 
             _lastAppliedTimeOfDay = -1f;
             ApplyDayNightState(timeOfDay);
+            if (Application.isPlaying) UpdateNightBossCountdownAlert();
             return label;
+        }
+
+        private void UpdateNightBossCountdownAlert()
+        {
+            if (IsNightTime)
+            {
+                _bossWarningSentThisCycle = false;
+                return;
+            }
+
+            float secsLeft = SecondsUntilNightBoss;
+            if (secsLeft < 0f || secsLeft > BossWarningLeadSeconds + 2f)
+            {
+                _bossWarningSentThisCycle = false;
+                return;
+            }
+
+            if (secsLeft > 0f && secsLeft <= BossWarningLeadSeconds && !_bossWarningSentThisCycle)
+            {
+                _bossWarningSentThisCycle = true;
+                ProceduralEnemy.TriggerNightBossWarning(secsLeft);
+            }
         }
 
         public string GetTimeOfDayShortLabel()
@@ -3538,6 +3838,22 @@ namespace Shaderwing.Procedural
             Color cloudMain = Color.Lerp(a.CloudMain, b.CloudMain, f);
             Color cloudAcc = Color.Lerp(a.CloudAccent, b.CloudAccent, f);
             float nightFactor = Mathf.Lerp(a.NightFactor, b.NightFactor, f);
+
+            // Chủ đề Map 2 (Xích Viêm Cốc): Bầu trời đỏ tro núi lửa, sương mù rực lửa hổ phách & ánh sáng kịch tính
+            if (mapThemeId == 1)
+            {
+                zenith = Color.Lerp(zenith, new Color(0.14f, 0.04f, 0.08f), 0.72f);
+                midSky = Color.Lerp(midSky, new Color(0.36f, 0.10f, 0.08f), 0.72f);
+                horizon = Color.Lerp(horizon, new Color(0.78f, 0.26f, 0.10f), 0.72f);
+                below = Color.Lerp(below, new Color(0.26f, 0.07f, 0.05f), 0.75f);
+                fogCol = Color.Lerp(fogCol, new Color(0.46f, 0.15f, 0.10f), 0.68f);
+                ambSky = Color.Lerp(ambSky, new Color(0.42f, 0.16f, 0.14f), 0.60f);
+                ambEq = Color.Lerp(ambEq, new Color(0.68f, 0.28f, 0.14f), 0.60f);
+                ambGnd = Color.Lerp(ambGnd, new Color(0.24f, 0.09f, 0.08f), 0.65f);
+                lightCol = Color.Lerp(lightCol, new Color(1.0f, 0.62f, 0.34f), 0.55f);
+                cloudMain = Color.Lerp(cloudMain, new Color(0.34f, 0.16f, 0.16f), 0.72f);
+                cloudAcc = Color.Lerp(cloudAcc, new Color(0.92f, 0.36f, 0.12f), 0.72f);
+            }
 
             // 1. Cập nhật SkyDome Gradient (0 GC)
             if (_skyDomeMesh != null && _skyDomeColors != null)

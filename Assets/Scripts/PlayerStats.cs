@@ -137,9 +137,40 @@ namespace Shaderwing
 
         public float ArmorDamageReductionPercent => (currentArmor / (currentArmor + 100f)) * 100f;
 
+        public enum HudPopupKind { None, DiamondTopUp, GoldExchange, Quests }
+
         [Header("Currency")]
         public int goldCoins = 0;
         public int diamonds = 0;
+        public string playerName = "NamHuyDev";
+        public int playerLevel = 1;
+        public long currentExp = 0;
+        public System.Action OnSettingsButtonClicked;
+        public HudPopupKind activePopup = HudPopupKind.None;
+        public bool IsAnyPopupOpen => activePopup != HudPopupKind.None;
+
+        public int questKillsNormal;
+        public int questKillsBoss;
+        public int questKillsDragonBoss;
+        private int _questClaimedMask;
+        private Vector2 _questScrollPos;
+
+        private const string PrefPlayerLevel = "Shaderwing_PlayerLevel_v1";
+        private const string PrefPlayerExp = "Shaderwing_PlayerExp_v1";
+        private const string PrefQuestNormal = "Shaderwing_QNormal_v1";
+        private const string PrefQuestBoss = "Shaderwing_QBoss_v1";
+        private const string PrefQuestDragon = "Shaderwing_QDragon_v1";
+        private const string PrefQuestClaimed = "Shaderwing_QClaimed_v1";
+        private float _levelUpBannerTimer;
+        private string _levelUpBannerText = "";
+        private Texture2D _hudCircleTex;
+        private Texture2D _hudRoundRectTex;
+
+        public long ExpToNextLevel => 250L + (long)(playerLevel - 1) * 180L + (long)(playerLevel - 1) * (playerLevel - 1) * 35L;
+        public float LevelBonusAttack => Mathf.Max(0, playerLevel - 1) * 150f;
+        public float LevelBonusHp => Mathf.Max(0, playerLevel - 1) * 1200f;
+        public float LevelBonusArmor => Mathf.Max(0, playerLevel - 1) * 45f;
+        public float LevelBonusEnergy => Mathf.Max(0, playerLevel - 1) * 200f;
 
         private const string PrefSkillPoints = "Shaderwing_Potential_v4";
         private const string PrefSkillPoints64 = "Shaderwing_Potential64_v5";
@@ -175,11 +206,14 @@ namespace Shaderwing
             {
                 _currencyStyle = new GUIStyle(GUI.skin.label)
                 {
-                    fontSize = 15,
+                    fontSize = 13,
                     fontStyle = FontStyle.Bold,
                     alignment = TextAnchor.MiddleRight,
+                    wordWrap = false,
+                    clipping = TextClipping.Overflow,
                     font = uniFont
                 };
+                _currencyStyle.normal.textColor = Color.white;
             }
             if (_barLabelStyle == null)
             {
@@ -249,6 +283,13 @@ namespace Shaderwing
             }
 
             diamonds = Mathf.Max(0, PlayerPrefs.GetInt(PrefDiamonds, diamonds));
+            playerLevel = Mathf.Max(1, PlayerPrefs.GetInt(PrefPlayerLevel, 1));
+            if (long.TryParse(PlayerPrefs.GetString(PrefPlayerExp, "0"), out long parsedExp))
+                currentExp = Math.Max(0L, parsedExp);
+            questKillsNormal = Mathf.Max(0, PlayerPrefs.GetInt(PrefQuestNormal, 0));
+            questKillsBoss = Mathf.Max(0, PlayerPrefs.GetInt(PrefQuestBoss, 0));
+            questKillsDragonBoss = Mathf.Max(0, PlayerPrefs.GetInt(PrefQuestDragon, 0));
+            _questClaimedMask = PlayerPrefs.GetInt(PrefQuestClaimed, 0);
 
             // Tặng gói test: 10 Tỉ (10,000,000,000) Linh Lực + 100 Triệu (100,000,000) Ngọc / Kim Cương!
             if (PlayerPrefs.GetInt(PrefTestGrant10B100M, 0) == 0)
@@ -258,6 +299,12 @@ namespace Shaderwing
                 PlayerPrefs.SetInt(PrefTestGrant10B100M, 1);
                 PlayerPrefs.SetString(PrefSkillPoints64, skillPoints.ToString());
                 PlayerPrefs.SetInt(PrefDiamonds, diamonds);
+            PlayerPrefs.SetInt(PrefPlayerLevel, playerLevel);
+            PlayerPrefs.SetString(PrefPlayerExp, currentExp.ToString());
+            PlayerPrefs.SetInt(PrefQuestNormal, questKillsNormal);
+            PlayerPrefs.SetInt(PrefQuestBoss, questKillsBoss);
+            PlayerPrefs.SetInt(PrefQuestDragon, questKillsDragonBoss);
+            PlayerPrefs.SetInt(PrefQuestClaimed, _questClaimedMask);
                 PlayerPrefs.Save();
             }
 
@@ -286,6 +333,12 @@ namespace Shaderwing
             PlayerPrefs.SetString(PrefSkillPoints64, skillPoints.ToString());
             PlayerPrefs.SetString(PrefSpentPotential64, totalSpentPotential.ToString());
             PlayerPrefs.SetInt(PrefDiamonds, diamonds);
+            PlayerPrefs.SetInt(PrefPlayerLevel, playerLevel);
+            PlayerPrefs.SetString(PrefPlayerExp, currentExp.ToString());
+            PlayerPrefs.SetInt(PrefQuestNormal, questKillsNormal);
+            PlayerPrefs.SetInt(PrefQuestBoss, questKillsBoss);
+            PlayerPrefs.SetInt(PrefQuestDragon, questKillsDragonBoss);
+            PlayerPrefs.SetInt(PrefQuestClaimed, _questClaimedMask);
             PlayerPrefs.SetInt(PrefSkill1Lv, skill1Level);
             PlayerPrefs.SetInt(PrefSkill2Lv, skill2Level);
             PlayerPrefs.SetInt(PrefSkill3Lv, skill3Level);
@@ -332,10 +385,10 @@ namespace Shaderwing
             float realmAtkMul = RedLootInventory.RealmAttackMultiplier;
             float realmDefMul = RedLootInventory.RealmHpArmorMultiplier;
 
-            // 2. Tính Chỉ Số Hiện Tại = (Gốc + Trang Bị Đang Mặc) × Đột Phá Cảnh Giới × Cường Hóa 3 hệ!
-            float totalAtkBase = (baseAttack + activeNormalWeaponAtk + redBonusAttack) * realmAtkMul;
-            float totalHpBase = (baseMaxHp + activeNormalPantsHp + redBonusHp) * realmDefMul;
-            float totalArmorBase = (baseArmor + activeNormalArmorDef + activeNormalBootsDef + redBonusArmor) * realmDefMul;
+            // 2. Tính Chỉ Số Hiện Tại = (Gốc + Cấp Độ + Trang Bị Đang Mặc) × Đột Phá Cảnh Giới × Cường Hóa 3 hệ!
+            float totalAtkBase = (baseAttack + LevelBonusAttack + activeNormalWeaponAtk + redBonusAttack) * realmAtkMul;
+            float totalHpBase = (baseMaxHp + LevelBonusHp + activeNormalPantsHp + redBonusHp) * realmDefMul;
+            float totalArmorBase = (baseArmor + LevelBonusArmor + activeNormalArmorDef + activeNormalBootsDef + redBonusArmor) * realmDefMul;
 
             if (isSusanooBuffActive)
             {
@@ -366,7 +419,7 @@ namespace Shaderwing
                 currentAttack = totalAtkBase;
             }
 
-            maxEnergy = Mathf.Round((baseMaxEnergy + redBonusEnergy) * realmDefMul);
+            maxEnergy = Mathf.Round((baseMaxEnergy + LevelBonusEnergy + redBonusEnergy) * realmDefMul);
             energyRegenPerSec = initialBaseEnergyRegen + (maxEnergy * 0.02f);
 
             if (refillFull)
@@ -828,77 +881,479 @@ namespace Shaderwing
             currentHp = Mathf.Min(maxHp, currentHp + amount);
         }
 
+        public void GainExp(long amount)
+        {
+            if (amount <= 0L) return;
+            currentExp += amount;
+            bool leveledUp = false;
+            int safety = 0;
+            while (currentExp >= ExpToNextLevel && safety++ < 50)
+            {
+                currentExp -= ExpToNextLevel;
+                playerLevel++;
+                leveledUp = true;
+            }
+            if (leveledUp)
+            {
+                RecalculateDerivedStats(true);
+                _levelUpBannerText = GameSettingsManager.L(
+                    $"★ LÊN CẤP Lv.{playerLevel}! (+150 Công • +1,200 HP • +45 Giáp • +200 Nội Năng)",
+                    $"★ LEVEL UP Lv.{playerLevel}! (+150 ATK • +1,200 HP • +45 DEF • +200 Energy)");
+                _levelUpBannerTimer = 4.0f;
+                ProceduralSfxManager.PlayRedLootDrop();
+            }
+            SaveUpgrades();
+        }
+
+        public void RecordEnemyKill(bool isBoss, bool isDragonBoss)
+        {
+            if (isDragonBoss)
+            {
+                questKillsDragonBoss++;
+                questKillsBoss++;
+            }
+            else if (isBoss)
+            {
+                questKillsBoss++;
+            }
+            else
+            {
+                questKillsNormal++;
+            }
+            SaveUpgrades();
+        }
+
+        private struct QuestDef
+        {
+            public string TitleVi;
+            public string TitleEn;
+            public int Target;
+            public int RewardGold;
+            public int RewardDiamonds;
+            public int RewardRedDiamonds;
+            public long RewardExp;
+            public int MetricKind; // 0=normal, 1=boss, 2=dragon, 3=level
+        }
+
+        private static readonly QuestDef[] AllQuests =
+        {
+            new QuestDef { TitleVi = "Khởi Đầu Tu Luyện — Hạ 5 Quái Thường", TitleEn = "First Hunt — Defeat 5 Normal Monsters", Target = 5, RewardGold = 15000, RewardExp = 400, MetricKind = 0 },
+            new QuestDef { TitleVi = "Sát Thần Diệt Quái — Hạ 20 Quái Thường", TitleEn = "Monster Slayer — Defeat 20 Normal Monsters", Target = 20, RewardGold = 60000, RewardExp = 1200, RewardRedDiamonds = 1, MetricKind = 0 },
+            new QuestDef { TitleVi = "Chinh Phục Lãnh Chúa — Hạ 3 Boss Khu Vực", TitleEn = "Boss Conqueror — Defeat 3 Area Bosses", Target = 3, RewardGold = 120000, RewardExp = 2500, RewardRedDiamonds = 3, MetricKind = 1 },
+            new QuestDef { TitleVi = "Đồ Long Chiến Thần — Hạ 1 Boss Rồng Đêm", TitleEn = "Dragon Slayer — Defeat 1 Night Dragon Boss", Target = 1, RewardGold = 350000, RewardExp = 5000, RewardRedDiamonds = 6, MetricKind = 2 },
+            new QuestDef { TitleVi = "Tu Luyện Đột Phá — Đạt Cấp Độ Lv.5", TitleEn = "Cultivation — Reach Level 5", Target = 5, RewardGold = 100000, RewardDiamonds = 2000, RewardRedDiamonds = 3, MetricKind = 3 },
+            new QuestDef { TitleVi = "Chí Tôn Tuyệt Đỉnh — Đạt Cấp Độ Lv.10", TitleEn = "Supreme Master — Reach Level 10", Target = 10, RewardGold = 500000, RewardDiamonds = 10000, RewardRedDiamonds = 10, MetricKind = 3 }
+        };
+
+        private int GetQuestProgress(QuestDef q)
+        {
+            switch (q.MetricKind)
+            {
+                case 0: return questKillsNormal;
+                case 1: return questKillsBoss;
+                case 2: return questKillsDragonBoss;
+                default: return playerLevel;
+            }
+        }
+
+        private bool IsQuestClaimed(int idx) => (_questClaimedMask & (1 << idx)) != 0;
+
+        public bool HasAnyClaimableQuest()
+        {
+            for (int i = 0; i < AllQuests.Length; i++)
+            {
+                if (!IsQuestClaimed(i) && GetQuestProgress(AllQuests[i]) >= AllQuests[i].Target)
+                    return true;
+            }
+            return false;
+        }
+
+        private void ClaimQuestReward(int idx)
+        {
+            if (idx < 0 || idx >= AllQuests.Length || IsQuestClaimed(idx)) return;
+            var q = AllQuests[idx];
+            if (GetQuestProgress(q) < q.Target) return;
+
+            _questClaimedMask |= (1 << idx);
+            if (q.RewardGold > 0) goldCoins += q.RewardGold;
+            if (q.RewardDiamonds > 0) diamonds += q.RewardDiamonds;
+            if (q.RewardRedDiamonds > 0) RedLootInventory.AddRedDiamonds(q.RewardRedDiamonds);
+            if (q.RewardExp > 0) GainExp(q.RewardExp);
+            else SaveUpgrades();
+
+            ProceduralSfxManager.PlayCoinPickup();
+            NotifyNewWardrobeItem(GameSettingsManager.L($"Đã nhận thưởng nhiệm vụ!", "Quest reward claimed!"));
+        }
+
+        /// <summary>
+        /// Kiểm tra điểm chạm/click (tọa độ GUI y=0 ở mép trên) có nằm trên cụm HUD trên hoặc Popup đang mở không,
+        /// giúp chặn tuyệt đối việc nhân vật đánh hoặc xoay camera khi nhấn nút UI!
+        /// </summary>
+        public bool IsPointOverTopHud(Vector2 guiPos)
+        {
+            if (hideHud) return false;
+            if (IsAnyPopupOpen) return true;
+
+            float sw = Screen.width;
+            float sh = Screen.height;
+            float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.72f, 1.30f);
+
+            // Vùng góc trên trái (Avatar + Thanh HP/Nội năng/EXP)
+            if (new Rect(0f, 0f, 330f * uiScale, 108f * uiScale).Contains(guiPos))
+                return true;
+
+            // Vùng góc trên phải (3 thẻ tiền tệ + nút Cài đặt + hàng 4 nút Sự kiện/Nhiệm vụ/Cửa hàng/Đặc quyền)
+            if (new Rect(sw - 460f * uiScale, 0f, 460f * uiScale, 122f * uiScale).Contains(guiPos))
+                return true;
+
+            return false;
+        }
+
+        private void EnsureHudShapes()
+        {
+            if (_hudCircleTex == null)
+            {
+                const int s = 64;
+                _hudCircleTex = new Texture2D(s, s, TextureFormat.RGBA32, false);
+                Color[] cols = new Color[s * s];
+                float r = s * 0.5f;
+                for (int y = 0; y < s; y++)
+                {
+                    for (int x = 0; x < s; x++)
+                    {
+                        float d = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), new Vector2(r, r));
+                        float a = Mathf.Clamp01((r - d) * 1.4f);
+                        cols[y * s + x] = new Color(1f, 1f, 1f, a);
+                    }
+                }
+                _hudCircleTex.SetPixels(cols);
+                _hudCircleTex.Apply();
+            }
+            if (_hudRoundRectTex == null)
+            {
+                const int s = 32;
+                _hudRoundRectTex = new Texture2D(s, s, TextureFormat.RGBA32, false);
+                Color[] cols = new Color[s * s];
+                float rad = 8f;
+                for (int y = 0; y < s; y++)
+                {
+                    for (int x = 0; x < s; x++)
+                    {
+                        float dx = Mathf.Max(0f, Mathf.Abs(x + 0.5f - s * 0.5f) - (s * 0.5f - rad));
+                        float dy = Mathf.Max(0f, Mathf.Abs(y + 0.5f - s * 0.5f) - (s * 0.5f - rad));
+                        float d = Mathf.Sqrt(dx * dx + dy * dy);
+                        float a = Mathf.Clamp01((rad - d) * 1.4f);
+                        cols[y * s + x] = new Color(1f, 1f, 1f, a);
+                    }
+                }
+                _hudRoundRectTex.SetPixels(cols);
+                _hudRoundRectTex.Apply();
+            }
+        }
+
+        private void DrawHudCircle(Vector2 center, float radius, Color col)
+        {
+            GUI.color = col;
+            GUI.DrawTexture(new Rect(center.x - radius, center.y - radius, radius * 2f, radius * 2f), _hudCircleTex);
+        }
+
+        private void DrawHudPill(Rect r, Color fillCol, Color borderCol)
+        {
+            GUI.color = borderCol;
+            GUI.DrawTexture(new Rect(r.x - 1.5f, r.y - 1.5f, r.width + 3f, r.height + 3f), _hudRoundRectTex);
+            GUI.color = fillCol;
+            GUI.DrawTexture(r, _hudRoundRectTex);
+        }
+
+        private void DrawStylizedAvatarPortrait(Vector2 center, float radius)
+        {
+            // Khung tròn vàng kim phát sáng + nền đỏ rực + chân dung nhân vật voxel phong cách ảnh mẫu
+            DrawHudCircle(center, radius + 3.5f, new Color(1.0f, 0.80f, 0.24f, 0.96f));
+            DrawHudCircle(center, radius + 1.2f, new Color(0.32f, 0.10f, 0.08f, 0.98f));
+            DrawHudCircle(center, radius, new Color(0.42f, 0.08f, 0.12f, 0.96f));
+
+            float headW = radius * 1.05f;
+            float headH = radius * 0.96f;
+            float hx = center.x - headW * 0.5f;
+            float hy = center.y - headH * 0.42f;
+            // Tóc đen gọn gàng (đã bỏ băng đô theo thiết kế nhân vật mới)
+            GUI.color = new Color(0.10f, 0.08f, 0.14f);
+            GUI.DrawTexture(new Rect(hx - 2f, hy - headH * 0.22f, headW + 4f, headH * 0.36f), whiteTex);
+            // Khuôn mặt
+            GUI.color = new Color(0.96f, 0.80f, 0.68f);
+            GUI.DrawTexture(new Rect(hx, hy, headW, headH * 0.78f), whiteTex);
+            // Đôi mắt sáng sắc nét
+            float eyeS = headW * 0.18f;
+            GUI.color = new Color(0.10f, 0.08f, 0.14f);
+            GUI.DrawTexture(new Rect(center.x - headW * 0.28f, hy + headH * 0.32f, eyeS, eyeS), whiteTex);
+            GUI.DrawTexture(new Rect(center.x + headW * 0.10f, hy + headH * 0.32f, eyeS, eyeS), whiteTex);
+            // Áo giáp vai đỏ-vàng phía dưới cằm
+            GUI.color = new Color(0.76f, 0.10f, 0.12f);
+            GUI.DrawTexture(new Rect(center.x - radius * 0.65f, hy + headH * 0.76f, radius * 1.30f, radius * 0.32f), whiteTex);
+            GUI.color = new Color(0.98f, 0.78f, 0.22f);
+            GUI.DrawTexture(new Rect(center.x - radius * 0.18f, hy + headH * 0.76f, radius * 0.36f, radius * 0.24f), whiteTex);
+
+            // Huy hiệu Lv.X vàng kim ở đáy Avatar
+            float badgeW = radius * 1.38f;
+            float badgeH = 18f;
+            Rect bRect = new Rect(center.x - badgeW * 0.5f, center.y + radius - 9f, badgeW, badgeH);
+            DrawHudPill(bRect, new Color(0.32f, 0.18f, 0.04f, 0.96f), new Color(1.0f, 0.84f, 0.28f, 0.98f));
+            GUI.color = new Color(1.0f, 0.92f, 0.44f);
+            _barLabelStyle.fontSize = 11;
+            GUI.Label(bRect, $"Lv.{playerLevel}", _barLabelStyle);
+            GUI.color = Color.white;
+        }
+
         private void OnGUI()
         {
-            if (hideHud) return;
+            bool anyNpcOrSkillOpen = WorldNpcHubManager.IsAnyNpcPanelOpen
+                || (MultiClassPlayerController.ActivePlayers.Count > 0
+                    && MultiClassPlayerController.ActivePlayers[0] != null
+                    && MultiClassPlayerController.ActivePlayers[0].IsSkillPanelOpen);
+            if (hideHud || anyNpcOrSkillOpen) return;
             EnsureGuiStyles();
+            EnsureHudShapes();
 
-            float barW = 260f;
-            float barH = 22f;
-            float x = 24f;
-            float y = 24f;
+            if (_levelUpBannerTimer > 0f)
+                _levelUpBannerTimer = Mathf.Max(0f, _levelUpBannerTimer - Time.deltaTime);
 
-            // HP Bar (Đổi màu theo trạng thái cường hóa Pháp Tướng / Long Hồn)
-            Color hpCol = isSusanooBuffActive ? new Color(0.96f, 0.36f, 0.10f)
-                        : isDragonSpiritBuffActive ? new Color(0.98f, 0.48f, 0.12f)
-                        : new Color(0.85f, 0.2f, 0.2f);
-            string hpTag = isSusanooBuffActive
-                ? $"{GameSettingsManager.L("HP [PHÁP TƯỚNG]", "HP [SOVEREIGN]")}: {Mathf.CeilToInt(currentHp)}/{Mathf.RoundToInt(maxHp)}"
-                : isDragonSpiritBuffActive
-                ? $"{GameSettingsManager.L("HP [LONG HỒN]", "HP [DRAGON]")}: {Mathf.CeilToInt(currentHp)}/{Mathf.RoundToInt(maxHp)}"
-                : $"HP: {Mathf.CeilToInt(currentHp)}/{Mathf.RoundToInt(maxHp)}";
-            DrawBar(x, y, barW, barH, currentHp / Mathf.Max(1f, maxHp), hpCol, hpTag);
-
-            // Energy Bar (Nội năng / Energy)
-            DrawBar(x, y + 30f, barW, barH, currentEnergy / Mathf.Max(1f, maxEnergy), new Color(0.15f, 0.65f, 0.95f),
-                $"{GameSettingsManager.L("Nội năng", "Energy")}: {Mathf.FloorToInt(currentEnergy)}/{Mathf.RoundToInt(maxEnergy)}");
-
-            // Huy hiệu gọn hiển thị Công / Giáp / Chịu Đựng ngay bên phải thanh máu
-            GUI.color = new Color(0f, 0f, 0f, 0.55f);
-            GUI.DrawTexture(new Rect(x + barW + 10f, y, 238f, 52f), whiteTex);
-            GUI.color = isSusanooBuffActive ? new Color(1.0f, 0.86f, 0.32f)
-                      : isBladeDomainBuffActive ? new Color(0.35f, 0.96f, 0.90f)
-                      : isDragonSpiritBuffActive ? new Color(1.0f, 0.68f, 0.24f)
-                      : new Color(0.90f, 0.95f, 1.0f);
-            string atkLabel = isSusanooBuffActive
-                ? $"{GameSettingsManager.L("Công [PHÁP TƯỚNG]", "ATK [SOVEREIGN]")}: {Mathf.RoundToInt(currentAttack)}"
-                : isBladeDomainBuffActive
-                ? $"{GameSettingsManager.L("Công [KIẾM VỰC]", "ATK [DOMAIN]")}: {Mathf.RoundToInt(currentAttack)}"
-                : isDragonSpiritBuffActive
-                ? $"{GameSettingsManager.L("Công [LONG HỒN]", "ATK [DRAGON]")}: {Mathf.RoundToInt(currentAttack)}"
-                : $"{GameSettingsManager.L("Công", "ATK")}: {Mathf.RoundToInt(currentAttack)}";
-            GUI.Label(new Rect(x + barW + 18f, y + 3f, 220f, 22f),
-                $"{atkLabel}   {GameSettingsManager.L("Giáp", "DEF")}: {Mathf.RoundToInt(currentArmor)}", _miniStatStyle);
-            GUI.color = isSusanooBuffActive ? new Color(1.0f, 0.58f, 0.24f)
-                      : isBladeDomainBuffActive ? new Color(0.45f, 0.88f, 1.0f)
-                      : new Color(0.68f, 0.84f, 0.98f);
-            GUI.Label(new Rect(x + barW + 18f, y + 26f, 220f, 22f),
-                $"{GameSettingsManager.L("Giảm ST", "DMG Red")}: {Mathf.RoundToInt(ArmorDamageReductionPercent)}%   {GameSettingsManager.L("Chịu Đựng", "Tenacity")}: {Mathf.RoundToInt(currentEndurance * 100f)}%", _miniStatStyle);
-            GUI.color = Color.white;
-
-            // Gold Coins (Xu Vàng Rồng), Diamonds (Kim Cương) & Red Diamonds (Kim Cương Đỏ Đột Phá) — Top-Right
             float sw = Screen.width;
+            float sh = Screen.height;
+            float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.72f, 1.30f);
+
+            // === 1. GÓC TRÊN TRÁI: AVATAR TRÒN VIỀN VÀNG + TÊN + HP + NỘI NĂNG + EXP (chuẩn ảnh mẫu!) ===
+            float avR = 34f * uiScale;
+            Vector2 avCenter = new Vector2(18f * uiScale + avR, 14f * uiScale + avR);
+            DrawStylizedAvatarPortrait(avCenter, avR);
+
+            float infoX = avCenter.x + avR + 10f * uiScale;
+            float barW = 216f * uiScale;
+            float nameY = 12f * uiScale;
+
+            // Tên nhân vật + cấp độ
+            GUI.color = Color.white;
+            _miniStatStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(15 * uiScale));
+            GUI.Label(new Rect(infoX + 2f, nameY, barW, 22f * uiScale), playerName, _miniStatStyle);
+
+            // Thanh HP đỏ hồng rực bo tròn + biểu tượng trái tim
+            float hpY = nameY + 23f * uiScale;
+            float barH = 19f * uiScale;
+            Color hpCol = isSusanooBuffActive ? new Color(0.98f, 0.40f, 0.12f)
+                        : isDragonSpiritBuffActive ? new Color(0.98f, 0.50f, 0.14f)
+                        : new Color(0.92f, 0.22f, 0.28f);
+            string hpTag = $"HP: {Mathf.CeilToInt(currentHp)} / {Mathf.RoundToInt(maxHp)}";
+            DrawBar(infoX, hpY, barW, barH, currentHp / Mathf.Max(1f, maxHp), hpCol, hpTag, "❤", new Color(1.0f, 0.36f, 0.42f));
+
+            // Thanh Nội Năng xanh lam sáng bo tròn + biểu tượng tia sét
+            float enY = hpY + barH + 5f * uiScale;
+            string enTag = $"{GameSettingsManager.L("Nội năng", "Energy")}: {Mathf.FloorToInt(currentEnergy)} / {Mathf.RoundToInt(maxEnergy)}";
+            DrawBar(infoX, enY, barW, barH, currentEnergy / Mathf.Max(1f, maxEnergy), new Color(0.16f, 0.64f, 0.98f), enTag, "⚡", new Color(0.45f, 0.92f, 1.0f));
+
+            // Thanh EXP vàng-tím rực rỡ ngay dưới thanh Nội năng!
+            float expY = enY + barH + 5f * uiScale;
+            float expH = 14f * uiScale;
+            long needExp = ExpToNextLevel;
+            float expRatio = needExp > 0L ? Mathf.Clamp01((float)((double)currentExp / needExp)) : 1f;
+            string expTag = $"EXP: {currentExp:N0} / {needExp:N0} ({Mathf.FloorToInt(expRatio * 100f)}%)";
+            DrawBar(infoX, expY, barW, expH, expRatio, new Color(0.96f, 0.72f, 0.14f), expTag, "★", new Color(1.0f, 0.88f, 0.30f));
+
+            // Bộ đếm ngược 1 phút trước khi World Boss Rồng xuất hiện — đặt ngay bên dưới thanh EXP!
+            float bossSecsLeft = Shaderwing.Procedural.ProceduralSkyIslandMap.CurrentSecondsUntilNightBoss;
+            float bossLead = Shaderwing.Procedural.ProceduralSkyIslandMap.BossWarningLeadSeconds;
+            if (bossSecsLeft > 0f && bossSecsLeft <= bossLead)
+            {
+                float cdY = expY + expH + 6f * uiScale;
+                float cdH = 20f * uiScale;
+                int totalSec = Mathf.Clamp(Mathf.CeilToInt(bossSecsLeft), 0, 60);
+                int mm = totalSec / 60;
+                int ss = totalSec % 60;
+                float ratio = Mathf.Clamp01(bossSecsLeft / bossLead);
+                bool urgent = totalSec <= 10;
+                float blink = urgent ? (0.68f + 0.32f * Mathf.Sin(Time.unscaledTime * 11f)) : 1f;
+                Color barFillCol = Color.Lerp(new Color(0.96f, 0.18f, 0.14f), new Color(1.0f, 0.54f, 0.12f), ratio);
+                Color borderCol = urgent
+                    ? new Color(1.0f, 0.24f, 0.18f, 0.96f * blink)
+                    : new Color(1.0f, 0.72f, 0.22f, 0.92f);
+
+                Rect cdRect = new Rect(infoX, cdY, barW, cdH);
+                DrawHudPill(cdRect, new Color(0.14f, 0.04f, 0.04f, 0.92f), borderCol);
+                float fillW = Mathf.Max(0f, (barW - 4f) * ratio);
+                if (fillW > 1f)
+                {
+                    GUI.color = new Color(barFillCol.r, barFillCol.g, barFillCol.b, 0.85f * blink);
+                    GUI.DrawTexture(new Rect(infoX + 2f, cdY + 2f, fillW, cdH - 4f), Texture2D.whiteTexture);
+                }
+                GUI.color = new Color(1.0f, 0.95f, 0.72f);
+                _barLabelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.5f * uiScale));
+                string cdLabel = GameSettingsManager.L(
+                    $"🐉 Boss Rồng xuất hiện: {mm:00}:{ss:00}",
+                    $"🐉 Dragon Boss in: {mm:00}:{ss:00}");
+                GUI.Label(cdRect, cdLabel, _barLabelStyle);
+                GUI.color = Color.white;
+            }
+            else if (Shaderwing.Procedural.ProceduralSkyIslandMap.IsCurrentlyNight && ProceduralEnemy.IsNightDragonAlive)
+            {
+                float cdY = expY + expH + 6f * uiScale;
+                float cdH = 19f * uiScale;
+                Rect liveRect = new Rect(infoX, cdY, barW, cdH);
+                float pulse = 0.78f + 0.22f * Mathf.Sin(Time.unscaledTime * 5.5f);
+                DrawHudPill(liveRect, new Color(0.22f, 0.04f, 0.06f, 0.92f), new Color(1.0f, 0.28f, 0.22f, pulse));
+                GUI.color = new Color(1.0f, 0.86f, 0.36f);
+                _barLabelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11f * uiScale));
+                GUI.Label(liveRect, GameSettingsManager.L("🔥 Xích Diễm Long Vương Đã Xuất Hiện!", "🔥 Crimson Dragon Lord Has Arrived!"), _barLabelStyle);
+                GUI.color = Color.white;
+            }
+
+            // === 2. GÓC TRÊN PHẢI: 3 THẺ TIỀN TỆ GẦN NHAU + NÚT CÀI ĐẶT ⚙ TRÒN (chuẩn ảnh mẫu!) ===
             Texture2D goldIcon = RedLootInventory.GetGoldCoinIcon();
+            Texture2D blueGemIcon = RedLootInventory.GetBlueDiamondIcon();
             Texture2D redGemIcon = RedLootInventory.GetIcon(RedItemKind.RedDiamond);
 
-            if (goldIcon != null)
-                GUI.DrawTexture(new Rect(sw - 432f, 20f, 22f, 22f), goldIcon, ScaleMode.ScaleToFit, true);
-            GUI.color = new Color(1f, 0.85f, 0.2f);
-            GUI.Label(new Rect(sw - 408f, 20f, 130f, 24f), $"{GameSettingsManager.L("Vàng", "Gold")}: {goldCoins:N0}", _currencyStyle);
+            string goldTxt = $"{goldCoins:N0}";
+            string blueTxt = $"{diamonds:N0}";
+            string redTxt = $"x{RedLootInventory.RedDiamondCount}";
 
-            GUI.color = new Color(0.35f, 0.92f, 1f);
-            GUI.Label(new Rect(sw - 274f, 20f, 126f, 24f), $"💎 {diamonds:N0}", _currencyStyle);
+            float pillH = 29f * uiScale;
+            float pillY = 14f * uiScale;
+            float gap = 7f * uiScale;
+            float iconSize = 21f * uiScale;
+            float plusW = 16f * uiScale;
+            float cfgR = 17f * uiScale;
+            Vector2 cfgCenter = new Vector2(sw - 16f * uiScale - cfgR, pillY + pillH * 0.5f);
 
-            if (redGemIcon != null)
-                GUI.DrawTexture(new Rect(sw - 142f, 20f, 22f, 22f), redGemIcon, ScaleMode.ScaleToFit, true);
-            GUI.color = new Color(1.0f, 0.34f, 0.36f);
-            GUI.Label(new Rect(sw - 118f, 20f, 94f, 24f), $"x{RedLootInventory.RedDiamondCount}", _currencyStyle);
+            _currencyStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13 * uiScale));
+            float redW = Mathf.Max(78f * uiScale, _currencyStyle.CalcSize(new GUIContent(redTxt)).x + iconSize + plusW + 20f * uiScale);
+            float blueW = Mathf.Max(98f * uiScale, _currencyStyle.CalcSize(new GUIContent(blueTxt)).x + iconSize + plusW + 20f * uiScale);
+            float goldW = Mathf.Max(88f * uiScale, _currencyStyle.CalcSize(new GUIContent(goldTxt)).x + iconSize + plusW + 20f * uiScale);
+
+            float redX = cfgCenter.x - cfgR - gap - redW;
+            float blueX = redX - gap - blueW;
+            float goldX = blueX - gap - goldW;
+
+            // Pill 1: Vàng (Nhấn để mở bảng Quy Đổi Vàng bằng Kim Cương!)
+            Rect goldPillRect = new Rect(goldX, pillY, goldW, pillH);
+            DrawHudPill(goldPillRect, new Color(0.07f, 0.08f, 0.18f, 0.92f), new Color(0.96f, 0.78f, 0.24f, 0.82f));
+            GUI.color = Color.white;
+            if (goldIcon != null) GUI.DrawTexture(new Rect(goldX + 5f * uiScale, pillY + (pillH - iconSize) * 0.5f, iconSize, iconSize), goldIcon, ScaleMode.ScaleToFit, true);
+            GUI.color = new Color(1f, 0.90f, 0.34f);
+            GUI.Label(new Rect(goldX + iconSize + 6f * uiScale, pillY, goldW - iconSize - plusW - 10f * uiScale, pillH), goldTxt, _currencyStyle);
+            GUI.color = new Color(1f, 0.86f, 0.28f);
+            _barLabelStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(15 * uiScale));
+            GUI.Label(new Rect(goldX + goldW - plusW - 3f * uiScale, pillY - 1f, plusW, pillH), "+", _barLabelStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(goldPillRect, ""))
+                activePopup = activePopup == HudPopupKind.GoldExchange ? HudPopupKind.None : HudPopupKind.GoldExchange;
+
+            // Pill 2: Kim Cương Xanh (Nhấn để mở mục Nạp Kim Cương!)
+            Rect bluePillRect = new Rect(blueX, pillY, blueW, pillH);
+            DrawHudPill(bluePillRect, new Color(0.07f, 0.08f, 0.18f, 0.92f), new Color(0.32f, 0.84f, 1.0f, 0.82f));
+            GUI.color = Color.white;
+            if (blueGemIcon != null) GUI.DrawTexture(new Rect(blueX + 5f * uiScale, pillY + (pillH - iconSize) * 0.5f, iconSize, iconSize), blueGemIcon, ScaleMode.ScaleToFit, true);
+            GUI.color = new Color(0.48f, 0.95f, 1f);
+            GUI.Label(new Rect(blueX + iconSize + 6f * uiScale, pillY, blueW - iconSize - plusW - 10f * uiScale, pillH), blueTxt, _currencyStyle);
+            GUI.color = new Color(0.75f, 0.96f, 1f);
+            GUI.Label(new Rect(blueX + blueW - plusW - 3f * uiScale, pillY - 1f, plusW, pillH), "+", _barLabelStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(bluePillRect, ""))
+                activePopup = activePopup == HudPopupKind.DiamondTopUp ? HudPopupKind.None : HudPopupKind.DiamondTopUp;
+
+            // Pill 3: Kim Cương Đỏ
+            DrawHudPill(new Rect(redX, pillY, redW, pillH), new Color(0.14f, 0.06f, 0.14f, 0.94f), new Color(1.0f, 0.34f, 0.38f, 0.86f));
+            GUI.color = Color.white;
+            if (redGemIcon != null) GUI.DrawTexture(new Rect(redX + 5f * uiScale, pillY + (pillH - iconSize) * 0.5f, iconSize, iconSize), redGemIcon, ScaleMode.ScaleToFit, true);
+            GUI.color = new Color(1.0f, 0.44f, 0.46f);
+            GUI.Label(new Rect(redX + iconSize + 6f * uiScale, pillY, redW - iconSize - plusW - 10f * uiScale, pillH), redTxt, _currencyStyle);
+            GUI.color = new Color(1.0f, 0.70f, 0.72f);
+            GUI.Label(new Rect(redX + redW - plusW - 3f * uiScale, pillY - 1f, plusW, pillH), "+", _barLabelStyle);
+
+            // Nút Cài Đặt ⚙ hình tròn góc trên cùng bên phải
+            DrawHudCircle(cfgCenter, cfgR + 2f, new Color(0.45f, 0.62f, 1.0f, 0.90f));
+            DrawHudCircle(cfgCenter, cfgR, new Color(0.10f, 0.12f, 0.28f, 0.95f));
+            GUI.color = Color.white;
+            _barLabelStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(18 * uiScale));
+            GUI.Label(new Rect(cfgCenter.x - cfgR, cfgCenter.y - cfgR, cfgR * 2f, cfgR * 2f), "⚙", _barLabelStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(new Rect(cfgCenter.x - cfgR, cfgCenter.y - cfgR, cfgR * 2f, cfgR * 2f), ""))
+            {
+                activePopup = HudPopupKind.None;
+                OnSettingsButtonClicked?.Invoke();
+            }
+
+            // === 3. HÀNG 4 NÚT TRÒN VIỀN VÀNG NGAY DƯỚI THANH TIỀN TỆ: Sự Kiện | Nhiệm Vụ | Cửa Hàng | Đặc Quyền ===
+            float featR = 22f * uiScale;
+            float featGap = 62f * uiScale;
+            float featY = pillY + pillH + 28f * uiScale;
+            float featStartX = sw - 22f * uiScale - featR - featGap * 3f;
+            string[] featIcons = { "🎁", "📋", "🏪", "👑" };
+            string[] featNames =
+            {
+                GameSettingsManager.L("Sự Kiện", "Events"),
+                GameSettingsManager.L("Nhiệm Vụ", "Quests"),
+                GameSettingsManager.L("Cửa Hàng", "Shop"),
+                GameSettingsManager.L("Đặc Quyền", "VIP")
+            };
+            Color[] featBgCols =
+            {
+                new Color(0.32f, 0.12f, 0.16f, 0.92f),
+                new Color(0.12f, 0.18f, 0.34f, 0.92f),
+                new Color(0.28f, 0.14f, 0.18f, 0.92f),
+                new Color(0.30f, 0.20f, 0.08f, 0.92f)
+            };
+
+            bool hasQuestDot = HasAnyClaimableQuest();
+            for (int f = 0; f < 4; f++)
+            {
+                Vector2 fc = new Vector2(featStartX + f * featGap, featY);
+                DrawHudCircle(fc, featR + 2.2f, new Color(0.98f, 0.78f, 0.26f, 0.92f));
+                DrawHudCircle(fc, featR, featBgCols[f]);
+
+                GUI.color = new Color(1.0f, 0.92f, 0.62f);
+                _barLabelStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(17 * uiScale));
+                GUI.Label(new Rect(fc.x - featR, fc.y - featR, featR * 2f, featR * 2f), featIcons[f], _barLabelStyle);
+
+                // Chấm đỏ thông báo nhỏ góc trên phải nút (Nhiệm vụ chỉ báo khi có thưởng chờ nhận!)
+                if (f != 1 || hasQuestDot)
+                {
+                    Vector2 dotC = fc + new Vector2(featR * 0.72f, -featR * 0.72f);
+                    DrawHudCircle(dotC, 5.5f * uiScale, new Color(0.96f, 0.16f, 0.20f, 0.98f));
+                }
+
+                // Nhãn dưới nút
+                GUI.color = Color.white;
+                _barLabelStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+                GUI.Label(new Rect(fc.x - 32f * uiScale, fc.y + featR + 1f, 64f * uiScale, 16f * uiScale), featNames[f], _barLabelStyle);
+
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(new Rect(fc.x - featR, fc.y - featR, featR * 2f, featR * 2f), ""))
+                {
+                    if (f == 1)
+                        activePopup = activePopup == HudPopupKind.Quests ? HudPopupKind.None : HudPopupKind.Quests;
+                    else if (f == 2)
+                        WorldNpcHubManager.ShowNpcDirectionToast(WorldNpcKind.SakuraMerchant);
+                    else if (f == 3)
+                        activePopup = activePopup == HudPopupKind.DiamondTopUp ? HudPopupKind.None : HudPopupKind.DiamondTopUp;
+                    else
+                        NotifyNewWardrobeItem($"{featNames[f]} — {GameSettingsManager.L("Săn Boss Rồng Đêm x2 Tỉ Lệ Đồ Đỏ!", "Night Dragon Boss x2 Red Drop!")}");
+                }
+            }
             GUI.color = Color.white;
 
-            // Events button (Top-Right below currency)
-            if (GUI.Button(new Rect(sw - 135f, 50f, 110f, 30f), GameSettingsManager.L("Sự kiện", "Events")))
+            // Vẽ Popup đang mở (Nạp Kim Cương / Quy Đổi Vàng / Nhiệm Vụ Chuyên Sâu)
+            if (IsAnyPopupOpen)
+                DrawActiveHudPopup(sw, sh, uiScale, goldIcon, blueGemIcon, redGemIcon);
+
+            // Banner ăn mừng LÊN CẤP nổi bật ở giữa phía trên màn hình
+            if (_levelUpBannerTimer > 0f && !string.IsNullOrEmpty(_levelUpBannerText))
             {
-                Debug.Log(GameSettingsManager.L("Mở bảng Sự kiện!", "Open Events!"));
+                float alpha = Mathf.Clamp01(_levelUpBannerTimer);
+                float bw = Mathf.Min(sw - 80f, 520f * uiScale);
+                float bh = 38f * uiScale;
+                Rect br = new Rect((sw - bw) * 0.5f, 76f * uiScale, bw, bh);
+                DrawHudPill(br, new Color(0.24f, 0.12f, 0.04f, 0.92f * alpha), new Color(1.0f, 0.86f, 0.26f, 0.98f * alpha));
+                GUI.color = new Color(1.0f, 0.94f, 0.46f, alpha);
+                _barLabelStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14 * uiScale));
+                GUI.Label(br, _levelUpBannerText, _barLabelStyle);
+                GUI.color = Color.white;
             }
 
             // Thông báo ngắn khi vừa nhận đồ mới vào Tủ Đồ
@@ -907,29 +1362,279 @@ namespace Shaderwing
                 float alpha = Mathf.Clamp01(lastItemToastTimer);
                 float toastW = Mathf.Min(sw - 48f, 360f);
                 float toastH = 30f;
-                float toastX = 24f;
-                float toastY = 166f;
+                float toastX = infoX;
+                float toastY = expY + expH + 10f * uiScale;
                 GUI.color = new Color(0.12f, 0.06f, 0.22f, 0.88f * alpha);
                 GUI.DrawTexture(new Rect(toastX, toastY, toastW, toastH), whiteTex);
                 GUI.color = new Color(1.0f, 0.28f, 0.28f, 0.95f * alpha);
                 GUI.DrawTexture(new Rect(toastX, toastY, 4f, toastH), whiteTex);
                 GUI.color = new Color(1.0f, 0.92f, 0.55f, alpha);
                 GUI.Label(new Rect(toastX + 10f, toastY, toastW - 16f, toastH),
-                    $"● {GameSettingsManager.L("Nhận đồ mới (Tủ Đồ)", "New Item (Bag)")}: {lastReceivedWardrobeItem}", _miniStatStyle);
+                    $"● {lastReceivedWardrobeItem}", _miniStatStyle);
                 GUI.color = Color.white;
             }
         }
 
-        private void DrawBar(float x, float y, float w, float h, float ratio, Color fillColor, string label)
+        private void DrawBar(float x, float y, float w, float h, float ratio, Color fillColor, string label, string icon = null, Color? iconColor = null)
         {
-            GUI.color = new Color(0f, 0f, 0f, 0.65f);
-            GUI.DrawTexture(new Rect(x - 2, y - 2, w + 4, h + 4), whiteTex);
+            DrawHudPill(new Rect(x, y, w, h), new Color(0.06f, 0.06f, 0.14f, 0.88f), new Color(0.92f, 0.76f, 0.34f, 0.42f));
 
-            GUI.color = fillColor;
-            GUI.DrawTexture(new Rect(x, y, w * Mathf.Clamp01(ratio), h), whiteTex);
+            float fillW = Mathf.Max(0f, (w - 2f) * Mathf.Clamp01(ratio));
+            if (fillW > 1f)
+            {
+                GUI.color = fillColor;
+                GUI.DrawTexture(new Rect(x + 1f, y + 1f, fillW, h - 2f), _hudRoundRectTex);
+                // Dải sáng bóng nhẹ nửa trên thanh bar
+                GUI.color = new Color(1f, 1f, 1f, 0.18f);
+                GUI.DrawTexture(new Rect(x + 2f, y + 1f, Mathf.Max(0f, fillW - 2f), (h - 2f) * 0.45f), whiteTex);
+            }
+
+            if (!string.IsNullOrEmpty(icon))
+            {
+                GUI.color = iconColor ?? Color.white;
+                _barLabelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(h * 0.72f));
+                GUI.Label(new Rect(x + 4f, y, h, h), icon, _barLabelStyle);
+            }
 
             GUI.color = Color.white;
-            GUI.Label(new Rect(x, y, w, h), label, _barLabelStyle);
+            _barLabelStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(h * 0.62f));
+            GUI.Label(new Rect(x + 14f, y, w - 16f, h), label, _barLabelStyle);
+        }
+
+        private void DrawActiveHudPopup(float sw, float sh, float uiScale, Texture2D goldIcon, Texture2D blueGemIcon, Texture2D redGemIcon)
+        {
+            // Nền phủ tối toàn màn hình chặn xuyên click xuống game
+            GUI.color = new Color(0.02f, 0.02f, 0.06f, 0.68f);
+            GUI.DrawTexture(new Rect(0f, 0f, sw, sh), whiteTex);
+
+            float pw = Mathf.Min(sw * 0.82f, 620f * uiScale);
+            float ph = Mathf.Min(sh * 0.78f, 440f * uiScale);
+            float px = (sw - pw) * 0.5f;
+            float py = (sh - ph) * 0.5f;
+            float pad = 18f * uiScale;
+
+            // Khung Fantasy xanh tím sâu + viền vàng kim hoàng gia
+            DrawHudPill(new Rect(px, py, pw, ph), new Color(0.06f, 0.07f, 0.16f, 0.97f), new Color(0.96f, 0.76f, 0.26f, 0.96f));
+
+            // Header tiêu đề + Nút đóng đỏ X
+            string title = activePopup == HudPopupKind.DiamondTopUp
+                ? GameSettingsManager.L("◆ NẠP KIM CƯƠNG XANH", "◆ TOP UP DIAMONDS")
+                : activePopup == HudPopupKind.GoldExchange
+                ? GameSettingsManager.L("◆ QUY ĐỔI VÀNG BẰNG KIM CƯƠNG", "◆ EXCHANGE DIAMONDS FOR GOLD")
+                : GameSettingsManager.L("◆ HỆ THỐNG NHIỆM VỤ CHIẾN THẦN", "◆ WARRIOR QUESTS");
+
+            GUI.color = new Color(1.0f, 0.88f, 0.36f);
+            _barLabelStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(19 * uiScale));
+            TextAnchor oldAlign = _barLabelStyle.alignment;
+            _barLabelStyle.alignment = TextAnchor.MiddleLeft;
+            GUI.Label(new Rect(px + pad, py + 12f * uiScale, pw - 70f * uiScale, 32f * uiScale), title, _barLabelStyle);
+            _barLabelStyle.alignment = oldAlign;
+
+            float closeS = 30f * uiScale;
+            Rect closeRect = new Rect(px + pw - pad - closeS, py + 12f * uiScale, closeS, closeS);
+            DrawHudPill(closeRect, new Color(0.84f, 0.18f, 0.20f, 0.98f), new Color(1.0f, 0.80f, 0.34f, 0.90f));
+            GUI.color = Color.white;
+            _barLabelStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(15 * uiScale));
+            GUI.Label(closeRect, "✕", _barLabelStyle);
+            GUI.color = new Color(1f, 1f, 1f, 0f);
+            if (GUI.Button(closeRect, ""))
+            {
+                activePopup = HudPopupKind.None;
+                return;
+            }
+
+            GUI.color = new Color(0.95f, 0.76f, 0.28f, 0.45f);
+            GUI.DrawTexture(new Rect(px + pad, py + 50f * uiScale, pw - pad * 2f, 1.4f), whiteTex);
+
+            float bodyY = py + 60f * uiScale;
+            float bodyH = ph - 76f * uiScale;
+            float bodyW = pw - pad * 2f;
+
+            if (activePopup == HudPopupKind.DiamondTopUp)
+            {
+                // 4 Gói Nạp Kim Cương Xanh (2x2 lưới đẹp mắt)
+                string[] packNames = { "Gói Tân Thủ", "Gói Chiến Thần", "Gói Long Đế", "Gói Chí Tôn" };
+                int[] baseGems = { 1000, 5000, 20000, 100000 };
+                int[] bonusGems = { 200, 1500, 8000, 50000 };
+                string[] prices = { "20,000đ", "100,000đ", "400,000đ", "1,500,000đ" };
+
+                float gapX = 14f * uiScale;
+                float gapY = 14f * uiScale;
+                float cardW = (bodyW - gapX) * 0.5f;
+                float cardH = (bodyH - gapY) * 0.5f;
+
+                for (int i = 0; i < 4; i++)
+                {
+                    int col = i % 2;
+                    int row = i / 2;
+                    Rect cr = new Rect(px + pad + col * (cardW + gapX), bodyY + row * (cardH + gapY), cardW, cardH);
+                    DrawHudPill(cr, new Color(0.08f, 0.14f, 0.28f, 0.95f), new Color(0.35f, 0.86f, 1.0f, 0.82f));
+
+                    GUI.color = new Color(1.0f, 0.88f, 0.36f);
+                    _barLabelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13.5f * uiScale));
+                    GUI.Label(new Rect(cr.x + 8f, cr.y + 8f * uiScale, cr.width - 16f, 22f * uiScale), packNames[i], _barLabelStyle);
+
+                    if (blueGemIcon != null)
+                    {
+                        GUI.color = Color.white;
+                        float isize = 44f * uiScale;
+                        GUI.DrawTexture(new Rect(cr.x + 18f * uiScale, cr.y + 38f * uiScale, isize, isize), blueGemIcon, ScaleMode.ScaleToFit, true);
+                    }
+
+                    GUI.color = new Color(0.45f, 0.96f, 1.0f);
+                    _barLabelStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(16 * uiScale));
+                    GUI.Label(new Rect(cr.x + 68f * uiScale, cr.y + 38f * uiScale, cr.width - 76f * uiScale, 24f * uiScale),
+                        $"+{baseGems[i]:N0} KC", _barLabelStyle);
+
+                    GUI.color = new Color(0.45f, 1.0f, 0.62f);
+                    _barLabelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.5f * uiScale));
+                    GUI.Label(new Rect(cr.x + 68f * uiScale, cr.y + 62f * uiScale, cr.width - 76f * uiScale, 20f * uiScale),
+                        $"Tặng thêm +{bonusGems[i]:N0} KC", _barLabelStyle);
+
+                    Rect btnR = new Rect(cr.x + 16f * uiScale, cr.yMax - 38f * uiScale, cr.width - 32f * uiScale, 28f * uiScale);
+                    DrawHudPill(btnR, new Color(0.94f, 0.70f, 0.16f, 0.98f), new Color(1.0f, 0.94f, 0.56f, 0.95f));
+                    GUI.color = new Color(0.12f, 0.06f, 0.02f);
+                    _barLabelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.5f * uiScale));
+                    GUI.Label(btnR, $"NẠP NGAY • {prices[i]}", _barLabelStyle);
+                    GUI.color = new Color(1f, 1f, 1f, 0f);
+                    if (GUI.Button(btnR, ""))
+                    {
+                        int total = baseGems[i] + bonusGems[i];
+                        diamonds += total;
+                        SaveUpgrades();
+                        ProceduralSfxManager.PlayCoinPickup();
+                        NotifyNewWardrobeItem($"Nạp thành công +{total:N0} Kim Cương Xanh!");
+                    }
+                }
+            }
+            else if (activePopup == HudPopupKind.GoldExchange)
+            {
+                // 4 Gói Quy Đổi Vàng Bằng Kim Cương Xanh (bảng giá dễ nuốt!)
+                int[] costGems = { 100, 500, 1000, 5000 };
+                int[] gainGold = { 50000, 300000, 700000, 4000000 };
+                string[] tags = { "Gói Cơ Bản", "Ưu đãi +20%", "Ưu đãi +40%", "Siêu Hời +60%" };
+
+                float gapX = 14f * uiScale;
+                float gapY = 14f * uiScale;
+                float cardW = (bodyW - gapX) * 0.5f;
+                float cardH = (bodyH - gapY) * 0.5f;
+
+                for (int i = 0; i < 4; i++)
+                {
+                    int col = i % 2;
+                    int row = i / 2;
+                    Rect cr = new Rect(px + pad + col * (cardW + gapX), bodyY + row * (cardH + gapY), cardW, cardH);
+                    DrawHudPill(cr, new Color(0.16f, 0.11f, 0.07f, 0.95f), new Color(0.98f, 0.78f, 0.24f, 0.85f));
+
+                    GUI.color = new Color(0.48f, 1.0f, 0.66f);
+                    _barLabelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12f * uiScale));
+                    GUI.Label(new Rect(cr.x + 8f, cr.y + 8f * uiScale, cr.width - 16f, 20f * uiScale), tags[i], _barLabelStyle);
+
+                    if (goldIcon != null)
+                    {
+                        GUI.color = Color.white;
+                        float isize = 44f * uiScale;
+                        GUI.DrawTexture(new Rect(cr.x + 18f * uiScale, cr.y + 36f * uiScale, isize, isize), goldIcon, ScaleMode.ScaleToFit, true);
+                    }
+
+                    GUI.color = new Color(1.0f, 0.88f, 0.28f);
+                    _barLabelStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(16 * uiScale));
+                    GUI.Label(new Rect(cr.x + 68f * uiScale, cr.y + 42f * uiScale, cr.width - 76f * uiScale, 28f * uiScale),
+                        $"+{gainGold[i]:N0} Vàng", _barLabelStyle);
+
+                    bool canAfford = diamonds >= costGems[i];
+                    Rect btnR = new Rect(cr.x + 16f * uiScale, cr.yMax - 38f * uiScale, cr.width - 32f * uiScale, 28f * uiScale);
+                    DrawHudPill(btnR, canAfford ? new Color(0.18f, 0.58f, 0.96f, 0.98f) : new Color(0.24f, 0.24f, 0.30f, 0.90f),
+                        canAfford ? new Color(0.55f, 0.94f, 1.0f, 0.95f) : new Color(0.45f, 0.45f, 0.52f, 0.65f));
+                    GUI.color = canAfford ? Color.white : new Color(0.68f, 0.68f, 0.74f);
+                    _barLabelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.5f * uiScale));
+                    GUI.Label(btnR, $"ĐỔI BẰNG {costGems[i]:N0} KC", _barLabelStyle);
+                    if (canAfford)
+                    {
+                        GUI.color = new Color(1f, 1f, 1f, 0f);
+                        if (GUI.Button(btnR, ""))
+                        {
+                            diamonds -= costGems[i];
+                            goldCoins += gainGold[i];
+                            SaveUpgrades();
+                            ProceduralSfxManager.PlayCoinPickup();
+                            NotifyNewWardrobeItem($"Quy đổi thành công +{gainGold[i]:N0} Vàng!");
+                        }
+                    }
+                }
+            }
+            else if (activePopup == HudPopupKind.Quests)
+            {
+                // Danh sách 6 Nhiệm Vụ Chuyên Sâu có thanh tiến độ thực + nút Nhận Thưởng!
+                float rowH = 66f * uiScale;
+                float rowGap = 8f * uiScale;
+                float contentH = AllQuests.Length * (rowH + rowGap);
+                float innerW = bodyW - 18f * uiScale;
+
+                _questScrollPos = GUI.BeginScrollView(new Rect(px + pad, bodyY, bodyW, bodyH), _questScrollPos, new Rect(0f, 0f, innerW, contentH));
+                for (int i = 0; i < AllQuests.Length; i++)
+                {
+                    var q = AllQuests[i];
+                    int cur = GetQuestProgress(q);
+                    bool done = cur >= q.Target;
+                    bool claimed = IsQuestClaimed(i);
+                    Rect rr = new Rect(2f, i * (rowH + rowGap) + 2f, innerW - 4f, rowH - 2f);
+
+                    DrawHudPill(rr,
+                        claimed ? new Color(0.08f, 0.14f, 0.12f, 0.88f) : (done ? new Color(0.22f, 0.14f, 0.08f, 0.96f) : new Color(0.09f, 0.11f, 0.22f, 0.94f)),
+                        claimed ? new Color(0.32f, 0.68f, 0.45f, 0.55f) : (done ? new Color(1.0f, 0.86f, 0.28f, 0.96f) : new Color(0.36f, 0.44f, 0.70f, 0.65f)));
+
+                    float btnW = 112f * uiScale;
+                    float textW = rr.width - btnW - 24f * uiScale;
+
+                    _barLabelStyle.alignment = TextAnchor.MiddleLeft;
+                    GUI.color = new Color(1.0f, 0.92f, 0.52f);
+                    _barLabelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.5f * uiScale));
+                    string qTitle = GameSettingsManager.IsEnglish ? q.TitleEn : q.TitleVi;
+                    GUI.Label(new Rect(rr.x + 12f * uiScale, rr.y + 6f * uiScale, textW, 20f * uiScale), qTitle, _barLabelStyle);
+
+                    // Chuỗi phần thưởng
+                    string rewardStr = $"Thưởng: +{q.RewardGold:N0} Vàng";
+                    if (q.RewardExp > 0) rewardStr += $" • +{q.RewardExp:N0} EXP";
+                    if (q.RewardDiamonds > 0) rewardStr += $" • +{q.RewardDiamonds:N0} KC";
+                    if (q.RewardRedDiamonds > 0) rewardStr += $" • +{q.RewardRedDiamonds} KC Đỏ";
+                    GUI.color = new Color(0.68f, 0.94f, 1.0f);
+                    _barLabelStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.8f * uiScale));
+                    GUI.Label(new Rect(rr.x + 12f * uiScale, rr.y + 26f * uiScale, textW, 18f * uiScale), rewardStr, _barLabelStyle);
+
+                    // Thanh tiến độ nhỏ
+                    float pBarW = textW * 0.72f;
+                    float pBarH = 10f * uiScale;
+                    float pBarX = rr.x + 12f * uiScale;
+                    float pBarY = rr.y + 48f * uiScale;
+                    GUI.color = new Color(0.04f, 0.05f, 0.10f, 0.92f);
+                    GUI.DrawTexture(new Rect(pBarX, pBarY, pBarW, pBarH), whiteTex);
+                    float prog = Mathf.Clamp01((float)cur / Mathf.Max(1, q.Target));
+                    GUI.color = done ? new Color(0.32f, 0.96f, 0.54f) : new Color(0.96f, 0.74f, 0.18f);
+                    GUI.DrawTexture(new Rect(pBarX, pBarY, pBarW * prog, pBarH), whiteTex);
+                    GUI.color = Color.white;
+                    GUI.Label(new Rect(pBarX + pBarW + 8f * uiScale, pBarY - 4f, 70f * uiScale, 18f * uiScale), $"{Mathf.Min(cur, q.Target)}/{q.Target}", _barLabelStyle);
+
+                    _barLabelStyle.alignment = TextAnchor.MiddleCenter;
+                    Rect btnR = new Rect(rr.xMax - btnW - 10f * uiScale, rr.y + (rr.height - 32f * uiScale) * 0.5f, btnW, 32f * uiScale);
+                    DrawHudPill(btnR,
+                        claimed ? new Color(0.16f, 0.34f, 0.22f, 0.90f) : (done ? new Color(0.96f, 0.72f, 0.16f, 0.98f) : new Color(0.18f, 0.20f, 0.32f, 0.90f)),
+                        claimed ? new Color(0.40f, 0.85f, 0.55f, 0.75f) : (done ? new Color(1.0f, 0.94f, 0.54f, 0.98f) : new Color(0.38f, 0.44f, 0.62f, 0.65f)));
+                    GUI.color = claimed ? new Color(0.55f, 0.98f, 0.68f) : (done ? new Color(0.12f, 0.06f, 0.02f) : new Color(0.70f, 0.74f, 0.84f));
+                    _barLabelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.5f * uiScale));
+                    GUI.Label(btnR, claimed ? "Đã Nhận ✓" : (done ? "Nhận Thưởng" : "Đang Làm"), _barLabelStyle);
+
+                    if (done && !claimed)
+                    {
+                        GUI.color = new Color(1f, 1f, 1f, 0f);
+                        if (GUI.Button(btnR, ""))
+                            ClaimQuestReward(i);
+                    }
+                }
+                GUI.EndScrollView();
+                _barLabelStyle.alignment = oldAlign;
+            }
+            GUI.color = Color.white;
         }
     }
 }

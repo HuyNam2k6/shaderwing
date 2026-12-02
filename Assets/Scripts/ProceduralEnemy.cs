@@ -147,11 +147,37 @@ namespace Shaderwing
         private bool _lastDisplayedEnglish;
         private Camera _cachedMainCam;
 
-        // Trạng thái Boss Rồng chỉ xuất hiện vào Ban Đêm & thông báo khu vực xuất hiện duy nhất
+        // Trạng thái Boss Rồng chỉ xuất hiện vào Ban Đêm & thông báo khu vực xuất hiện / cảnh báo trước 1 phút
         public static string NightDragonSpawnAnnouncement = "";
         public static float NightDragonAnnouncementTimer = 0f;
+        public static bool IsNightDragonWarningBanner = false;
         private bool _isHiddenForDaytime;
         private bool _killedThisNight;
+
+        public static bool IsNightDragonAlive
+        {
+            get
+            {
+                for (int i = 0; i < ActiveEnemies.Count; i++)
+                {
+                    var e = ActiveEnemies[i];
+                    if (e != null && e.enemyType == EnemyType.AncientDragonBoss && !e.IsDead)
+                        return true;
+                }
+                return false;
+            }
+        }
+
+        public static void TriggerNightBossWarning(float secondsRemaining)
+        {
+            int sec = Mathf.Clamp(Mathf.CeilToInt(secondsRemaining), 1, 60);
+            IsNightDragonWarningBanner = true;
+            NightDragonSpawnAnnouncement = GameSettingsManager.L(
+                $"⚠ CẢNH BÁO: XÍCH DIỄM LONG VƯƠNG SẮP XUẤT HIỆN SAU {sec} GIÂY NỮA!",
+                $"⚠ WARNING: CRIMSON DRAGON LORD ARRIVING IN {sec} SECONDS!");
+            NightDragonAnnouncementTimer = 7.5f;
+            ProceduralSfxManager.PlayDragonRoar();
+        }
 
         public bool IsDead => _isDead || _isHiddenForDaytime;
 
@@ -305,9 +331,10 @@ namespace Shaderwing
                 if (_hpBarRoot != null) _hpBarRoot.gameObject.SetActive(true);
                 UpdateHpBar(true);
 
+                IsNightDragonWarningBanner = false;
                 NightDragonSpawnAnnouncement = GameSettingsManager.L(
-                    "XÍCH DIỄM LONG VƯƠNG (1,000,000 HP) ĐÃ XUẤT HIỆN TẠI QUẢNG TRƯỜNG ANH ĐÀO!",
-                    "CRIMSON DRAGON LORD (1,000,000 HP) HAS APPEARED AT SAKURA PLAZA!");
+                    "XÍCH DIỄM LONG VƯƠNG (1,000,000 HP) ĐÃ XUẤT HIỆN TẠI ĐẤU TRƯỜNG LONG VƯƠNG!",
+                    "CRIMSON DRAGON LORD (1,000,000 HP) HAS APPEARED AT THE DRAGON ARENA!");
                 NightDragonAnnouncementTimer = 8.0f;
                 ProceduralSfxManager.PlayDragonRoar();
             }
@@ -408,8 +435,7 @@ namespace Shaderwing
             transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(dir), 10f * Time.deltaTime);
             float speedMul = _swordMarkTimer > 0f ? 0.65f : 1f;
             Vector3 nextPos = transform.position + dir * (moveSpeed * speedMul * Time.deltaTime);
-            if (Physics.Raycast(new Vector3(nextPos.x, nextPos.y + 4f, nextPos.z), Vector3.down, out RaycastHit hit, 10f))
-                nextPos.y = hit.point.y;
+            nextPos.y = SampleGroundOnlyY(nextPos, nextPos.y, 4.5f, 12f);
             transform.position = nextPos;
 
             _walkTime += Time.deltaTime * 9f;
@@ -431,14 +457,51 @@ namespace Shaderwing
                 _rightArmPivot.localRotation = Quaternion.Euler(-breath, 0f, 0f);
         }
 
+        private static readonly RaycastHit[] _groundHitBuf = new RaycastHit[16];
+
+        private static bool IsTreeOrNonGroundCollider(Collider col)
+        {
+            if (col == null) return true;
+            string n = col.name;
+            return n.Contains("Leaf") || n.Contains("Wood") || n.Contains("Vine") || n.Contains("Roof") || n.Contains("Props_");
+        }
+
+        private float SampleGroundOnlyY(Vector3 pos, float fallbackY, float rayStartOffset, float rayDist)
+        {
+            float terrainRefY = fallbackY;
+            bool hasTerrainRef = ProceduralSkyIslandMap.ActiveInstance != null
+                && ProceduralSkyIslandMap.ActiveInstance.TryGetTerrainSurfaceY(pos, out terrainRefY);
+
+            float startY = (hasTerrainRef ? Mathf.Max(pos.y, terrainRefY) : pos.y) + rayStartOffset;
+            int hits = Physics.RaycastNonAlloc(new Vector3(pos.x, startY, pos.z), Vector3.down, _groundHitBuf, rayDist);
+
+            float bestY = hasTerrainRef ? terrainRefY : fallbackY;
+            float bestDiff = float.MaxValue;
+            bool foundValid = false;
+
+            for (int i = 0; i < hits; i++)
+            {
+                var h = _groundHitBuf[i];
+                if (IsTreeOrNonGroundCollider(h.collider)) continue;
+                if (hasTerrainRef && h.point.y > terrainRefY + 3.5f) continue; // Tuyệt đối không đậu lên ngọn cây / vật thể cao trên đầu
+
+                float diff = Mathf.Abs(h.point.y - (hasTerrainRef ? terrainRefY : fallbackY));
+                if (!foundValid || diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestY = h.point.y;
+                    foundValid = true;
+                }
+            }
+
+            return bestY;
+        }
+
         private void SnapToGround()
         {
             Vector3 pos = transform.position;
-            if (Physics.Raycast(new Vector3(pos.x, pos.y + 15f, pos.z), Vector3.down, out RaycastHit hit, 40f))
-            {
-                pos.y = hit.point.y;
-                transform.position = pos;
-            }
+            pos.y = SampleGroundOnlyY(pos, pos.y, 16f, 44f);
+            transform.position = pos;
         }
 
         private void LateUpdate()
@@ -668,9 +731,10 @@ namespace Shaderwing
 
             if (_playerStats != null)
             {
-                _playerStats.goldCoins += IsBoss ? 500 : 25;
                 _playerStats.GainEnergy(IsBoss ? 100f : 15f);
                 _playerStats.AddSkillPoints(IsBoss ? 1000 : 90);
+                _playerStats.GainExp(enemyType == EnemyType.AncientDragonBoss ? 3500L : (IsBoss ? 800L : 120L));
+                _playerStats.RecordEnemyKill(IsBoss, enemyType == EnemyType.AncientDragonBoss);
 
                 if (enemyType == EnemyType.AncientDragonBoss)
                 {
@@ -681,14 +745,45 @@ namespace Shaderwing
                 }
                 else if (IsBoss)
                 {
-                    CombatFeelManager.TriggerBossKillSlowMo();
+                    SpawnMonsterGoldDrops(8, 110, 175, 1.8f, 4.5f);
                     string droppedItem = PickRandomWardrobeDrop();
                     _playerStats.NotifyNewWardrobeItem(droppedItem);
                 }
-                else if (Random.value < 0.25f)
+                else
                 {
-                    string droppedItem = PickRandomWardrobeDrop();
-                    _playerStats.NotifyNewWardrobeItem(droppedItem);
+                    // Quái thường rơi đồ ngẫu nhiên chuẩn RPG:
+                    // - 45%: Rơi 2–4 Xu Vàng 3D
+                    // - 20%: Rơi 1 Trang Bị Phẩm Xanh Lá (Uncommon)
+                    // - 10%: Rơi 1 Trang Bị Phẩm Xanh Dương (Rare)
+                    // - 25%: Không rơi gì cả
+                    float roll = Random.value;
+                    if (roll < 0.45f)
+                    {
+                        int coinCount = enemyType == EnemyType.OneHornDemon ? Random.Range(3, 5)
+                                      : (enemyType == EnemyType.FlowerFlamethrower ? 3 : Random.Range(2, 4));
+                        int minVal = enemyType == EnemyType.OneHornDemon ? 50 : (enemyType == EnemyType.FlowerFlamethrower ? 35 : 25);
+                        int maxVal = enemyType == EnemyType.OneHornDemon ? 85 : (enemyType == EnemyType.FlowerFlamethrower ? 60 : 48);
+                        SpawnMonsterGoldDrops(coinCount, minVal, maxVal, 1.0f, 2.8f);
+                    }
+                    else if (roll < 0.75f)
+                    {
+                        GearRarity dropRarity = roll < 0.65f ? GearRarity.Green : GearRarity.Blue;
+                        RedItemKind[] pool =
+                        {
+                            RedItemKind.CrimsonDragonBlade,
+                            RedItemKind.CrimsonDragonGauntlets,
+                            RedItemKind.CrimsonDragonOrb,
+                            RedItemKind.CrimsonDragonArmor,
+                            RedItemKind.CrimsonDragonPants,
+                            RedItemKind.CrimsonDragonBoots,
+                            RedItemKind.CrimsonDragonWings
+                        };
+                        RedItemKind chosen = pool[Random.Range(0, pool.Length)];
+                        float ang = Random.Range(0f, Mathf.PI * 2f);
+                        Vector3 off = new Vector3(Mathf.Cos(ang) * 1.8f, 0f, Mathf.Sin(ang) * 1.8f);
+                        WorldLootDrop.SpawnRedEquipment(transform.position, off, chosen, "", dropRarity);
+                    }
+                    // Còn lại 25%: không rơi gì cả
                 }
             }
 
@@ -723,6 +818,21 @@ namespace Shaderwing
                 case 1: return CharacterWardrobe.GetHeadbandName(Random.Range(1, CharacterWardrobe.HeadbandNames.Length));
                 case 2: return CharacterWardrobe.GetFaceName(Random.Range(1, CharacterWardrobe.FaceNames.Length));
                 default: return CharacterWardrobe.GetBackName(Random.Range(1, CharacterWardrobe.BackNames.Length));
+            }
+        }
+
+        /// <summary>
+        /// Rơi Xu Vàng 3D văng đều quanh xác quái thường / Boss khu vực để người chơi nhặt farm Vàng.
+        /// </summary>
+        private void SpawnMonsterGoldDrops(int coinCount, int minGold, int maxGold, float minDist, float maxDist)
+        {
+            Vector3 center = transform.position;
+            for (int i = 0; i < coinCount; i++)
+            {
+                float ang = (i / (float)Mathf.Max(1, coinCount)) * Mathf.PI * 2f + Random.Range(-0.35f, 0.35f);
+                float dist = Random.Range(minDist, maxDist);
+                Vector3 offset = new Vector3(Mathf.Cos(ang) * dist, 0f, Mathf.Sin(ang) * dist);
+                WorldLootDrop.SpawnGoldCoin(center, offset, Random.Range(minGold, maxGold + 1));
             }
         }
 

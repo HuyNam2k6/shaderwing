@@ -227,41 +227,9 @@ namespace Shaderwing
             Func<string, Transform, Vector3, Vector3, Material, GameObject> makePart,
             Func<Shader, Color, Color?, float, float, PbrSurfaceKind, Material> makeMat)
         {
-            if (HeadbandIndex <= 0) return;
-
-            Color bandCol;
-            Color? bandEm = null;
-            Color plateCol = new Color(0.78f, 0.82f, 0.88f);
-            switch (HeadbandIndex)
-            {
-                case 1: bandCol = new Color(0.78f, 0.10f, 0.10f); break; // Đỏ Ninja
-                case 2: bandCol = new Color(0.10f, 0.10f, 0.13f); plateCol = new Color(0.94f, 0.76f, 0.22f); break; // Đen Vàng
-                case 3: bandCol = new Color(0.12f, 0.68f, 0.96f); bandEm = new Color(0.12f, 0.55f, 0.85f); break; // Băng Lam
-                default: bandCol = new Color(0.94f, 0.95f, 0.98f); plateCol = new Color(0.76f, 0.84f, 0.96f); break; // Trắng Kiếm Sĩ
-            }
-
-            Material bandMat = makeMat(urpLit, bandCol, bandEm, 0.05f, 0.14f, PbrSurfaceKind.WovenCloth);
-            Material plateMat = makeMat(urpLit, plateCol, null, 0.85f, 0.65f, PbrSurfaceKind.ForgedMetal);
-
-            // Dải băng đô ôm quanh trán (4 cạnh khớp sát đầu 0.48)
-            float bandY = 0.165f;
-            makePart("Headband_Front", headRoot, new Vector3(0f, bandY, 0.258f), new Vector3(0.535f, 0.088f, 0.036f), bandMat);
-            makePart("Headband_Back", headRoot, new Vector3(0f, bandY, -0.255f), new Vector3(0.535f, 0.088f, 0.042f), bandMat);
-            makePart("Headband_Left", headRoot, new Vector3(-0.262f, bandY, 0f), new Vector3(0.038f, 0.088f, 0.535f), bandMat);
-            makePart("Headband_Right", headRoot, new Vector3(0.262f, bandY, 0f), new Vector3(0.038f, 0.088f, 0.535f), bandMat);
-
-            // Tấm kim loại khắc biểu tượng phía trước trán (cho Băng Đô Ninja & Đen Vàng)
-            if (HeadbandIndex == 1 || HeadbandIndex == 2)
-            {
-                makePart("Headband_Plate", headRoot, new Vector3(0f, bandY, 0.278f), new Vector3(0.25f, 0.072f, 0.022f), plateMat);
-            }
-
-            // Nút thắt + 2 dải dây rủ bay nhẹ sau gáy
-            makePart("Headband_Knot", headRoot, new Vector3(0f, bandY, -0.285f), new Vector3(0.10f, 0.08f, 0.06f), bandMat);
-            var tailL = makePart("Headband_TailL", headRoot, new Vector3(-0.07f, bandY - 0.16f, -0.34f), new Vector3(0.058f, 0.34f, 0.022f), bandMat);
-            tailL.transform.localRotation = Quaternion.Euler(22f, 0f, -14f);
-            var tailR = makePart("Headband_TailR", headRoot, new Vector3(0.07f, bandY - 0.14f, -0.33f), new Vector3(0.058f, 0.30f, 0.022f), bandMat);
-            tailR.transform.localRotation = Quaternion.Euler(18f, 0f, 16f);
+            // Đã gỡ bỏ Băng Đô trên đầu nhân vật theo yêu cầu thiết kế
+            HeadbandIndex = 0;
+            return;
         }
 
         private void BuildHat(

@@ -16,6 +16,13 @@ namespace Shaderwing
         CrimsonDragonBoots = 7      // Giày Đỏ — Chung 3 hệ
     }
 
+    public enum GearRarity
+    {
+        Red = 0,    // Mặc định = 0 để tương thích 100% file save Đồ Đỏ cũ!
+        Green = 1,  // Phẩm Xanh Lá (Uncommon — rớt từ quái thường)
+        Blue = 2    // Phẩm Xanh Dương (Rare — rớt từ quái thường)
+    }
+
     public enum RedEquipSlot
     {
         None = 0,
@@ -31,6 +38,7 @@ namespace Shaderwing
     {
         public string uid;
         public RedItemKind kind;
+        public GearRarity rarity;  // Red (0) = Đồ Đỏ, Green (1) = Xanh Lá, Blue (2) = Xanh Dương
         public int stars;          // 0..5 (Đột phá sao bằng Kim Cương Đỏ)
         public bool isTradeable = true;
 
@@ -241,18 +249,18 @@ namespace Shaderwing
             {
                 case RedItemKind.CrimsonDragonBlade: resName = "crimson_dragon_blade"; break;
                 case RedItemKind.CrimsonDragonGauntlets: resName = "crimson_dragon_gauntlets"; break;
-                case RedItemKind.CrimsonDragonOrb: resName = "crimson_dragon_orb"; break;
+                case RedItemKind.CrimsonDragonOrb: resName = "crimson_dragon_staff"; break;
                 case RedItemKind.CrimsonDragonArmor: resName = "crimson_dragon_armor"; break;
                 case RedItemKind.CrimsonDragonWings: resName = "crimson_dragon_wings"; break;
-                case RedItemKind.CrimsonDragonPants:
-                case RedItemKind.CrimsonDragonBoots:
-                    resName = "crimson_dragon_armor"; break;
-                default: resName = "red_diamond"; break;
+                case RedItemKind.CrimsonDragonPants: resName = "crimson_dragon_pants"; break;
+                case RedItemKind.CrimsonDragonBoots: resName = "crimson_dragon_boots"; break;
+                default: resName = "crimson_dragon_orb"; break;
             }
             return LoadCachedIcon(resName);
         }
 
         public static Texture2D GetGoldCoinIcon() => LoadCachedIcon("dragon_gold_coin");
+        public static Texture2D GetBlueDiamondIcon() => LoadCachedIcon("blue_diamond");
 
         private static Texture2D LoadCachedIcon(string fileNameNoExt)
         {
@@ -290,12 +298,12 @@ namespace Shaderwing
             {
                 case RedItemKind.CrimsonDragonBlade: return GameSettingsManager.L("Huyết Long Kiếm", "Crimson Dragonblade");
                 case RedItemKind.CrimsonDragonGauntlets: return GameSettingsManager.L("Huyết Long Quyền Giáp", "Crimson Dragon Gauntlets");
-                case RedItemKind.CrimsonDragonOrb: return GameSettingsManager.L("Xích Long Pháp Châu", "Crimson Dragon Orb");
+                case RedItemKind.CrimsonDragonOrb: return GameSettingsManager.L("Long Hỏa Pháp Trượng", "Dragonfire Staff");
                 case RedItemKind.CrimsonDragonArmor: return GameSettingsManager.L("Long Giáp Xích Diễm", "Crimson Dragonscale Armor");
                 case RedItemKind.CrimsonDragonWings: return GameSettingsManager.L("Cánh Xích Diễm Long", "Crimson Dragon Wings");
                 case RedItemKind.CrimsonDragonPants: return GameSettingsManager.L("Long Khố Xích Diễm", "Crimson Dragon Greaves");
                 case RedItemKind.CrimsonDragonBoots: return GameSettingsManager.L("Long Ngoa Xích Diễm", "Crimson Dragon Boots");
-                default: return GameSettingsManager.L("Kim Cương Đỏ", "Mythic Red Diamond");
+                default: return GameSettingsManager.L("Xích Long Pháp Châu", "Crimson Dragon Orb");
             }
         }
 
@@ -357,7 +365,45 @@ namespace Shaderwing
             Save();
         }
 
-        public static RedItemInstance AddEquipment(RedItemKind kind)
+        public static Color GetRarityColor(GearRarity rarity)
+        {
+            return rarity switch
+            {
+                GearRarity.Green => new Color(0.24f, 0.90f, 0.42f),
+                GearRarity.Blue => new Color(0.28f, 0.68f, 1.0f),
+                _ => new Color(1.0f, 0.30f, 0.24f)
+            };
+        }
+
+        public static string GetRarityTag(GearRarity rarity)
+        {
+            return rarity switch
+            {
+                GearRarity.Green => GameSettingsManager.L("Xanh Lá", "Green"),
+                GearRarity.Blue => GameSettingsManager.L("Xanh Dương", "Blue"),
+                _ => GameSettingsManager.L("Đồ Đỏ", "Crimson")
+            };
+        }
+
+        public static float GetRarityStatScale(GearRarity rarity)
+        {
+            return rarity switch
+            {
+                GearRarity.Green => 0.22f,
+                GearRarity.Blue => 0.45f,
+                _ => 1.0f
+            };
+        }
+
+        public static string GetItemDisplayName(RedItemInstance item)
+        {
+            if (item == null) return "";
+            string baseName = GetItemName(item.kind);
+            if (item.rarity == GearRarity.Red) return baseName;
+            return $"[{GetRarityTag(item.rarity)}] {baseName}";
+        }
+
+        public static RedItemInstance AddEquipment(RedItemKind kind, GearRarity rarity = GearRarity.Red)
         {
             EnsureLoaded();
             if (kind == RedItemKind.RedDiamond)
@@ -370,6 +416,7 @@ namespace Shaderwing
             {
                 uid = Guid.NewGuid().ToString("N").Substring(0, 10),
                 kind = kind,
+                rarity = rarity,
                 stars = 0,
                 isTradeable = true
             };
@@ -584,7 +631,9 @@ namespace Shaderwing
             if (RollStatsIfMissing(item)) Save();
 
             int s = Mathf.Clamp(item.stars, 0, MaxItemStars);
-            float starMul = 1f + s * 0.15f; // Mỗi sao Đột Phá tăng +15% chỉ số random gốc!
+            float rarityScale = GetRarityStatScale(item.rarity);
+            float critScale = item.rarity == GearRarity.Green ? 0.35f : (item.rarity == GearRarity.Blue ? 0.65f : 1.0f);
+            float starMul = (1f + s * 0.15f) * rarityScale;
 
             switch (item.kind)
             {
@@ -592,7 +641,7 @@ namespace Shaderwing
                 case RedItemKind.CrimsonDragonGauntlets:
                 case RedItemKind.CrimsonDragonOrb:
                     atk = Mathf.Round(item.rolledAtk * starMul);
-                    critChance = (item.rolledCritChancePct + s) * 0.01f;
+                    critChance = (item.rolledCritChancePct * critScale + s) * 0.01f;
                     break;
                 case RedItemKind.CrimsonDragonArmor:
                     armor = Mathf.Round(item.rolledArmor * starMul);
@@ -604,8 +653,8 @@ namespace Shaderwing
                     energy = Mathf.Round(item.rolledEnergy * starMul);
                     break;
                 case RedItemKind.CrimsonDragonWings:
-                    critChance = (item.rolledCritChancePct + s * 2) * 0.01f;
-                    critDmg = (item.rolledCritDamagePct + s * 8) * 0.01f;
+                    critChance = (item.rolledCritChancePct * critScale + s * 2) * 0.01f;
+                    critDmg = (item.rolledCritDamagePct * critScale + s * 8) * 0.01f;
                     break;
             }
         }
@@ -728,6 +777,18 @@ namespace Shaderwing
             if (item == null)
             {
                 goldValue = 0;
+                diamondRefund = 0;
+                return;
+            }
+            if (item.rarity == GearRarity.Green)
+            {
+                goldValue = 220 + item.stars * 80;
+                diamondRefund = 0;
+                return;
+            }
+            if (item.rarity == GearRarity.Blue)
+            {
+                goldValue = 650 + item.stars * 200;
                 diamondRefund = 0;
                 return;
             }
