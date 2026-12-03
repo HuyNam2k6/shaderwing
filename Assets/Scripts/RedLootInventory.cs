@@ -18,9 +18,11 @@ namespace Shaderwing
 
     public enum GearRarity
     {
-        Red = 0,    // Mặc định = 0 để tương thích 100% file save Đồ Đỏ cũ!
-        Green = 1,  // Phẩm Xanh Lá (Uncommon — rớt từ quái thường)
-        Blue = 2    // Phẩm Xanh Dương (Rare — rớt từ quái thường)
+        Red = 0,    // Mặc định = 0 để tương thích 100% file save Đồ Đỏ cũ! (Thần Thoại — 100%)
+        Green = 1,  // Phẩm Xanh Lá (Thanh Phong — 22%)
+        Blue = 2,   // Phẩm Xanh Dương (Băng Lam — 42%)
+        Purple = 3, // Phẩm Tím (Tử Hư — 62%)
+        Orange = 4  // Phẩm Cam (Hoàng Kim — 80%)
     }
 
     public enum RedEquipSlot
@@ -38,7 +40,8 @@ namespace Shaderwing
     {
         public string uid;
         public RedItemKind kind;
-        public GearRarity rarity;  // Red (0) = Đồ Đỏ, Green (1) = Xanh Lá, Blue (2) = Xanh Dương
+        public GearRarity rarity;  // Red (0), Green (1), Blue (2), Purple (3), Orange (4)
+        public int styleVariant;   // 0 = Kiểu dáng 1, 1 = Kiểu dáng 2 (10 bộ trang phục khác biệt theo 5 bậc màu!)
         public int stars;          // 0..5 (Đột phá sao bằng Kim Cương Đỏ)
         public bool isTradeable = true;
 
@@ -74,8 +77,10 @@ namespace Shaderwing
     {
         public const int MaxItemStars = 5;
         public const int MaxBreakthroughRealm = 10;
+        public const int MaxInventoryCapacity = 120;
 
         private const string PrefInventoryJson = "Shaderwing_RedLootInv_v1";
+        private const string PrefRestoreAndGrantVoxel5 = "Shaderwing_RestoreDragonAndAdd5Voxel_v4";
 
         [Serializable]
         private class SavePayload
@@ -95,6 +100,7 @@ namespace Shaderwing
         private static bool _loaded;
         private static SavePayload _data = new SavePayload();
         private static readonly Dictionary<string, Texture2D> _iconCache = new Dictionary<string, Texture2D>();
+        private static readonly Dictionary<string, Texture2D> _rarityIconCache = new Dictionary<string, Texture2D>();
 
         public static int RedDiamondCount { get { EnsureLoaded(); return _data.redDiamondCount; } }
         public static int BreakthroughRealm { get { EnsureLoaded(); return _data.breakthroughRealm; } }
@@ -152,6 +158,63 @@ namespace Shaderwing
                     anyMigrated = true;
             }
             if (anyMigrated) Save();
+
+            // Khôi phục Bộ Giáp Rồng Đỏ gốc & cấp sẵn 5 Bộ Trang Phục Voxel Mới vào kho đồ (chạy 1 lần)
+            RestoreDragonSetAndGrantVoxelOutfitsOnce();
+        }
+
+        private static void RestoreDragonSetAndGrantVoxelOutfitsOnce()
+        {
+            if (PlayerPrefs.GetInt(PrefRestoreAndGrantVoxel5, 0) == 1) return;
+            PlayerPrefs.SetInt(PrefRestoreAndGrantVoxel5, 1);
+
+            // 1. Khôi phục Bộ Giáp Rồng Đỏ gốc (styleVariant = 0) nếu kho chưa có
+            bool hasRedArmor = false, hasRedPants = false, hasRedBoots = false;
+            for (int i = 0; i < _data.items.Count; i++)
+            {
+                var it = _data.items[i];
+                if (it == null || it.rarity != GearRarity.Red || it.styleVariant != 0) continue;
+                if (it.kind == RedItemKind.CrimsonDragonArmor) hasRedArmor = true;
+                else if (it.kind == RedItemKind.CrimsonDragonPants) hasRedPants = true;
+                else if (it.kind == RedItemKind.CrimsonDragonBoots) hasRedBoots = true;
+            }
+            if (!hasRedArmor) AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonArmor, GearRarity.Red, 0);
+            if (!hasRedPants) AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonPants, GearRarity.Red, 0);
+            if (!hasRedBoots) AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonBoots, GearRarity.Red, 0);
+
+            // 2. Cấp sẵn trọn 5 Bộ Trang Phục Voxel Mới (styleVariant = 1: Áo + Quần + Giày cho cả 5 bậc màu = 15 món)
+            GearRarity[] rarities =
+            {
+                GearRarity.Green,
+                GearRarity.Blue,
+                GearRarity.Purple,
+                GearRarity.Orange,
+                GearRarity.Red
+            };
+            for (int r = 0; r < rarities.Length; r++)
+            {
+                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonArmor, rarities[r], 1);
+                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonPants, rarities[r], 1);
+                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonBoots, rarities[r], 1);
+            }
+
+            Save();
+        }
+
+        private static RedItemInstance AddEquipmentInternalNoSave(RedItemKind kind, GearRarity rarity, int styleVariant)
+        {
+            var inst = new RedItemInstance
+            {
+                uid = Guid.NewGuid().ToString("N").Substring(0, 10),
+                kind = kind,
+                rarity = rarity,
+                styleVariant = Mathf.Clamp(styleVariant, 0, 1),
+                stars = 0,
+                isTradeable = true
+            };
+            RollStatsIfMissing(inst);
+            _data.items.Add(inst);
+            return inst;
         }
 
         private static bool RollStatsIfMissing(RedItemInstance item)
@@ -244,6 +307,36 @@ namespace Shaderwing
 
         public static Texture2D GetIcon(RedItemKind kind)
         {
+            return GetIcon(kind, GearRarity.Red, 0);
+        }
+
+        /// <summary>
+        /// Trả về Icon trang bị chuẩn theo 10 bộ trang phục trong ảnh mẫu (Resources/LootIcons/Outfits/)
+        /// cho Áo / Quần / Giày, hoặc chuyển tông màu Hue-Shift sắc nét cho Vũ Khí / Cánh.
+        /// </summary>
+        public static Texture2D GetIcon(RedItemKind kind, GearRarity rarity, int styleVariant = 0)
+        {
+            // Với 5 bộ trang phục Voxel mới (styleVariant == 1): nạp thẳng 15 icon 512x512 trong suốt từ bản Preview!
+            if (styleVariant == 1)
+            {
+                string slotTag = kind == RedItemKind.CrimsonDragonArmor ? "armor"
+                               : (kind == RedItemKind.CrimsonDragonPants ? "pants"
+                               : (kind == RedItemKind.CrimsonDragonBoots ? "boots" : null));
+                if (slotTag != null)
+                {
+                    string rarTag = rarity switch
+                    {
+                        GearRarity.Green => "green",
+                        GearRarity.Blue => "blue",
+                        GearRarity.Purple => "purple",
+                        GearRarity.Orange => "orange",
+                        _ => "red"
+                    };
+                    Texture2D voxelTex = LoadCachedIcon($"VoxelOutfits/voxel_{rarTag}_{slotTag}");
+                    if (voxelTex != null) return voxelTex;
+                }
+            }
+
             string resName;
             switch (kind)
             {
@@ -256,7 +349,103 @@ namespace Shaderwing
                 case RedItemKind.CrimsonDragonBoots: resName = "crimson_dragon_boots"; break;
                 default: resName = "crimson_dragon_orb"; break;
             }
-            return LoadCachedIcon(resName);
+            Texture2D baseTex = LoadCachedIcon(resName);
+            if (baseTex == null || rarity == GearRarity.Red || kind == RedItemKind.RedDiamond)
+                return baseTex;
+
+            string key = resName + "_" + (int)rarity;
+            if (_rarityIconCache.TryGetValue(key, out Texture2D cached) && cached != null)
+                return cached;
+
+            Texture2D recolored = BuildRarityRecoloredIcon(baseTex, rarity);
+            _rarityIconCache[key] = recolored != null ? recolored : baseTex;
+            return _rarityIconCache[key];
+        }
+
+        private static Texture2D BuildRarityRecoloredIcon(Texture2D src, GearRarity rarity)
+        {
+            if (src == null) return null;
+            int w = src.width;
+            int h = src.height;
+            if (w <= 0 || h <= 0) return src;
+
+            // Đọc an toàn qua RenderTexture tạm (không phụ thuộc cờ isReadable của Asset)
+            RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            RenderTexture prev = RenderTexture.active;
+            Texture2D dst = null;
+            try
+            {
+                Graphics.Blit(src, rt);
+                RenderTexture.active = rt;
+                dst = new Texture2D(w, h, TextureFormat.RGBA32, false);
+                dst.hideFlags = HideFlags.DontSave;
+                dst.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                dst.wrapMode = TextureWrapMode.Clamp;
+                dst.filterMode = FilterMode.Bilinear;
+
+                Color32[] pixels = dst.GetPixels32();
+                float targetHue;
+                float satMul;
+                float valMul;
+                switch (rarity)
+                {
+                    case GearRarity.Green:  targetHue = 0.36f; satMul = 1.05f; valMul = 1.06f; break; // Xanh ngọc lục
+                    case GearRarity.Blue:   targetHue = 0.56f; satMul = 1.12f; valMul = 1.10f; break; // Xanh băng lam
+                    case GearRarity.Purple: targetHue = 0.77f; satMul = 1.15f; valMul = 1.08f; break; // Tím tử hư
+                    case GearRarity.Orange: targetHue = 0.105f; satMul = 1.18f; valMul = 1.15f; break; // Hoàng kim cam rực
+                    default:                targetHue = 0.0f;  satMul = 1.0f;  valMul = 1.0f;  break;
+                }
+
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    Color32 c32 = pixels[i];
+                    if (c32.a < 8) continue;
+
+                    Color c = c32;
+                    Color.RGBToHSV(c, out float hh, out float ss, out float vv);
+
+                    // Chỉ chuyển sắc tố vùng màu đỏ/cam/vàng rực (giữ nguyên phần kim loại tối/trắng bạc sang trọng)
+                    if (ss > 0.18f)
+                    {
+                        bool isWarm = (hh < 0.17f || hh > 0.86f);
+                        if (isWarm)
+                        {
+                            float newH = targetHue;
+                            // Với bậc Cam Hoàng Kim, đẩy vùng vàng sáng lên vàng kim rực rỡ
+                            if (rarity == GearRarity.Orange && hh > 0.08f && hh < 0.17f)
+                                newH = Mathf.Lerp(0.11f, 0.145f, (hh - 0.08f) / 0.09f);
+                            // Với bậc Xanh Dương/Tím, giữ ánh kim vàng nhẹ thành ánh bạc/băng tinh tế
+                            else if (rarity == GearRarity.Blue && hh > 0.09f && hh < 0.17f)
+                                newH = 0.53f;
+                            else if (rarity == GearRarity.Green && hh > 0.09f && hh < 0.17f)
+                                newH = 0.14f; // Giữ viền vàng đồng cho bộ Xanh Lá giống ảnh mẫu!
+                            else if (rarity == GearRarity.Purple && hh > 0.09f && hh < 0.17f)
+                                newH = 0.125f; // Giữ viền vàng kim cho bộ Tím giống ảnh mẫu!
+
+                            Color nc = Color.HSVToRGB(newH, Mathf.Clamp01(ss * satMul), Mathf.Clamp01(vv * valMul));
+                            pixels[i] = new Color32(
+                                (byte)Mathf.RoundToInt(nc.r * 255f),
+                                (byte)Mathf.RoundToInt(nc.g * 255f),
+                                (byte)Mathf.RoundToInt(nc.b * 255f),
+                                c32.a);
+                        }
+                    }
+                }
+
+                dst.SetPixels32(pixels);
+                dst.Apply(false, false);
+            }
+            catch
+            {
+                if (dst != null) UnityEngine.Object.Destroy(dst);
+                dst = null;
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                RenderTexture.ReleaseTemporary(rt);
+            }
+            return dst;
         }
 
         public static Texture2D GetGoldCoinIcon() => LoadCachedIcon("dragon_gold_coin");
@@ -294,6 +483,65 @@ namespace Shaderwing
 
         public static string GetItemName(RedItemKind kind)
         {
+            return GetItemName(kind, GearRarity.Red, 0);
+        }
+
+        public static string GetItemName(RedItemKind kind, GearRarity rarity, int styleVariant = 0)
+        {
+            if (kind == RedItemKind.RedDiamond)
+                return GameSettingsManager.L("Xích Long Pháp Châu", "Crimson Dragon Orb");
+
+            // === 5 BỘ TRANG PHỤC VOXEL MỚI (styleVariant == 1) ===
+            if (styleVariant == 1)
+            {
+                if (rarity == GearRarity.Green)
+                {
+                    switch (kind)
+                    {
+                        case RedItemKind.CrimsonDragonArmor: return GameSettingsManager.L("Giáp Thanh Ngọc Phong Vệ", "Jade Wind Sentinel Armor");
+                        case RedItemKind.CrimsonDragonPants: return GameSettingsManager.L("Quần Thanh Ngọc Phong Vệ", "Jade Wind Sentinel Greaves");
+                        case RedItemKind.CrimsonDragonBoots: return GameSettingsManager.L("Ủng Thanh Ngọc Phong Vệ", "Jade Wind Sentinel Boots");
+                    }
+                }
+                else if (rarity == GearRarity.Blue)
+                {
+                    switch (kind)
+                    {
+                        case RedItemKind.CrimsonDragonArmor: return GameSettingsManager.L("Áo Băng Tinh Kiếm Sĩ", "Glacier Astral Blade Coat");
+                        case RedItemKind.CrimsonDragonPants: return GameSettingsManager.L("Quần Băng Tinh Kiếm Sĩ", "Glacier Astral Greaves");
+                        case RedItemKind.CrimsonDragonBoots: return GameSettingsManager.L("Ủng Băng Tinh Kiếm Sĩ", "Glacier Astral Boots");
+                    }
+                }
+                else if (rarity == GearRarity.Purple)
+                {
+                    switch (kind)
+                    {
+                        case RedItemKind.CrimsonDragonArmor: return GameSettingsManager.L("Áo Tinh Vân U Ảnh", "Starlight Phantom Coat");
+                        case RedItemKind.CrimsonDragonPants: return GameSettingsManager.L("Quần Tinh Vân U Ảnh", "Starlight Phantom Greaves");
+                        case RedItemKind.CrimsonDragonBoots: return GameSettingsManager.L("Ủng Tinh Vân U Ảnh", "Starlight Phantom Boots");
+                    }
+                }
+                else if (rarity == GearRarity.Orange)
+                {
+                    switch (kind)
+                    {
+                        case RedItemKind.CrimsonDragonArmor: return GameSettingsManager.L("Chiến Bào Thái Dương Phượng", "Solar Phoenix Sovereign Armor");
+                        case RedItemKind.CrimsonDragonPants: return GameSettingsManager.L("Quần Thái Dương Phượng", "Solar Phoenix Greaves");
+                        case RedItemKind.CrimsonDragonBoots: return GameSettingsManager.L("Ủng Thái Dương Phượng", "Solar Phoenix Boots");
+                    }
+                }
+                else
+                {
+                    switch (kind)
+                    {
+                        case RedItemKind.CrimsonDragonArmor: return GameSettingsManager.L("Giáp Anh Đào Tu La Tướng", "Sakura Ashura Shogun Armor");
+                        case RedItemKind.CrimsonDragonPants: return GameSettingsManager.L("Quần Anh Đào Tu La Tướng", "Sakura Ashura Greaves");
+                        case RedItemKind.CrimsonDragonBoots: return GameSettingsManager.L("Ủng Anh Đào Tu La Tướng", "Sakura Ashura Boots");
+                    }
+                }
+            }
+
+            // === BỘ GIÁP RỒNG GỐC (styleVariant == 0) ===
             switch (kind)
             {
                 case RedItemKind.CrimsonDragonBlade: return GameSettingsManager.L("Huyết Long Kiếm", "Crimson Dragonblade");
@@ -370,8 +618,10 @@ namespace Shaderwing
             return rarity switch
             {
                 GearRarity.Green => new Color(0.24f, 0.90f, 0.42f),
-                GearRarity.Blue => new Color(0.28f, 0.68f, 1.0f),
-                _ => new Color(1.0f, 0.30f, 0.24f)
+                GearRarity.Blue => new Color(0.28f, 0.72f, 1.0f),
+                GearRarity.Purple => new Color(0.76f, 0.36f, 1.0f),
+                GearRarity.Orange => new Color(1.0f, 0.64f, 0.14f),
+                _ => new Color(1.0f, 0.28f, 0.22f)
             };
         }
 
@@ -381,6 +631,8 @@ namespace Shaderwing
             {
                 GearRarity.Green => GameSettingsManager.L("Xanh Lá", "Green"),
                 GearRarity.Blue => GameSettingsManager.L("Xanh Dương", "Blue"),
+                GearRarity.Purple => GameSettingsManager.L("Tím", "Purple"),
+                GearRarity.Orange => GameSettingsManager.L("Cam", "Orange"),
                 _ => GameSettingsManager.L("Đồ Đỏ", "Crimson")
             };
         }
@@ -389,21 +641,45 @@ namespace Shaderwing
         {
             return rarity switch
             {
-                GearRarity.Green => 0.22f,
-                GearRarity.Blue => 0.45f,
+                GearRarity.Green => 0.06f,   // Xanh Lá: 6% của Đỏ (~vài trăm Công/Giáp, ~3k-4k HP/NN)
+                GearRarity.Blue => 0.12f,    // Xanh Dương: 12% của Đỏ (~1k Công/Giáp, ~6k-8k HP/NN)
+                GearRarity.Purple => 0.26f,  // Tím: 26% của Đỏ
+                GearRarity.Orange => 0.50f,  // Cam: đúng 1 nửa (50%) của Đỏ!
+                _ => 1.0f                    // Đỏ: 100% sức mạnh Thần Thoại
+            };
+        }
+
+        public static float GetRarityCritScale(GearRarity rarity)
+        {
+            return rarity switch
+            {
+                GearRarity.Green => 0.15f,
+                GearRarity.Blue => 0.25f,
+                GearRarity.Purple => 0.38f,
+                GearRarity.Orange => 0.50f,
                 _ => 1.0f
+            };
+        }
+
+        public static float GetBootsBaseSpeedBonus(GearRarity rarity)
+        {
+            return rarity switch
+            {
+                GearRarity.Green => 0.08f,
+                GearRarity.Blue => 0.11f,
+                GearRarity.Purple => 0.14f,
+                GearRarity.Orange => 0.16f,
+                _ => 0.18f
             };
         }
 
         public static string GetItemDisplayName(RedItemInstance item)
         {
             if (item == null) return "";
-            string baseName = GetItemName(item.kind);
-            if (item.rarity == GearRarity.Red) return baseName;
-            return $"[{GetRarityTag(item.rarity)}] {baseName}";
+            return GetItemName(item.kind, item.rarity, item.styleVariant);
         }
 
-        public static RedItemInstance AddEquipment(RedItemKind kind, GearRarity rarity = GearRarity.Red)
+        public static RedItemInstance AddEquipment(RedItemKind kind, GearRarity rarity = GearRarity.Red, int styleVariant = -1)
         {
             EnsureLoaded();
             if (kind == RedItemKind.RedDiamond)
@@ -412,16 +688,8 @@ namespace Shaderwing
                 return null;
             }
 
-            var inst = new RedItemInstance
-            {
-                uid = Guid.NewGuid().ToString("N").Substring(0, 10),
-                kind = kind,
-                rarity = rarity,
-                stars = 0,
-                isTradeable = true
-            };
-            RollStatsIfMissing(inst);
-            _data.items.Add(inst);
+            int chosenVariant = (styleVariant == 0 || styleVariant == 1) ? styleVariant : UnityEngine.Random.Range(0, 2);
+            var inst = AddEquipmentInternalNoSave(kind, rarity, chosenVariant);
             Save();
             return inst;
         }
@@ -498,7 +766,7 @@ namespace Shaderwing
             {
                 var boots = GetEquippedBoots();
                 if (boots == null) return 0.05f; // Giày thường khởi đầu: +5% Tốc chạy
-                return 0.18f + Mathf.Clamp(boots.stars, 0, MaxItemStars) * 0.04f; // Giày Đỏ: +18%..+38% Tốc chạy!
+                return GetBootsBaseSpeedBonus(boots.rarity) + Mathf.Clamp(boots.stars, 0, MaxItemStars) * 0.04f;
             }
         }
 
@@ -632,7 +900,7 @@ namespace Shaderwing
 
             int s = Mathf.Clamp(item.stars, 0, MaxItemStars);
             float rarityScale = GetRarityStatScale(item.rarity);
-            float critScale = item.rarity == GearRarity.Green ? 0.35f : (item.rarity == GearRarity.Blue ? 0.65f : 1.0f);
+            float critScale = GetRarityCritScale(item.rarity);
             float starMul = (1f + s * 0.15f) * rarityScale;
 
             switch (item.kind)
@@ -671,7 +939,7 @@ namespace Shaderwing
             if (cd > 0f) parts.Add($"+{Mathf.RoundToInt(cd * 100f)}% {GameSettingsManager.L("ST CM", "CDMG")}");
             if (item != null && item.kind == RedItemKind.CrimsonDragonBoots)
             {
-                int spdPct = Mathf.RoundToInt((0.18f + Mathf.Clamp(item.stars, 0, MaxItemStars) * 0.04f) * 100f);
+                int spdPct = Mathf.RoundToInt((GetBootsBaseSpeedBonus(item.rarity) + Mathf.Clamp(item.stars, 0, MaxItemStars) * 0.04f) * 100f);
                 parts.Add($"+{spdPct}% {GameSettingsManager.L("Tốc chạy", "Speed")}");
             }
             return string.Join(" • ", parts);
@@ -792,6 +1060,18 @@ namespace Shaderwing
                 diamondRefund = 0;
                 return;
             }
+            if (item.rarity == GearRarity.Purple)
+            {
+                goldValue = 1400 + item.stars * 420;
+                diamondRefund = 0;
+                return;
+            }
+            if (item.rarity == GearRarity.Orange)
+            {
+                goldValue = 2400 + item.stars * 750;
+                diamondRefund = item.stars;
+                return;
+            }
             goldValue = 3500 + item.stars * 1200;
             diamondRefund = 1 + item.stars;
         }
@@ -819,6 +1099,28 @@ namespace Shaderwing
             _data.redDiamondCount += earnedDiamonds;
             Save();
             stats.RecalculateDerivedStats(false);
+            return true;
+        }
+
+        /// <summary>
+        /// Xóa bỏ thủ công (bằng tay) một món trang bị khỏi Túi Đồ / Tủ Đồ (tự tháo nếu đang mặc).
+        /// </summary>
+        public static bool TryDeleteItem(string uid)
+        {
+            EnsureLoaded();
+            var item = FindByUid(uid);
+            if (item == null) return false;
+
+            if (_data.equippedBladeUid == uid) _data.equippedBladeUid = "";
+            if (_data.equippedGauntletsUid == uid) _data.equippedGauntletsUid = "";
+            if (_data.equippedOrbUid == uid) _data.equippedOrbUid = "";
+            if (_data.equippedArmorUid == uid) _data.equippedArmorUid = "";
+            if (_data.equippedWingsUid == uid) _data.equippedWingsUid = "";
+            if (_data.equippedPantsUid == uid) _data.equippedPantsUid = "";
+            if (_data.equippedBootsUid == uid) _data.equippedBootsUid = "";
+
+            _data.items.Remove(item);
+            Save();
             return true;
         }
     }

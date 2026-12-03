@@ -12,7 +12,8 @@ namespace Shaderwing
         SakuraMerchant = 1,   // Dưới gốc Cây Anh Đào — Mua & Bán vật phẩm
         SkillMaster = 2,      // Hang Núi Tuyết (Bắc – Tây Bắc) — Nâng cấp Kỹ năng, Chỉ số & Cảnh Giới
         DragonBlacksmith = 3, // Hang Đá Lửa (Đông Nam) — Nâng cấp Sao & Chế tạo Trang bị
-        Map2Portal = 4        // Cổng Dịch Chuyển chuẩn bị sang Map 2 (Scene mới)
+        Map2Portal = 4,       // Cổng Dịch Chuyển Map 1 <-> Map 2
+        Map3Portal = 5        // Cổng Dịch Chuyển sang Map 3 (Băng Tinh Cổ Thành — đặt tại Đảo Pha Lê Băng Đông Bắc Map 2)
     }
 
     /// <summary>
@@ -25,13 +26,17 @@ namespace Shaderwing
     {
         public static WorldNpcHubManager Instance { get; private set; }
 
-        // Tọa độ grid chuẩn của 3 NPC & Cổng Portal Map 2 — tự nhân theo ProceduralSkyIslandMap.cellSizeXZ thực tế của Scene (2m hay 4m đều chuẩn xác!)
-        public static Vector3 MerchantBasePos => GridToWorld(4f, 3f, -4f);       // Quảng trường Cây Anh Đào
-        public static Vector3 SkillMasterBasePos => GridToWorld(-49f, 7f, 54f);  // Trong Hang Núi Tuyết Tây Bắc (cx=-49, cz=54, trước dãy đèn sáng)
-        public static Vector3 BlacksmithBasePos => GridToWorld(67f, 5f, -39f);   // Trong Hang Đá Lửa Đông Nam (rx=67, rz=-39)
+        // Tọa độ grid chuẩn của 3 NPC & Cổng Dịch Chuyển — tự nhân theo ProceduralSkyIslandMap.cellSizeXZ và phân biệt Map 1 / Map 2!
+        public static Vector3 MerchantBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
+            ? GridToWorld(-10f, 6f, -18f) : GridToWorld(4f, 3f, -4f);
+        public static Vector3 SkillMasterBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
+            ? GridToWorld(0f, 6f, -14f) : GridToWorld(-49f, 7f, 54f);
+        public static Vector3 BlacksmithBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
+            ? GridToWorld(10f, 6f, -18f) : GridToWorld(67f, 5f, -39f);
         public static Vector3 Map2PortalBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
-            ? GridToWorld(10f, 4f, 14f)   // Trên Map 2 (Xích Viêm Cốc): đặt ngay gần trung tâm để quay về Map 1 dễ dàng
-            : GridToWorld(22f, 4f, 34f);  // Trên Map 1 (Đảo Anh Đào): lối đi Đông Bắc — Cổng Dịch Chuyển sang Map 2
+            ? GridToWorld(68f, 9f, -64f)  // Trên Map 2 (Đảo Đông Nam): Cổng 1 — Quay về Map 1 (Đảo Anh Đào)
+            : GridToWorld(22f, 4f, 34f);  // Trên Map 1 (Đảo Anh Đào): Lối đi Đông Bắc — Cổng sang Map 2
+        public static Vector3 Map3PortalBasePos => GridToWorld(70f, 9f, 66f); // Trên Map 2 (Đảo Pha Lê Băng Đông Bắc): Cổng 2 — Đi sang Map 3
 
         private static Vector3 GridToWorld(float gx, float gy, float gz)
         {
@@ -246,74 +251,90 @@ namespace Shaderwing
             container.transform.SetParent(transform, false);
             _npcRoot = container.transform;
 
-            // 1. NPC Thương Nhân Anh Đào — Dưới gốc Cây Anh Đào
+            bool onMap2 = ProceduralSkyIslandMap.IsVolcanicMap2;
+
+            // 1. NPC Thương Nhân Anh Đào
             Vector3 mPos = MerchantBasePos;
             mPos.y = SampleSafeGroundY(mPos, mPos.y, false);
-            SpawnNpc(WorldNpcKind.SakuraMerchant, "NPC_SakuraMerchant", mPos, 215f,
+            SpawnNpc(WorldNpcKind.SakuraMerchant, "NPC_SakuraMerchant", mPos, onMap2 ? 155f : 215f,
                 new Color(0.96f, 0.45f, 0.68f), new Color(1.0f, 0.82f, 0.30f));
 
-            // 2. NPC Sư Phụ Võ Đạo — Trong Hang Núi Tuyết (Bắc – Tây Bắc)
+            // 2. NPC Sư Phụ Võ Đạo
             Vector3 sPos = SkillMasterBasePos;
-            sPos.y = SampleSafeGroundY(sPos, sPos.y, true);
+            sPos.y = SampleSafeGroundY(sPos, sPos.y, !onMap2);
             SpawnNpc(WorldNpcKind.SkillMaster, "NPC_SkillMaster", sPos, 180f,
                 new Color(0.32f, 0.78f, 1.0f), new Color(0.86f, 0.96f, 1.0f));
 
-            // 3. NPC Thợ Rèn Long Hỏa — Trong Hang Đá Lửa (Đông Nam)
+            // 3. NPC Thợ Rèn Long Hỏa
             Vector3 bPos = BlacksmithBasePos;
-            bPos.y = SampleSafeGroundY(bPos, bPos.y, true);
-            SpawnNpc(WorldNpcKind.DragonBlacksmith, "NPC_DragonBlacksmith", bPos, 180f,
+            bPos.y = SampleSafeGroundY(bPos, bPos.y, !onMap2);
+            SpawnNpc(WorldNpcKind.DragonBlacksmith, "NPC_DragonBlacksmith", bPos, onMap2 ? 205f : 180f,
                 new Color(1.0f, 0.42f, 0.14f), new Color(1.0f, 0.78f, 0.24f));
 
-            // 4. Cổng Dịch Chuyển (Portal) chuẩn bị sang Map 2 (Scene mới)
+            // 4. Cổng Dịch Chuyển (Map 1 <-> Map 2)
             Vector3 pPos = Map2PortalBasePos;
             pPos.y = SampleSafeGroundY(pPos, pPos.y, false);
-            SpawnMap2Portal(pPos);
+            if (onMap2)
+            {
+                // Trên Map 2: Cổng 1 (Đảo Đông Nam) — Xoáy Hồng Anh Đào & Xanh Lam quay về Map 1
+                SpawnPortal(WorldNpcKind.Map2Portal, "Portal_ReturnToMap1", pPos, 315f,
+                    new Color(1.0f, 0.56f, 0.82f), new Color(0.42f, 0.86f, 1.0f), new Color(1.0f, 0.52f, 0.80f));
+
+                // Trên Map 2: Cổng 2 (Đảo Pha Lê Băng Đông Bắc) — Xoáy Băng Lam & Cực Quang dẫn sang Map 3
+                Vector3 p3Pos = Map3PortalBasePos;
+                p3Pos.y = SampleSafeGroundY(p3Pos, p3Pos.y, false);
+                SpawnPortal(WorldNpcKind.Map3Portal, "Portal_ToMap3Frozen", p3Pos, 225f,
+                    new Color(0.32f, 0.94f, 1.0f), new Color(0.24f, 0.96f, 0.72f), new Color(0.28f, 0.88f, 1.0f));
+            }
+            else
+            {
+                // Trên Map 1: Cổng sang Map 2 (Xích Viêm Cổ Thành) — Xoáy Tím & Cam Lửa
+                SpawnPortal(WorldNpcKind.Map2Portal, "Portal_Map2Gateway", pPos, 220f,
+                    new Color(1.0f, 0.52f, 0.16f), new Color(0.76f, 0.28f, 1.0f), new Color(0.88f, 0.36f, 0.85f));
+            }
         }
 
-        private void SpawnMap2Portal(Vector3 pos)
+        private void SpawnPortal(WorldNpcKind kind, string goName, Vector3 pos, float yawDeg, Color runeCol, Color vortexCol, Color beaconCol)
         {
-            var root = new GameObject("Portal_Map2Gateway");
+            var root = new GameObject(goName);
             root.hideFlags = HideFlags.DontSave;
             root.transform.SetParent(_npcRoot, false);
             root.transform.position = pos;
-            root.transform.rotation = Quaternion.Euler(0f, 220f, 0f);
+            root.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
 
-            bool onMap2 = ProceduralSkyIslandMap.IsVolcanicMap2;
-            Material stoneMat = MakeLitMat(onMap2 ? new Color(0.24f, 0.22f, 0.28f) : new Color(0.20f, 0.22f, 0.30f), 0.25f, 0.15f);
-            Color runeCol = onMap2 ? new Color(1.0f, 0.56f, 0.80f) : new Color(1.0f, 0.52f, 0.16f);
-            Color vortexCol = onMap2 ? new Color(0.42f, 0.84f, 1.0f) : new Color(0.76f, 0.28f, 1.0f);
+            Material stoneMat = MakeLitMat(kind == WorldNpcKind.Map3Portal ? new Color(0.14f, 0.20f, 0.30f) : new Color(0.20f, 0.20f, 0.28f), 0.28f, 0.22f);
             Material runeMat = MakeEmissiveMat(runeCol, 2.4f);
             Material vortexMat = MakeEmissiveMat(vortexCol, 2.6f);
 
             // Bệ đá bậc thang & vòng hào quang bệ
-            CreatePart(PrimitiveType.Cylinder, "PortalBase", root.transform, new Vector3(0f, 0.18f, 0f), new Vector3(4.8f, 0.18f, 4.8f), stoneMat);
-            var aura = CreatePart(PrimitiveType.Cylinder, "AuraRing", root.transform, new Vector3(0f, 0.38f, 0f), new Vector3(4.1f, 0.04f, 4.1f), runeMat);
+            CreatePart(PrimitiveType.Cylinder, "PortalBase", root.transform, new Vector3(0f, 0.18f, 0f), new Vector3(5.2f, 0.18f, 5.2f), stoneMat);
+            var aura = CreatePart(PrimitiveType.Cylinder, "AuraRing", root.transform, new Vector3(0f, 0.38f, 0f), new Vector3(4.5f, 0.04f, 4.5f), runeMat);
 
             // 2 Trụ đá cổ + vòm cổng trên đỉnh
-            CreatePart(PrimitiveType.Cube, "PillarL", root.transform, new Vector3(-2.1f, 2.9f, 0f), new Vector3(0.75f, 5.4f, 0.85f), stoneMat);
-            CreatePart(PrimitiveType.Cube, "PillarR", root.transform, new Vector3(2.1f, 2.9f, 0f), new Vector3(0.75f, 5.4f, 0.85f), stoneMat);
-            CreatePart(PrimitiveType.Cube, "ArchTop", root.transform, new Vector3(0f, 5.7f, 0f), new Vector3(5.2f, 0.75f, 0.95f), stoneMat);
-            CreatePart(PrimitiveType.Cube, "RuneL", root.transform, new Vector3(-2.1f, 3.0f, 0.44f), new Vector3(0.18f, 4.0f, 0.08f), runeMat);
-            CreatePart(PrimitiveType.Cube, "RuneR", root.transform, new Vector3(2.1f, 3.0f, 0.44f), new Vector3(0.18f, 4.0f, 0.08f), runeMat);
+            CreatePart(PrimitiveType.Cube, "PillarL", root.transform, new Vector3(-2.3f, 3.1f, 0f), new Vector3(0.85f, 5.8f, 0.95f), stoneMat);
+            CreatePart(PrimitiveType.Cube, "PillarR", root.transform, new Vector3(2.3f, 3.1f, 0f), new Vector3(0.85f, 5.8f, 0.95f), stoneMat);
+            CreatePart(PrimitiveType.Cube, "ArchTop", root.transform, new Vector3(0f, 6.1f, 0f), new Vector3(5.8f, 0.85f, 1.05f), stoneMat);
+            CreatePart(PrimitiveType.Cube, "RuneL", root.transform, new Vector3(-2.3f, 3.1f, 0.50f), new Vector3(0.20f, 4.4f, 0.08f), runeMat);
+            CreatePart(PrimitiveType.Cube, "RuneR", root.transform, new Vector3(2.3f, 3.1f, 0.50f), new Vector3(0.20f, 4.4f, 0.08f), runeMat);
 
-            // Lõi xoáy năng lượng tím-lam đứng giữa cổng + cột sáng dẫn đường
+            // Lõi xoáy năng lượng đứng giữa cổng + cột sáng dẫn đường nhìn thấy từ xa
             var core = new GameObject("PortalVortex").transform;
             core.SetParent(root.transform, false);
-            core.localPosition = new Vector3(0f, 2.95f, 0f);
-            CreatePart(PrimitiveType.Cylinder, "VortexDisc", core, Vector3.zero, new Vector3(3.1f, 0.06f, 3.1f), vortexMat)
+            core.localPosition = new Vector3(0f, 3.1f, 0f);
+            CreatePart(PrimitiveType.Cylinder, "VortexDisc", core, Vector3.zero, new Vector3(3.4f, 0.06f, 3.4f), vortexMat)
                 .transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-            CreatePart(PrimitiveType.Sphere, "VortexCore", core, Vector3.zero, new Vector3(0.95f, 0.95f, 0.35f), runeMat);
-            CreatePart(PrimitiveType.Cylinder, "BeaconLight", root.transform, new Vector3(0f, 9.0f, 0f), new Vector3(0.24f, 9.0f, 0.24f), MakeEmissiveMat(new Color(0.62f, 0.42f, 1.0f), 1.3f));
+            CreatePart(PrimitiveType.Sphere, "VortexCore", core, Vector3.zero, new Vector3(1.05f, 1.05f, 0.38f), runeMat);
+            CreatePart(PrimitiveType.Cylinder, "BeaconLight", root.transform, new Vector3(0f, 11.0f, 0f), new Vector3(0.28f, 11.0f, 0.28f), MakeEmissiveMat(beaconCol, 1.4f));
 
             _npcs.Add(new NpcRuntime
             {
-                Kind = WorldNpcKind.Map2Portal,
+                Kind = kind,
                 Root = root.transform,
                 BodyVisual = core,
                 AuraRing = aura.transform,
                 ToolPivot = null,
                 WorldPos = pos,
-                ThemeColor = new Color(0.68f, 0.42f, 1.0f)
+                ThemeColor = runeCol
             });
         }
 
@@ -479,7 +500,7 @@ namespace Shaderwing
                 var n = _npcs[i];
                 if (n.BodyVisual != null)
                 {
-                    if (n.Kind == WorldNpcKind.Map2Portal)
+                    if (n.Kind == WorldNpcKind.Map2Portal || n.Kind == WorldNpcKind.Map3Portal)
                         n.BodyVisual.Rotate(0f, 0f, 55f * Time.deltaTime, Space.Self);
                     else
                         n.BodyVisual.localPosition = new Vector3(0f, Mathf.Sin(t * 2.4f + i * 1.3f) * 0.06f, 0f);
@@ -531,6 +552,16 @@ namespace Shaderwing
         {
             if (_stats != null) _stats.activePopup = PlayerStats.HudPopupKind.None;
             _panelScrollPos = Vector2.zero;
+
+            if (kind == WorldNpcKind.Map3Portal)
+            {
+                _activePanelNpc = WorldNpcKind.None;
+                ShowToast(L(
+                    "❄ Cổng Dịch Chuyển — Map 3 (Băng Tinh Cổ Thành) đã mở ấn! Map 3 sẽ sớm ra mắt ở bản cập nhật kế tiếp.",
+                    "❄ Portal to Map 3 (Frozen Crystal Citadel) is sealed — Map 3 coming in the next update!"),
+                    new Color(0.36f, 0.94f, 1.0f), 4.2f);
+                return;
+            }
 
             if (kind == WorldNpcKind.Map2Portal)
             {
@@ -758,7 +789,8 @@ namespace Shaderwing
             WorldNpcKind.DragonBlacksmith => L("🔥 Thợ Rèn Long Hỏa", "🔥 Dragon Blacksmith"),
             WorldNpcKind.Map2Portal => ProceduralSkyIslandMap.IsVolcanicMap2
                 ? L("🌸 Cổng Về — Đảo Anh Đào (Map 1)", "🌸 Return Portal — Map 1")
-                : L("🌀 Cổng Dịch Chuyển — Xích Viêm Cốc (Map 2)", "🌀 Portal — Volcanic Abyss (Map 2)"),
+                : L("🌀 Cổng Dịch Chuyển — Xích Viêm Cổ Thành (Map 2)", "🌀 Portal — Volcanic Citadel (Map 2)"),
+            WorldNpcKind.Map3Portal => L("❄ Cổng Tiến Vào — Băng Tinh Cổ Thành (Map 3)", "❄ Portal — Frozen Citadel (Map 3)"),
             _ => ""
         };
 
@@ -770,6 +802,7 @@ namespace Shaderwing
             WorldNpcKind.Map2Portal => ProceduralSkyIslandMap.IsVolcanicMap2
                 ? L("Dịch Chuyển Về Map 1 Ngay", "Return to Map 1 Instantly")
                 : L("Dịch Chuyển Sang Map 2 Ngay", "Travel to Map 2 Instantly"),
+            WorldNpcKind.Map3Portal => L("Vùng Đất Băng Tinh (Sắp Mở Khóa)", "Frozen Realm (Unlocking Soon)"),
             _ => ""
         };
 
@@ -780,7 +813,8 @@ namespace Shaderwing
             WorldNpcKind.DragonBlacksmith => L("[F] Mở Lò Rèn Long Hỏa", "[F] Open Dragon Forge"),
             WorldNpcKind.Map2Portal => ProceduralSkyIslandMap.IsVolcanicMap2
                 ? L("[F] Quay Về Map 1 (Đảo Anh Đào)", "[F] Return to Map 1 (Sakura Island)")
-                : L("[F] Dịch Chuyển Sang Map 2 (Xích Viêm Cốc)", "[F] Teleport to Map 2 (Volcanic Abyss)"),
+                : L("[F] Dịch Chuyển Sang Map 2 (Xích Viêm Cổ Thành)", "[F] Teleport to Map 2 (Volcanic Citadel)"),
+            WorldNpcKind.Map3Portal => L("[F] Kiểm Tra Cổng Map 3 (Băng Tinh Cổ Thành)", "[F] Inspect Map 3 Portal (Frozen Citadel)"),
             _ => ""
         };
 
@@ -862,6 +896,33 @@ namespace Shaderwing
             }
             else if (tab == 1)
             {
+                // === 5 BỘ TRANG PHỤC VOXEL MỚI (ÁO + QUẦN + GIÀY + VŨ KHÍ ĐÚNG HỆ) ===
+                AddFullGearSetShopItem(list, GearRarity.Green, 1,
+                    L("Bộ Thanh Ngọc Phong Vệ (Xanh Lá)", "Jade Wind Sentinel Set (Green)"),
+                    L("Xanh Lá • Cầu Vai Trúc • 4 Món", "Green • Bamboo Guard • 4 Pcs"),
+                    L("Trọn bộ Thanh Ngọc Phong Vệ: Áo, Quần, Ủng & Vũ Khí đúng Hệ.", "Full Jade Wind Sentinel set: Armor, Greaves, Boots & Class Weapon."),
+                    4500, 0);
+                AddFullGearSetShopItem(list, GearRarity.Blue, 1,
+                    L("Bộ Băng Tinh Kiếm Sĩ (Xanh Dương)", "Glacier Astral Blade Set (Blue)"),
+                    L("Xanh Dương • Tinh Thể Băng • 4 Món", "Blue • Ice Crystal • 4 Pcs"),
+                    L("Trọn bộ Băng Tinh Kiếm Sĩ: Áo cổ cao kim cương băng, Quần, Ủng & Vũ Khí.", "Full Glacier Astral set: Frost crystal coat, Greaves, Boots & Weapon."),
+                    12000, 0);
+                AddFullGearSetShopItem(list, GearRarity.Purple, 1,
+                    L("Bộ Tinh Vân U Ảnh (Tím)", "Starlight Phantom Set (Purple)"),
+                    L("Tím Sử Thi • Chòm Sao Tử Tinh • 4 Món", "Purple Epic • Starlight • 4 Pcs"),
+                    L("Trọn bộ Tinh Vân U Ảnh: Áo choàng chòm sao vai cánh vàng, Quần, Ủng & Vũ Khí.", "Full Starlight Phantom set: Constellation coat, Greaves, Boots & Weapon."),
+                    28000, 0);
+                AddFullGearSetShopItem(list, GearRarity.Orange, 1,
+                    L("Bộ Thái Dương Phượng Hoàng (Cam)", "Solar Phoenix Set (Orange)"),
+                    L("Cam Truyền Thuyết • Cánh Phượng Hoàng • 4 Món", "Orange Legendary • Phoenix • 4 Pcs"),
+                    L("Trọn bộ Thái Dương Phượng Hoàng: Chiến bào mặt trời cánh vàng, Quần, Ủng & Vũ Khí.", "Full Solar Phoenix set: Sun emblem phoenix armor, Greaves, Boots & Weapon."),
+                    55000, 0);
+                AddFullGearSetShopItem(list, GearRarity.Red, 1,
+                    L("Bộ Anh Đào Tu La Tướng (Đỏ)", "Sakura Ashura Shogun Set (Red)"),
+                    L("Đỏ Thần Thoại • Mũ Shogun Trăng Vàng • 4 Món", "Red Mythic • Shogun • 4 Pcs"),
+                    L("Trọn bộ Anh Đào Tu La Tướng: Giáp Shogun mạch hồng anh đào + Mũ trăng vàng, Quần, Ủng & Vũ Khí.", "Full Sakura Ashura Shogun set: Horned crescent helmet, armor, greaves, boots & weapon."),
+                    0, 550);
+
                 list.Add(new DragonBoyShopItem
                 {
                     Name = L("Rương Bí Ẩn Xích Long", "Crimson Dragon Mystery Chest"),
@@ -869,14 +930,14 @@ namespace Shaderwing
                     Desc = L("Mở ngay 1 món Trang Bị Đỏ bất kỳ (Vũ Khí / Áo / Quần / Giày / Cánh) với chỉ số ngẫu nhiên vào Túi Đồ.", "Grants 1 random Crimson Dragon Mythic Gear piece with random stats."),
                     GoldPrice = 35000,
                     AllowBuyFive = false,
-                    Icon = RedLootInventory.GetIcon(RedItemKind.CrimsonDragonArmor),
+                    Icon = RedLootInventory.GetIcon(RedItemKind.CrimsonDragonArmor, GearRarity.Red),
                     Emoji = "🎁",
                     OnBuy = (_) =>
                     {
                         if (_stats == null || _stats.goldCoins < 35000) return;
-                        if (RedLootInventory.Items.Count >= 40)
+                        if (RedLootInventory.Items.Count >= RedLootInventory.MaxInventoryCapacity)
                         {
-                            ShowToast(L("Túi Đồ đã đầy (40/40)! Hãy bán bớt đồ dư trước.", "Bag is full (40/40)! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
+                            ShowToast(L($"Túi Đồ đã đầy ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity})! Hãy bán bớt đồ dư trước.", $"Bag is full ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity})! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
                             return;
                         }
                         _stats.goldCoins -= 35000;
@@ -886,9 +947,9 @@ namespace Shaderwing
                             RedItemKind.CrimsonDragonArmor, RedItemKind.CrimsonDragonPants, RedItemKind.CrimsonDragonBoots,
                             RedItemKind.CrimsonDragonWings
                         };
-                        var item = RedLootInventory.AddEquipment(pool[UnityEngine.Random.Range(0, pool.Length)]);
+                        var item = RedLootInventory.AddEquipment(pool[UnityEngine.Random.Range(0, pool.Length)], GearRarity.Red);
                         _stats.unreadWardrobeItems++;
-                        ShowToast(L($"Mở Rương nhận: {RedLootInventory.GetItemName(item.kind)}!", $"Opened: {RedLootInventory.GetItemName(item.kind)}!"), new Color(1.0f, 0.82f, 0.32f));
+                        ShowToast(L($"Mở Rương nhận: {RedLootInventory.GetItemName(item.kind, item.rarity, item.styleVariant)}!", $"Opened: {RedLootInventory.GetItemName(item.kind, item.rarity, item.styleVariant)}!"), new Color(1.0f, 0.82f, 0.32f));
                     }
                 });
                 list.Add(new DragonBoyShopItem
@@ -898,27 +959,67 @@ namespace Shaderwing
                     Desc = L("Mở ra ngay Vũ Khí Đỏ tương ứng với Hệ nhân vật hiện tại của bạn (Tu La / Kiếm Thánh / Long Tộc).", "Guaranteed Mythic Weapon matching your active hero class."),
                     BlueDiamondPrice = 300,
                     AllowBuyFive = false,
-                    Icon = RedLootInventory.GetIcon(_player != null && _player.currentClass == HeroClass.KiemThanh ? RedItemKind.CrimsonDragonBlade : (_player != null && _player.currentClass == HeroClass.LongToc ? RedItemKind.CrimsonDragonOrb : RedItemKind.CrimsonDragonGauntlets)),
+                    Icon = RedLootInventory.GetIcon(_player != null && _player.currentClass == HeroClass.KiemThanh ? RedItemKind.CrimsonDragonBlade : (_player != null && _player.currentClass == HeroClass.LongToc ? RedItemKind.CrimsonDragonOrb : RedItemKind.CrimsonDragonGauntlets), GearRarity.Red),
                     Emoji = "⚔",
                     OnBuy = (_) =>
                     {
                         if (_stats == null || _stats.diamonds < 300) return;
-                        if (RedLootInventory.Items.Count >= 40)
+                        if (RedLootInventory.Items.Count >= RedLootInventory.MaxInventoryCapacity)
                         {
-                            ShowToast(L("Túi Đồ đã đầy (40/40)! Hãy bán bớt đồ dư trước.", "Bag is full (40/40)! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
+                            ShowToast(L($"Túi Đồ đã đầy ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity})! Hãy bán bớt đồ dư trước.", $"Bag is full ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity})! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
                             return;
                         }
                         _stats.diamonds -= 300;
                         RedItemKind wk = _player != null && _player.currentClass == HeroClass.KiemThanh
                             ? RedItemKind.CrimsonDragonBlade
                             : (_player != null && _player.currentClass == HeroClass.LongToc ? RedItemKind.CrimsonDragonOrb : RedItemKind.CrimsonDragonGauntlets);
-                        var item = RedLootInventory.AddEquipment(wk);
+                        var item = RedLootInventory.AddEquipment(wk, GearRarity.Red);
                         _stats.unreadWardrobeItems++;
-                        ShowToast(L($"Nhận Vũ Khí Đỏ: {RedLootInventory.GetItemName(item.kind)}!", $"Received: {RedLootInventory.GetItemName(item.kind)}!"), new Color(1.0f, 0.82f, 0.32f));
+                        ShowToast(L($"Nhận Vũ Khí Đỏ: {RedLootInventory.GetItemName(item.kind, item.rarity, item.styleVariant)}!", $"Received: {RedLootInventory.GetItemName(item.kind, item.rarity, item.styleVariant)}!"), new Color(1.0f, 0.82f, 0.32f));
                     }
                 });
             }
             return list;
+        }
+
+        private void AddFullGearSetShopItem(List<DragonBoyShopItem> list, GearRarity rarity, int styleVariant, string name, string tag, string desc, int goldPrice, int diamondPrice)
+        {
+            list.Add(new DragonBoyShopItem
+            {
+                Name = name,
+                Tag = tag,
+                Desc = desc,
+                GoldPrice = goldPrice,
+                BlueDiamondPrice = diamondPrice,
+                AllowBuyFive = false,
+                Icon = RedLootInventory.GetIcon(RedItemKind.CrimsonDragonArmor, rarity, styleVariant),
+                Emoji = "🛡",
+                OnBuy = (_) =>
+                {
+                    if (_stats == null) return;
+                    if (goldPrice > 0 && _stats.goldCoins < goldPrice) return;
+                    if (diamondPrice > 0 && _stats.diamonds < diamondPrice) return;
+                    if (RedLootInventory.Items.Count + 4 > RedLootInventory.MaxInventoryCapacity)
+                    {
+                        ShowToast(L("Túi Đồ cần trống ít nhất 4 ô để nhận trọn bộ! Hãy bán bớt đồ dư trước.", "Need at least 4 free bag slots for a full set! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
+                        return;
+                    }
+                    if (goldPrice > 0) _stats.goldCoins -= goldPrice;
+                    if (diamondPrice > 0) _stats.diamonds -= diamondPrice;
+
+                    RedItemKind weaponKind = _player != null && _player.currentClass == HeroClass.KiemThanh
+                        ? RedItemKind.CrimsonDragonBlade
+                        : (_player != null && _player.currentClass == HeroClass.LongToc ? RedItemKind.CrimsonDragonOrb : RedItemKind.CrimsonDragonGauntlets);
+
+                    RedLootInventory.AddEquipment(RedItemKind.CrimsonDragonArmor, rarity, styleVariant);
+                    RedLootInventory.AddEquipment(RedItemKind.CrimsonDragonPants, rarity, styleVariant);
+                    RedLootInventory.AddEquipment(RedItemKind.CrimsonDragonBoots, rarity, styleVariant);
+                    RedLootInventory.AddEquipment(weaponKind, rarity, styleVariant);
+                    _stats.unreadWardrobeItems += 4;
+
+                    ShowToast(L($"Đã mua trọn {name}! Mở Túi Đồ để trang bị ngay.", $"Purchased full {name}! Open Bag to equip."), RedLootInventory.GetRarityColor(rarity), 4.0f);
+                }
+            });
         }
 
         private void DrawPill(Rect r, Color col)
@@ -1068,7 +1169,7 @@ namespace Shaderwing
             float tabW = (tabTotalW - tabGap * 2f) / 3f;
 
             DrawSakuraPillTab(new Rect(tabStartX, tabY, tabW, tabH), L("Vật Phẩm", "Items"), _merchantTab == 0, k, () => { _merchantTab = 0; _merchantSelectedIndex = 0; _panelScrollPos = Vector2.zero; });
-            DrawSakuraPillTab(new Rect(tabStartX + tabW + tabGap, tabY, tabW, tabH), L("Rương", "Chests"), _merchantTab == 1, k, () => { _merchantTab = 1; _merchantSelectedIndex = 0; _panelScrollPos = Vector2.zero; });
+            DrawSakuraPillTab(new Rect(tabStartX + tabW + tabGap, tabY, tabW, tabH), L("Trang Bị & Rương", "Gear & Chests"), _merchantTab == 1, k, () => { _merchantTab = 1; _merchantSelectedIndex = 0; _panelScrollPos = Vector2.zero; });
             DrawSakuraPillTab(new Rect(tabStartX + (tabW + tabGap) * 2f, tabY, tabW, tabH), L("Bán Đồ Dư", "Sell Spare"), _merchantTab == 2, k, () => { _merchantTab = 2; _merchantSelectedIndex = 0; _panelScrollPos = Vector2.zero; });
 
             // 5. Cột trái & Cột phải khớp lọt lòng 2 khung mảnh có sẵn trong sakura_shop_frame.png!
@@ -1355,7 +1456,7 @@ namespace Shaderwing
                 float icoS = rowH - 18f * uiScale;
                 Rect icoR = new Rect(r.x + 9f * uiScale, r.y + (r.height - icoS) * 0.5f, icoS, icoS);
                 DrawBox(icoR, new Color(0.11f, 0.09f, 0.20f, 0.95f));
-                Texture2D tex = RedLootInventory.GetIcon(it.kind);
+                Texture2D tex = RedLootInventory.GetIcon(it.kind, it.rarity, it.styleVariant);
                 if (tex != null)
                 {
                     GUI.color = Color.white;
@@ -1398,7 +1499,7 @@ namespace Shaderwing
             DrawBox(new Rect(bigIcoR.x - 2.8f, bigIcoR.y - 2.8f, bigIco + 5.6f, bigIco + 5.6f), selRarityCol);
             GUI.color = Color.white;
             GUI.DrawTexture(bigIcoR, _purpleIconBoxTex, ScaleMode.StretchToFill, true);
-            Texture2D selTex = RedLootInventory.GetIcon(selIt.kind);
+            Texture2D selTex = RedLootInventory.GetIcon(selIt.kind, selIt.rarity, selIt.styleVariant);
             if (selTex != null)
             {
                 GUI.color = Color.white;
@@ -1568,7 +1669,7 @@ namespace Shaderwing
                 bool canUp = dCost > 0 && _stats != null && RedLootInventory.RedDiamondCount >= dCost && _stats.goldCoins >= gCost;
 
                 string eqBadge = eq ? L(" [ĐANG MẶC]", " [EQUIPPED]") : "";
-                string title = $"{RedLootInventory.GetItemName(it.kind)} ★{it.stars}/5{eqBadge}";
+                string title = $"{RedLootInventory.GetItemName(it.kind, it.rarity, it.styleVariant)} ★{it.stars}/5{eqBadge}";
                 string desc = RedLootInventory.GetItemStatSummary(it);
                 string btnTxt = dCost > 0 ? $"★ +1 ({dCost} {L("Châu", "Orbs")} / {gCost:N0}G)" : "MAX ★5";
 
@@ -1577,10 +1678,10 @@ namespace Shaderwing
                 {
                     if (_stats != null && RedLootInventory.TryUpgradeItemStar(uidCopy, _stats))
                     {
-                        ShowToast(L($"Đột phá thành công {RedLootInventory.GetItemName(it.kind)} lên ★{it.stars}!",
-                            $"Upgraded {RedLootInventory.GetItemName(it.kind)} to ★{it.stars}!"), new Color(1.0f, 0.82f, 0.30f));
+                        ShowToast(L($"Đột phá thành công {RedLootInventory.GetItemName(it.kind, it.rarity, it.styleVariant)} lên ★{it.stars}!",
+                            $"Upgraded {RedLootInventory.GetItemName(it.kind, it.rarity, it.styleVariant)} to ★{it.stars}!"), new Color(1.0f, 0.82f, 0.30f));
                     }
-                }, RedLootInventory.GetIcon(it.kind));
+                }, RedLootInventory.GetIcon(it.kind, it.rarity, it.styleVariant));
             }
 
             GUI.EndScrollView();
@@ -1611,13 +1712,13 @@ namespace Shaderwing
                 RedItemKind kind = recipes[i];
                 int gCost = goldCosts[i];
                 int dCost = redCosts[i];
-                bool bagHasRoom = RedLootInventory.Items.Count < 40;
+                bool bagHasRoom = RedLootInventory.Items.Count < RedLootInventory.MaxInventoryCapacity;
                 bool canCraft = bagHasRoom && _stats != null && _stats.goldCoins >= gCost && RedLootInventory.RedDiamondCount >= dCost;
 
                 string title = $"{RedLootInventory.GetItemName(kind)} ({RedLootInventory.GetClassRequirementTag(kind)})";
                 string desc = bagHasRoom
                     ? L("Rèn mới 100% với chỉ số ngẫu nhiên (random roll) — có cơ hội nổ dòng cực cao!", "Forges a fresh Mythic item with random rolled stats!")
-                    : L("Túi Đồ đã đầy (40/40) — hãy bán bớt đồ dư dưới gốc Cây Anh Đào!", "Bag full (40/40) — sell spare gear at the Sakura Merchant!");
+                    : L($"Túi Đồ đã đầy ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity}) — hãy bán bớt đồ dư dưới gốc Cây Anh Đào!", $"Bag full ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity}) — sell spare gear at the Sakura Merchant!");
                 string btnTxt = $"⚒ {gCost:N0}G + {dCost} {L("Châu", "Orbs")}";
 
                 DrawShopRow(i, rowH, gap, contentRect.width, uiScale, title, desc, btnTxt, canCraft, () =>
@@ -1627,8 +1728,8 @@ namespace Shaderwing
                     RedLootInventory.AddRedDiamonds(-dCost);
                     var crafted = RedLootInventory.AddEquipment(kind);
                     _stats.unreadWardrobeItems++;
-                    ShowToast(L($"Rèn thành công: {RedLootInventory.GetItemName(crafted.kind)} ({RedLootInventory.GetItemStatSummary(crafted)})!",
-                        $"Forged: {RedLootInventory.GetItemName(crafted.kind)}!"), new Color(1.0f, 0.72f, 0.28f), 4.2f);
+                    ShowToast(L($"Rèn thành công: {RedLootInventory.GetItemName(crafted.kind, crafted.rarity, crafted.styleVariant)} ({RedLootInventory.GetItemStatSummary(crafted)})!",
+                        $"Forged: {RedLootInventory.GetItemName(crafted.kind, crafted.rarity, crafted.styleVariant)}!"), new Color(1.0f, 0.72f, 0.28f), 4.2f);
                 }, RedLootInventory.GetIcon(kind));
             }
 

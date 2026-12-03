@@ -1190,13 +1190,13 @@ namespace Shaderwing
             if (root != null) Destroy(root);
         }
 
-        public void ExecuteJudgementCut(Vector3 dashStart, Vector3 dashEnd, Vector3 forward, Action<float, float> onCameraShake)
+        public void ExecuteJudgementCut(Vector3 dashStart, Vector3 dashEnd, Vector3 forward, Action<float, float> onCameraShake, float extraDamageMul = 1f)
         {
             EnsureSharedBladeAssets();
-            StartCoroutine(JudgementCutRoutine(dashStart, dashEnd, forward, onCameraShake));
+            StartCoroutine(JudgementCutRoutine(dashStart, dashEnd, forward, onCameraShake, extraDamageMul));
         }
 
-        private IEnumerator JudgementCutRoutine(Vector3 dashStart, Vector3 dashEnd, Vector3 forward, Action<float, float> onCameraShake)
+        private IEnumerator JudgementCutRoutine(Vector3 dashStart, Vector3 dashEnd, Vector3 forward, Action<float, float> onCameraShake, float extraDamageMul = 1f)
         {
             // 1. Dư ảnh tốc độ & tia kiếm rạch không gian sắc lẹm nối dashStart -> dashEnd
             for (int i = 0; i < 4; i++)
@@ -1207,24 +1207,49 @@ namespace Shaderwing
             }
             StartCoroutine(DashStreakRoutine(dashStart + Vector3.up * 1.15f, dashEnd + Vector3.up * 1.15f));
 
-            // 2. Chọn tâm quả cầu không gian tại cụm quái dọc đường lướt (hoặc 70% đường lướt)
+            // 2. Chọn mục tiêu chính dọc đường lướt & tự động canh kích thước vòng Nguyên Tử Trảm vừa khít theo kích cỡ mục tiêu!
             Vector3 cutCenter = Vector3.Lerp(dashStart, dashEnd, 0.7f) + Vector3.up * 1.45f;
-            float bestDistSq = 6.2f * 6.2f;
+            ProceduralEnemy primaryTarget = null;
+            float bestEffDist = 11.0f;
             var enemies = ProceduralEnemy.ActiveEnemies;
             for (int i = 0; i < enemies.Count; i++)
             {
                 var e = enemies[i];
                 if (e == null || e.IsDead) continue;
-                float sq = DistanceSqPointToSegmentXZ(e.transform.position, dashStart, dashEnd);
-                if (sq < bestDistSq)
+                float dist = Mathf.Sqrt(DistanceSqPointToSegmentXZ(e.transform.position, dashStart, dashEnd));
+                float effDist = dist - e.HitRadius;
+                if (effDist < bestEffDist)
                 {
-                    bestDistSq = sq;
-                    cutCenter = e.transform.position + Vector3.up * (e.IsBoss ? 2.4f : 1.4f);
+                    bestEffDist = effDist;
+                    primaryTarget = e;
                 }
             }
 
-            float radius = IsDomainActive ? 7.2f : 5.8f;
-            float totalDmg = IsDomainActive ? 205f : 155f;
+            float radius;
+            float vfxScaleMul;
+            if (primaryTarget != null && primaryTarget.enemyType == EnemyType.AncientDragonBoss)
+            {
+                // Boss Rồng khổng lồ 1:1 -> tạo lồng & vệt chém Nguyên Tử Trảm cực đại ôm trọn toàn thân con Rồng!
+                cutCenter = primaryTarget.GetDragonIntroLookPoint();
+                radius = IsDomainActive ? 17.5f : 15.0f;
+                vfxScaleMul = 2.35f;
+            }
+            else if (primaryTarget != null && primaryTarget.IsBoss)
+            {
+                // Boss nhỏ (Cốt Vương, Lôi Đế, Hỏa Hoa Nữ Hoàng) -> vệt chém & vòng cắt vừa vặn ôm thân Boss nhỏ
+                cutCenter = primaryTarget.transform.position + Vector3.up * 2.6f;
+                radius = IsDomainActive ? 6.4f : 5.4f;
+                vfxScaleMul = 1.0f;
+            }
+            else
+            {
+                if (primaryTarget != null)
+                    cutCenter = primaryTarget.transform.position + Vector3.up * 1.35f;
+                radius = IsDomainActive ? 4.8f : 4.0f;
+                vfxScaleMul = 0.85f;
+            }
+
+            float totalDmg = (IsDomainActive ? 205f : 155f) * Mathf.Max(1f, extraDamageMul);
 
             // Khóa CHOÁNG ngay lập tức toàn bộ quái/Boss trong vùng Thứ Nguyên Trảm để đứng yên nhận trọn chuỗi chém!
             ApplyJudgementStunInRadius(cutCenter, radius, 1.25f);
@@ -1298,7 +1323,7 @@ namespace Shaderwing
                     UnityEngine.Random.Range(0f, 360f),
                     UnityEngine.Random.Range(-78f, 78f));
                 float len = UnityEngine.Random.Range(radius * 1.65f, radius * 2.55f);
-                float thick = UnityEngine.Random.Range(0.24f, 0.42f);
+                float thick = UnityEngine.Random.Range(0.24f, 0.42f) * vfxScaleMul;
                 Vector3 sc = new Vector3(len, thick, thick);
 
                 var outerMr = CreateVfxObj($"SpaceCutOuter_{i}", cutRoot.transform, randOffset, randRot, sc, _razorSlashMesh, _sharedAddMat);
@@ -1336,7 +1361,7 @@ namespace Shaderwing
                     UnityEngine.Random.Range(-520f, 520f),
                     UnityEngine.Random.Range(-520f, 520f),
                     UnityEngine.Random.Range(-520f, 520f));
-                shardScales[s] = UnityEngine.Random.Range(0.55f, 1.20f);
+                shardScales[s] = UnityEngine.Random.Range(0.55f, 1.20f) * vfxScaleMul;
             }
             var shatterShockMr = CreateVfxObj("ShatterShockRing", cutRoot.transform, Vector3.zero,
                 Quaternion.Euler(10f, 0f, -8f), Vector3.one * 0.4f, _fullRingMesh, _sharedAddMat);
@@ -1350,7 +1375,7 @@ namespace Shaderwing
                 cutLight = cutRoot.AddComponent<Light>();
                 cutLight.type = LightType.Point;
                 cutLight.color = redBladeCut ? new Color(1.0f, 0.22f, 0.10f) : new Color(0.32f, 0.82f, 1.0f);
-                cutLight.range = 17f;
+                cutLight.range = Mathf.Max(17f, radius * 2.4f);
                 cutLight.intensity = 24f;
                 cutLight.shadows = LightShadows.None;
                 _activeSwordLights++;

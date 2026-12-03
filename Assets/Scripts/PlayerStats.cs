@@ -44,6 +44,8 @@ namespace Shaderwing
 
         [Header("Base Stats (Chỉ Số Gốc)")]
         public bool isUntargetable = false;
+        public bool isLavaBurning = false;
+        public float lavaBurnIntensity = 0f;
         public bool hideHud = false;
         public float initialBaseAttack = 25f;
         public float baseAttack = 25f;
@@ -77,6 +79,8 @@ namespace Shaderwing
         public float baseCritDamage = 1.75f;      // Sát thương chí mạng: 175%
         public float redBonusAttack = 0f;
         public float redBonusArmor = 0f;
+        public float passiveMaxHpBonusPercent = 0f;
+        public System.Action OnPlayerDamaged;
         public float redBonusHp = 0f;
         public float redBonusEnergy = 0f;
         public float redBonusCritChance = 0f;
@@ -386,8 +390,9 @@ namespace Shaderwing
             float realmDefMul = RedLootInventory.RealmHpArmorMultiplier;
 
             // 2. Tính Chỉ Số Hiện Tại = (Gốc + Cấp Độ + Trang Bị Đang Mặc) × Đột Phá Cảnh Giới × Cường Hóa 3 hệ!
+            float passiveHpMul = 1f + Mathf.Clamp(passiveMaxHpBonusPercent, 0f, 0.25f);
             float totalAtkBase = (baseAttack + LevelBonusAttack + activeNormalWeaponAtk + redBonusAttack) * realmAtkMul;
-            float totalHpBase = (baseMaxHp + LevelBonusHp + activeNormalPantsHp + redBonusHp) * realmDefMul;
+            float totalHpBase = Mathf.Round((baseMaxHp + LevelBonusHp + activeNormalPantsHp + redBonusHp) * realmDefMul * passiveHpMul);
             float totalArmorBase = (baseArmor + LevelBonusArmor + activeNormalArmorDef + activeNormalBootsDef + redBonusArmor) * realmDefMul;
 
             if (isSusanooBuffActive)
@@ -867,12 +872,32 @@ namespace Shaderwing
         public void TakeDamage(float dmg)
         {
             if (isUntargetable || dmg <= 0f) return;
+            // Bảo vệ người chơi trong lúc toàn Map 1 đang xem Boss Rồng xuất hiện
+            if (ProceduralEnemy.IsMap1DragonIntroActive) return;
 
             // Giảm sát thương theo Giáp + Khả năng chịu đựng (Susanoo Endurance)
             float armorMitigation = 100f / (100f + Mathf.Max(0f, currentArmor));
             float enduranceMitigation = 1f - Mathf.Clamp(currentEndurance, 0f, 0.78f);
             float finalDmg = Mathf.Max(0.5f, dmg * armorMitigation * enduranceMitigation);
             currentHp = Mathf.Max(0f, currentHp - finalDmg);
+            OnPlayerDamaged?.Invoke();
+        }
+
+        /// <summary>
+        /// Sát thương chuẩn xuyên giáp (dùng cho dung nham / môi trường nguy hiểm).
+        /// </summary>
+        public void TakeTrueDamage(float dmg)
+        {
+            if (dmg <= 0f) return;
+            currentHp = Mathf.Max(0f, currentHp - dmg);
+        }
+
+        public void FullRestoreOnRespawn()
+        {
+            currentHp = maxHp;
+            currentEnergy = maxEnergy;
+            isLavaBurning = false;
+            lavaBurnIntensity = 0f;
         }
 
         public void Heal(float amount)
@@ -1191,7 +1216,10 @@ namespace Shaderwing
                 GUI.Label(cdRect, cdLabel, _barLabelStyle);
                 GUI.color = Color.white;
             }
-            else if (Shaderwing.Procedural.ProceduralSkyIslandMap.IsCurrentlyNight && ProceduralEnemy.IsNightDragonAlive)
+            else if (Shaderwing.Procedural.ProceduralSkyIslandMap.ActiveInstance != null &&
+                     Shaderwing.Procedural.ProceduralSkyIslandMap.ActiveInstance.mapThemeId == 0 &&
+                     Shaderwing.Procedural.ProceduralSkyIslandMap.IsCurrentlyNight &&
+                     ProceduralEnemy.IsNightDragonAlive)
             {
                 float cdY = expY + expH + 6f * uiScale;
                 float cdH = 19f * uiScale;

@@ -31,9 +31,9 @@ namespace Shaderwing
         public float jumpPowerMultiplier = 1.28f;
         public int maxJumps = 5;
         public float gravity = -24f;
-        public float cameraDistance = 13.5f;
-        public float cameraHeight = 3.0f;
-        public float mobileFieldOfView = 68f;
+        public float cameraDistance = 17.5f;
+        public float cameraHeight = 3.2f;
+        public float mobileFieldOfView = 76f;
 
         private const string BodyContainerName = "__PlayerVisualBody";
         private static readonly string[] JumpBtnLabels = { "NHẢY", "NHẢY\n2/5", "NHẢY\n3/5", "KHÔNG\nBỘ 4/5", "KHÔNG\nBỘ 5/5" };
@@ -372,8 +372,197 @@ namespace Shaderwing
             BuildCharacterForClass(currentClass);
             _bladeMaster.SetEquippedVisible(false);
             InitMobileHUDTextures();
+            var activeMap = ProceduralSkyIslandMap.ActiveInstance ?? FindAnyObjectByType<ProceduralSkyIslandMap>();
+            _mapSpawnPoint = activeMap != null ? activeMap.GetMapSpawnPoint() : transform.position;
             SnapToGround();
             WorldNpcHubManager.EnsureInitialized(this, _stats);
+        }
+
+        private Vector3 _mapSpawnPoint;
+        private float _lavaBurnTimer;
+        private float _lavaDamageTickTimer;
+        private float _lavaFlameVfxTimer;
+        private bool _isStandingInLava;
+        private float _respawnBannerTimer;
+        private string _respawnBannerText = "";
+
+        private bool _isPlayerDowned;
+        private float _downedRespawnTimer;
+
+        private void UpdateLavaBurnAndRespawn()
+        {
+            if (_stats == null || ScenePortalTransition.IsTransitioning) return;
+
+            if (_respawnBannerTimer > 0f)
+                _respawnBannerTimer = Mathf.Max(0f, _respawnBannerTimer - Time.unscaledDeltaTime);
+
+            // Trạng thái GỤC NGÃ kiểu Free Fire: nằm trên đất 2 giây (vẫn xoay camera quan sát xung quanh), sau đó tự động hồi sinh về điểm xuất phát!
+            if (_isPlayerDowned)
+            {
+                _stats.isLavaBurning = false;
+                _stats.lavaBurnIntensity = 0f;
+                _downedRespawnTimer -= Time.unscaledDeltaTime;
+                if (_downedRespawnTimer <= 0f)
+                    RespawnAtMapStart();
+                return;
+            }
+
+            var map = ProceduralSkyIslandMap.ActiveInstance;
+            bool inLava = map != null && map.IsWorldPosInLava(transform.position);
+            _isStandingInLava = inLava;
+
+            if (inLava)
+            {
+                _lavaBurnTimer = 2.2f;
+                // Đỡ nhẹ tốc độ chìm trong dung nham để nhân vật dễ nhảy / Khinh Công thoát lên bờ
+                if (_verticalVelocity < -4.5f)
+                    _verticalVelocity = -4.5f;
+            }
+
+            if (_lavaBurnTimer > 0f)
+            {
+                _lavaBurnTimer = Mathf.Max(0f, _lavaBurnTimer - Time.deltaTime);
+                _stats.isLavaBurning = true;
+                _stats.lavaBurnIntensity = inLava ? 1f : Mathf.Clamp01(_lavaBurnTimer / 2.2f);
+
+                _lavaDamageTickTimer -= Time.deltaTime;
+                if (_lavaDamageTickTimer <= 0f)
+                {
+                    _lavaDamageTickTimer = 0.45f;
+                    float pct = inLava ? 0.075f : 0.03f; // 7.5% HP/nhịp khi ở trong dung nham, 3% khi cháy âm ỉ trên bờ
+                    float burnDmg = Mathf.Max(15f, _stats.maxHp * pct);
+                    _stats.TakeTrueDamage(burnDmg);
+                    if (inLava) TriggerCameraShake(0.10f, 0.09f);
+                }
+
+                _lavaFlameVfxTimer -= Time.deltaTime;
+                if (_lavaFlameVfxTimer <= 0f)
+                {
+                    _lavaFlameVfxTimer = inLava ? 0.14f : 0.24f;
+                    SpawnLavaBurnFlameBurst(inLava ? 4 : 2);
+                }
+            }
+            else
+            {
+                _stats.isLavaBurning = false;
+                _stats.lavaBurnIntensity = 0f;
+                _lavaDamageTickTimer = 0f;
+            }
+
+            // Rơi vực sâu ngoài bản đồ -> Hồi sinh ngay lập tức
+            if (transform.position.y < -24f)
+            {
+                RespawnAtMapStart();
+                return;
+            }
+
+            // Chết (HP về 0) -> Ngã gục nằm xuống đất 2s (vẫn quan sát camera tự do như Free Fire) rồi tự hồi sinh về điểm xuất phát!
+            if (_stats.currentHp <= 0f)
+            {
+                EnterPlayerDownedState();
+            }
+        }
+
+        private void EnterPlayerDownedState()
+        {
+            _isPlayerDowned = true;
+            _downedRespawnTimer = 2.0f;
+            _lavaBurnTimer = 0f;
+            _lavaDamageTickTimer = 0f;
+            _isStandingInLava = false;
+            _verticalVelocity = 0f;
+            _isBusyInSkill = false;
+            ResetMobileDragInputs();
+            ClearOrbitDragons();
+
+            // Tạo tư thế ngã nằm ngang trên mặt đất
+            if (_bodyRoot != null)
+            {
+                _bodyRoot.localPosition = new Vector3(0f, 0.32f, 0f);
+                _bodyRoot.localRotation = Quaternion.Euler(-86f, 0f, 10f);
+            }
+            TriggerCameraShake(0.22f, 0.28f);
+        }
+
+        private void RespawnAtMapStart()
+        {
+            var map = ProceduralSkyIslandMap.ActiveInstance ?? FindAnyObjectByType<ProceduralSkyIslandMap>();
+            Vector3 targetSpawn = map != null ? map.GetMapSpawnPoint() : _mapSpawnPoint;
+
+            _isPlayerDowned = false;
+            _downedRespawnTimer = 0f;
+            _lavaBurnTimer = 0f;
+            _lavaDamageTickTimer = 0f;
+            _isStandingInLava = false;
+            _verticalVelocity = 0f;
+            _classPassiveStacks = 0;
+            _classPassiveTimer = 0f;
+            _dragonDoubleCastArmed = false;
+            SyncTuLaPassiveHpBonus();
+            ResetMobileDragInputs();
+
+            // Dựng đứng lại nhân vật bình thường
+            if (_bodyRoot != null)
+            {
+                _bodyRoot.localPosition = Vector3.zero;
+                _bodyRoot.localRotation = Quaternion.identity;
+            }
+
+            if (_stats != null)
+                _stats.FullRestoreOnRespawn();
+
+            transform.position = targetSpawn;
+            transform.rotation = Quaternion.identity;
+            SnapToGround();
+
+            bool isMap2 = ProceduralSkyIslandMap.IsVolcanicMap2;
+            _respawnBannerText = isMap2
+                ? L("🔥 Đã tự động hồi sinh tại điểm xuất phát Map 2 (Xích Viêm Cổ Thành).",
+                    "🔥 Respawned at Map 2 starting point (Volcanic Citadel).")
+                : L("🌸 Đã tự động hồi sinh tại điểm xuất phát Map 1 (Đảo Anh Đào).",
+                    "🌸 Respawned at Map 1 starting point (Sakura Island).");
+            _respawnBannerTimer = 3.2f;
+        }
+
+        private void SpawnLavaBurnFlameBurst(int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 offset = new Vector3(
+                    UnityEngine.Random.Range(-0.55f, 0.55f),
+                    UnityEngine.Random.Range(0.15f, 1.35f),
+                    UnityEngine.Random.Range(-0.55f, 0.55f));
+                Color flameCol = (i % 2 == 0) ? new Color(1.0f, 0.34f, 0.05f) : new Color(1.0f, 0.78f, 0.14f);
+                var go = CreateEmissivePrimitive(
+                    PrimitiveType.Cube,
+                    "LavaBurnFlame",
+                    transform.position + offset,
+                    Vector3.one * UnityEngine.Random.Range(0.16f, 0.30f),
+                    flameCol,
+                    flameCol * 2.6f);
+                StartCoroutine(AnimateLavaFlameParticle(go));
+            }
+        }
+
+        private IEnumerator AnimateLavaFlameParticle(GameObject go)
+        {
+            if (go == null) yield break;
+            float dur = UnityEngine.Random.Range(0.32f, 0.55f);
+            float t = 0f;
+            Vector3 vel = new Vector3(
+                UnityEngine.Random.Range(-0.9f, 0.9f),
+                UnityEngine.Random.Range(2.2f, 4.2f),
+                UnityEngine.Random.Range(-0.9f, 0.9f));
+            Vector3 startScale = go.transform.localScale;
+            while (t < dur && go != null)
+            {
+                t += Time.deltaTime;
+                go.transform.position += vel * Time.deltaTime;
+                go.transform.Rotate(160f * Time.deltaTime, 220f * Time.deltaTime, 0f);
+                go.transform.localScale = startScale * Mathf.Clamp01(1f - t / dur);
+                yield return null;
+            }
+            if (go != null) Destroy(go);
         }
 
         private void Update()
@@ -390,6 +579,29 @@ namespace Shaderwing
             {
                 _joystickInput = Vector2.zero;
                 _pointerUsedByUI = true;
+                return;
+            }
+
+            UpdateLavaBurnAndRespawn();
+
+            // KHI WORLD BOSS RỒNG XUẤT HIỆN TRÊN MAP 1: Tự đóng bảng phụ, đứng yên an toàn & chiếu Camera toàn Map 1 vào con Rồng!
+            if (ProceduralEnemy.IsMap1DragonIntroActive)
+            {
+                if (_isWardrobeOpen) ToggleWardrobe();
+                if (_isSkillPanelOpen) ToggleSkillPanel();
+                if (_isSettingsOpen) ToggleSettingsPanel();
+                if (WorldNpcHubManager.IsAnyNpcPanelOpen) WorldNpcHubManager.CloseAllNpcPanels();
+                if (_stats != null && _stats.IsAnyPopupOpen) _stats.activePopup = PlayerStats.HudPopupKind.None;
+
+                ResetMobileDragInputs();
+                _joystickInput = Vector2.zero;
+                _pointerUsedByUI = true;
+
+                UpdateRedGearAmbientVfx();
+                UpdateClassPassiveState();
+                UpdateDomainBodyGlowAndSusanooStats();
+                UpdateOrbitDragons();
+                HandleCamera();
                 return;
             }
 
@@ -412,10 +624,12 @@ namespace Shaderwing
             {
                 UpdateWardrobePreviewMode();
                 UpdateRedGearAmbientVfx();
+            UpdateClassPassiveState();
                 return;
             }
 
             UpdateRedGearAmbientVfx();
+            UpdateClassPassiveState();
 
             if (_switchBannerTimer > 0f)
                 _switchBannerTimer -= Time.deltaTime;
@@ -446,6 +660,13 @@ namespace Shaderwing
                 float hudScale = Mathf.Clamp(Mathf.Min(Screen.width / 1280f, Screen.height / 720f), 0.72f, 1.30f);
                 if (IsPointOverAnyHudButton(guiM, hudScale))
                     _pointerUsedByUI = true;
+            }
+
+            if (_isPlayerDowned)
+            {
+                // Đang gục ngã nằm trên đất 2s: khóa di chuyển & đánh, vẫn xoay camera tự do quan sát xung quanh!
+                HandleCamera();
+                return;
             }
 
             UpdateOrbitDragons();
@@ -704,13 +925,48 @@ namespace Shaderwing
 
                 float scrollY = mouse.scroll.ReadValue().y;
                 if (Mathf.Abs(scrollY) > 0.01f)
-                    cameraDistance = Mathf.Clamp(cameraDistance - scrollY * 0.015f, 5f, 28f);
+                    cameraDistance = Mathf.Clamp(cameraDistance - scrollY * 0.02f, 6f, 48f);
             }
+        }
+
+        private float _bossTrapTimer;
+        private Vector3 _bossTrapCenter;
+        private float _bossKnockbackTimer;
+        private Vector3 _bossKnockbackVel;
+
+        /// <summary>
+        /// Nhốt chặt người chơi bên trong chiêu địa cầu (edplanet_implosion) của Boss Rồng trước khi phát nổ.
+        /// </summary>
+        public void ApplyBossTrap(Vector3 trapCenter, float duration)
+        {
+            if (_isPlayerDowned || duration <= 0f) return;
+            _bossTrapCenter = trapCenter;
+            _bossTrapTimer = Mathf.Max(_bossTrapTimer, duration);
+            _bossKnockbackTimer = 0f;
+            _verticalVelocity = 0f;
+            _statusBannerText = L("⚠ BỊ NHỐT TRONG ĐỊA CẦU RỒNG — SẮP PHÁT NỔ!", "⚠ TRAPPED IN DRAGON SPHERE — EXPLODING!");
+            _statusBannerTimer = Mathf.Max(1.2f, duration);
+            TriggerCameraShake(0.18f, 0.14f);
+        }
+
+        /// <summary>
+        /// Thả khỏi lồng và hất văng người chơi bay vòng cung ra xa sau vụ nổ của Boss.
+        /// </summary>
+        public void ApplyBossKnockback(Vector3 horizontalVelocity, float upwardVelocity, float duration)
+        {
+            if (_isPlayerDowned || duration <= 0f) return;
+            _bossTrapTimer = 0f;
+            _bossKnockbackVel = new Vector3(horizontalVelocity.x, 0f, horizontalVelocity.z);
+            _bossKnockbackTimer = Mathf.Max(_bossKnockbackTimer, duration);
+            _verticalVelocity = Mathf.Max(upwardVelocity, 6f);
+            _isGrounded = false;
+            _jumpCount = maxJumps;
+            TriggerCameraShake(0.45f, 0.42f);
         }
 
         private void TriggerJump()
         {
-            if (_isBusyInSkill) return;
+            if (_isBusyInSkill || _bossTrapTimer > 0f || _bossKnockbackTimer > 0f) return;
 
             int jumpCap = Mathf.Max(1, maxJumps);
             float baseJump = jumpForce * Mathf.Max(0.8f, jumpPowerMultiplier);
@@ -764,6 +1020,56 @@ namespace Shaderwing
 
         private void HandleMovementAndRaycastPhysics()
         {
+            // 1. Đang bị Boss nhốt trong Địa Cầu (edplanet_implosion): giữ chặt tại tâm quả cầu cho đến lúc nổ!
+            if (_bossTrapTimer > 0f)
+            {
+                _bossTrapTimer = Mathf.Max(0f, _bossTrapTimer - Time.deltaTime);
+                Vector3 trapPos = transform.position;
+                trapPos.x = Mathf.Lerp(trapPos.x, _bossTrapCenter.x, 14f * Time.deltaTime);
+                trapPos.z = Mathf.Lerp(trapPos.z, _bossTrapCenter.z, 14f * Time.deltaTime);
+                if (TryRaycastGround(trapPos.x, trapPos.y + 4f, trapPos.z, 12f, out RaycastHit trapHit))
+                    trapPos.y = trapHit.point.y;
+                transform.position = trapPos;
+                _verticalVelocity = 0f;
+                _isGrounded = true;
+                return;
+            }
+
+            // 2. Đang bị vụ nổ hất văng ra xa: bay vòng cung theo vận tốc nổ + kiểm tra tường & mặt đất an toàn!
+            if (_bossKnockbackTimer > 0f)
+            {
+                _bossKnockbackTimer = Mathf.Max(0f, _bossKnockbackTimer - Time.deltaTime);
+                Vector3 kbPos = transform.position;
+                Vector3 kbMove = _bossKnockbackVel * Time.deltaTime;
+                int kbSteps = Mathf.Max(1, Mathf.CeilToInt(kbMove.magnitude / 0.45f));
+                Vector3 kbStep = kbMove / kbSteps;
+                for (int s = 0; s < kbSteps; s++)
+                {
+                    if (Mathf.Abs(kbStep.x) > 0.0001f && CanMoveHorizontal(kbPos, new Vector3(Mathf.Sign(kbStep.x), 0f, 0f), Mathf.Abs(kbStep.x)))
+                        kbPos.x += kbStep.x;
+                    if (Mathf.Abs(kbStep.z) > 0.0001f && CanMoveHorizontal(kbPos, new Vector3(0f, 0f, Mathf.Sign(kbStep.z)), Mathf.Abs(kbStep.z)))
+                        kbPos.z += kbStep.z;
+                }
+                _bossKnockbackVel = Vector3.Lerp(_bossKnockbackVel, Vector3.zero, 1.25f * Time.deltaTime);
+
+                float prevKbY = kbPos.y;
+                _verticalVelocity += gravity * Time.deltaTime;
+                kbPos.y += _verticalVelocity * Time.deltaTime;
+                float kbOriginY = Mathf.Max(prevKbY, kbPos.y) + 1.25f;
+                float kbRayDist = Mathf.Abs(prevKbY - kbPos.y) + 1.75f;
+                if (TryRaycastGround(kbPos.x, kbOriginY, kbPos.z, kbRayDist, out RaycastHit kbHit) &&
+                    _verticalVelocity <= 0f && kbPos.y <= kbHit.point.y + 0.15f && kbHit.point.y <= Mathf.Max(prevKbY, kbPos.y) + 1.20f)
+                {
+                    kbPos.y = kbHit.point.y;
+                    _verticalVelocity = 0f;
+                    _isGrounded = true;
+                    _jumpCount = 0;
+                    _bossKnockbackTimer = 0f;
+                }
+                transform.position = kbPos;
+                return;
+            }
+
             if (_isBusyInSkill) return;
 
             if (_skyWalkKickTimer > 0f)
@@ -798,6 +1104,9 @@ namespace Shaderwing
                     curSpeed *= 1.15f;
                 else if (currentClass == HeroClass.LongToc && _guardianDragons.Count > 0)
                     curSpeed *= 1.15f;
+                // Nội tại Tu La (bị đánh trúng tích 5 chấm -> tối đa +20% Tốc Chạy!)
+                if (currentClass == HeroClass.TuLa && _classPassiveStacks > 0)
+                    curSpeed *= (1f + _classPassiveStacks * 0.04f);
                 Vector3 totalMove = moveDir * (curSpeed * Time.deltaTime);
 
                 int subSteps = Mathf.Max(1, Mathf.CeilToInt(totalMove.magnitude / 0.40f));
@@ -998,15 +1307,118 @@ namespace Shaderwing
             _shakeMagnitude = Mathf.Max(_shakeMagnitude, magnitude);
         }
 
+        private bool _wasWatchingDragonIntro;
+        private Vector3 _dragonIntroHoldCamPos;
+        private bool _hasDragonIntroHoldPos;
+        private float _currentDragonBossCamBonus;
+        private float _currentDragonBossHeightBonus;
+
+        private bool IsNearAncientDragonBoss(float maxDist)
+        {
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            float maxSq = maxDist * maxDist;
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                var e = enemies[i];
+                if (e != null && !e.IsDead && e.enemyType == EnemyType.AncientDragonBoss)
+                {
+                    if ((e.transform.position - transform.position).sqrMagnitude <= maxSq)
+                        return true;
+                }
+            }
+            return false;
+        }
+
         private void HandleCamera()
         {
             if (_camTransform == null) return;
+            Camera mainCam = Camera.main;
+
+            if (ProceduralEnemy.IsMap1DragonIntroActive && ProceduralEnemy.ActiveDragonIntroBoss != null)
+            {
+                var dragon = ProceduralEnemy.ActiveDragonIntroBoss;
+                float elapsed = ProceduralEnemy.ActiveDragonIntroElapsed;
+                Vector3 introLookAt = dragon.GetDragonIntroLookPoint();
+
+                if (mainCam != null)
+                    mainCam.fieldOfView = Mathf.Lerp(mainCam.fieldOfView, 80f, 5f * Time.deltaTime);
+
+                if (ProceduralEnemy.IsDragonIntroFlyingAway)
+                {
+                    // Pha Rồng cất cánh bay đi: giữ Camera góc rộng tại rìa Đấu Trường và ngước nhìn theo con Rồng bay vút đi xa!
+                    if (!_hasDragonIntroHoldPos)
+                    {
+                        _dragonIntroHoldCamPos = _camTransform.position;
+                        _hasDragonIntroHoldPos = true;
+                    }
+                    _camTransform.position = Vector3.Lerp(_camTransform.position, _dragonIntroHoldCamPos + Vector3.up * 2.2f, 2.2f * Time.deltaTime);
+                    _camTransform.LookAt(introLookAt);
+                    return;
+                }
+
+                _hasDragonIntroHoldPos = false;
+                float groundPhaseDur = Mathf.Max(1.0f, ProceduralEnemy.ActiveDragonIntroDuration - 1.95f);
+                float u = Mathf.Clamp01(elapsed / groundPhaseDur);
+
+                // Góc quay rộng toàn cảnh (34m..28.5m) để thấy trọn vẹn toàn thân & sải cánh con Rồng khổng lồ!
+                float orbitDeg = Mathf.Lerp(-26f, 24f, Mathf.SmoothStep(0f, 1f, u));
+                Vector3 frontDir = Quaternion.Euler(0f, orbitDeg, 0f) * dragon.transform.forward;
+                float camDist = Mathf.Lerp(34.5f, 28.5f, Mathf.Sin(u * Mathf.PI * 0.82f));
+                float camElev = Mathf.Lerp(11.8f, 7.6f, Mathf.Clamp01(elapsed / 1.15f));
+
+                Vector3 introCamPos = dragon.transform.position + frontDir * camDist + Vector3.up * camElev;
+
+                // Rung chấn điện ảnh đúng nhịp chân Rồng dậm xuống sân và lúc ngửa cổ gầm vang
+                if (elapsed >= 1.15f && elapsed <= 2.95f)
+                {
+                    float rumble = (elapsed < 1.50f) ? 0.30f : 0.15f;
+                    introCamPos += Random.insideUnitSphere * rumble;
+                }
+
+                if (!_wasWatchingDragonIntro)
+                {
+                    _wasWatchingDragonIntro = true;
+                    _camTransform.position = introCamPos;
+                }
+                else
+                {
+                    _camTransform.position = Vector3.Lerp(_camTransform.position, introCamPos, 10f * Time.deltaTime);
+                }
+                _camTransform.LookAt(introLookAt);
+                return;
+            }
+
+            // Tự động mở rộng góc nhìn (lùi camera ra xa + mở FOV 82°) khi giao chiến trong vòng 65m với Boss Rồng khổng lồ!
+            bool nearDragonBoss = IsNearAncientDragonBoss(65f);
+            float targetBossDist = nearDragonBoss ? 12.5f : 0f;
+            float targetBossHeight = nearDragonBoss ? 1.8f : 0f;
+            _currentDragonBossCamBonus = Mathf.Lerp(_currentDragonBossCamBonus, targetBossDist, 3.2f * Time.deltaTime);
+            _currentDragonBossHeightBonus = Mathf.Lerp(_currentDragonBossHeightBonus, targetBossHeight, 3.2f * Time.deltaTime);
+
+            if (mainCam != null)
+            {
+                float targetFov = nearDragonBoss ? Mathf.Max(mobileFieldOfView + 6f, 82f) : mobileFieldOfView;
+                mainCam.fieldOfView = Mathf.Lerp(mainCam.fieldOfView, targetFov, 4.0f * Time.deltaTime);
+            }
+
+            if (_wasWatchingDragonIntro)
+            {
+                _wasWatchingDragonIntro = false;
+                _hasDragonIntroHoldPos = false;
+                // Trả camera tức thì ngay sau lưng nhân vật để không bị kéo xuyên núi/tường từ Đấu Trường về chỗ đứng!
+                Vector3 snapPivot = transform.position + Vector3.up * (cameraHeight + _currentDragonBossHeightBonus + (_activeMountDragon != null ? 0.6f : 0f));
+                Quaternion snapRot = Quaternion.Euler(_camPitch, _camYaw, 0f);
+                _camTransform.position = snapPivot + snapRot * new Vector3(0f, 0f, -(cameraDistance + _currentRideCamBonus + _currentDragonBossCamBonus));
+                _camTransform.LookAt(snapPivot);
+                return;
+            }
+
             float targetRideBonus = _activeMountDragon != null ? 8.0f : 0f;
             _currentRideCamBonus = Mathf.Lerp(_currentRideCamBonus, targetRideBonus, 5.5f * Time.deltaTime);
 
-            Vector3 pivot = transform.position + Vector3.up * (cameraHeight + (_activeMountDragon != null ? 0.6f : 0f));
+            Vector3 pivot = transform.position + Vector3.up * (cameraHeight + _currentDragonBossHeightBonus + (_activeMountDragon != null ? 0.6f : 0f));
             Quaternion rot = Quaternion.Euler(_camPitch, _camYaw, 0f);
-            Vector3 targetPos = pivot + rot * new Vector3(0f, 0f, -(cameraDistance + _currentRideCamBonus));
+            Vector3 targetPos = pivot + rot * new Vector3(0f, 0f, -(cameraDistance + _currentRideCamBonus + _currentDragonBossCamBonus));
             Vector3 finalPos = Vector3.Lerp(_camTransform.position, targetPos, 12f * Time.deltaTime);
 
             if (_shakeTimer > 0f)
@@ -1145,6 +1557,7 @@ namespace Shaderwing
             _lastAttackTime = Time.time;
             _bladeComboTriggeredFrame = Time.frameCount;
             _lastBladeSlashTime = -10f;
+            _nextJudgementCutBonusMul = _kiemThanhDomainHitStacks >= 6 ? 1.30f : 1.0f;
             _kiemThanhDomainHitStacks = 0;
             _kiemThanhHiddenReadyTime = -10f;
             StartCoroutine(JudgementCutDashRoutine());
@@ -1235,6 +1648,11 @@ namespace Shaderwing
             }
 
             float atkInterval = IsSusanooActive() ? 0.22f : 0.26f;
+            // Nội tại Kiếm Thánh (+5% tốc đánh/tầng, tối đa +30%) & Tu La (bị đánh trúng +3% tốc đánh/tầng, tối đa +15%)
+            if (currentClass == HeroClass.KiemThanh && _classPassiveStacks > 0)
+                atkInterval /= (1f + _classPassiveStacks * 0.05f);
+            else if (currentClass == HeroClass.TuLa && _classPassiveStacks > 0)
+                atkInterval /= (1f + _classPassiveStacks * 0.03f);
             if (_isBusyInSkill || Time.time - _lastAttackTime < atkInterval) return;
             _lastAttackTime = Time.time;
 
@@ -1357,9 +1775,21 @@ namespace Shaderwing
 
                 case HeroClass.LongToc:
                     _lastDragonAttackTime = Time.time;
-                    StartCoroutine(DragonFireballAttackRoutine(_comboStep));
+                    if (_dragonDoubleCastArmed && !_isExecutingDragonEchoAttack)
+                    {
+                        ConsumeDragonDoubleCastForBasicAttack(_comboStep);
+                    }
+                    else
+                    {
+                        StartCoroutine(DragonFireballAttackRoutine(_comboStep));
+                        if (!_isExecutingDragonEchoAttack)
+                            RegisterClassPassiveStack(transform.position + transform.forward * 2.0f);
+                    }
                     if (_guardianDragons.Count > 0)
+                    {
+                        _guardianIdleTimer = 0f;
                         FireGuardianDragonSupportOrb();
+                    }
                     break;
             }
         }
@@ -1455,7 +1885,18 @@ namespace Shaderwing
             _skill1MaxCooldown = 3.5f;
             _skill1Cooldown = _skill1MaxCooldown;
             if (currentClass == HeroClass.LongToc)
+            {
+                if (TryConsumeDragonDoubleCastForSkill(ref _skill1Cooldown, 30f))
+                {
+                    _statusBannerText = L("🔥 SONG LONG CỘNG HƯỞNG! DÙNG TIẾP CHIÊU 1 (0s CD)!", "🔥 TWIN DRAGON ECHO! CAST SKILL 1 AGAIN (0s CD)!");
+                    _statusBannerTimer = 1.9f;
+                }
+                else
+                {
+                    RegisterClassPassiveStack(transform.position);
+                }
                 StartCoroutine(DragonDiveRoutine());
+            }
         }
 
         private void TriggerUltimate(Vector3? explicitAimDir = null)
@@ -1481,6 +1922,15 @@ namespace Shaderwing
                     return;
                 }
 
+                if (TryConsumeDragonDoubleCastForSkill(ref _dragonBarrageCooldown, 25f))
+                {
+                    _statusBannerText = L("🔥 SONG LONG CỘNG HƯỞNG! BẮN TIẾP TAM LONG PHÁO (0s CD)!", "🔥 TWIN DRAGON ECHO! FIRE CANNON AGAIN (0s CD)!");
+                    _statusBannerTimer = 1.9f;
+                }
+                else
+                {
+                    RegisterClassPassiveStack(transform.position);
+                }
                 if (_isAimingDragonBarrage || _dragonBarrageReticle != null)
                 {
                     FireDragonBarrageAtCurrentReticle();
@@ -1512,6 +1962,18 @@ namespace Shaderwing
 
             _skill2MaxCooldown = 6.0f;
             _skill2Cooldown = _skill2MaxCooldown;
+            if (currentClass == HeroClass.LongToc)
+            {
+                if (TryConsumeDragonDoubleCastForSkill(ref _skill2Cooldown, 45f))
+                {
+                    _statusBannerText = L("🔥 SONG LONG CỘNG HƯỞNG! CHIÊU 2 SẴN SÀNG LẦN 2 (0s CD)!", "🔥 TWIN DRAGON ECHO! SKILL 2 READY AGAIN (0s CD)!");
+                    _statusBannerTimer = 1.9f;
+                }
+                else
+                {
+                    RegisterClassPassiveStack(transform.position);
+                }
+            }
 
             Vector3 aimDir;
             if (explicitAimDir.HasValue && explicitAimDir.Value.sqrMagnitude > 0.001f)
@@ -3375,7 +3837,8 @@ namespace Shaderwing
             Vector3 dashEnd = transform.position;
             if (_bladeMaster == null)
                 _bladeMaster = GetComponent<BladeMasterController>() ?? gameObject.AddComponent<BladeMasterController>();
-            _bladeMaster.ExecuteJudgementCut(dashStart, dashEnd, dashDir, TriggerCameraShake);
+            _bladeMaster.ExecuteJudgementCut(dashStart, dashEnd, dashDir, TriggerCameraShake, _nextJudgementCutBonusMul);
+            _nextJudgementCutBonusMul = 1.0f;
 
             _statusBannerText = L("THỨ NGUYÊN TRẢM!", "RIFT SEVER!");
             _statusBannerTimer = 1.4f;
@@ -3492,6 +3955,10 @@ namespace Shaderwing
         private int DamageEnemiesInRadius(Vector3 center, float radius, float damage, float burnDuration = 0f, float burnDps = 0f, int swordMarkStacks = 0, float stunDuration = 0f)
         {
             float dmgMult = _stats != null ? (_isBusyInSkill ? _stats.Skill1DamageMultiplier : _stats.BasicAttackMultiplier) : 1f;
+            // Cộng hưởng sát thương từ Nội Tại Kiếm Thánh (+5%/tầng, tối đa +30%)
+            if (currentClass == HeroClass.KiemThanh && _classPassiveStacks > 0)
+                dmgMult *= (1f + _classPassiveStacks * 0.05f);
+
             float scaledDamage = damage * dmgMult;
             float scaledBurn = burnDps * dmgMult;
             float scaledBleed = 9f * dmgMult;
@@ -3517,8 +3984,19 @@ namespace Shaderwing
                         e.ApplyStun(stunDuration);
                 }
             }
-            if (hitCount > 0 && !_isBusyInSkill && _stats != null)
-                _stats.GainEnergy(3f);
+            if (hitCount > 0)
+            {
+                if (!_isBusyInSkill && _stats != null)
+                    _stats.GainEnergy(3f);
+
+                // Hút máu tích tầng của Tu La (kích hoạt khi bị đánh trúng: +3%/tầng, tối đa +15% Hút Máu)
+                if (currentClass == HeroClass.TuLa && _classPassiveStacks > 0 && _stats != null)
+                    _stats.Heal(Mathf.Min(_stats.maxHp * 0.06f, scaledDamage * hitCount * (_classPassiveStacks * 0.03f)));
+
+                // Tích tầng Nội Tại khi chủ động đánh trúng (chỉ Kiếm Thánh; Tu La tích khi bị đánh trúng)
+                if (currentClass == HeroClass.KiemThanh)
+                    RegisterClassPassiveStack(center);
+            }
             return hitCount;
         }
 
@@ -3585,6 +4063,7 @@ namespace Shaderwing
         {
             ClearOrbitDragons();
             _dragonUltTimer = duration;
+            _guardianIdleTimer = 0f;
             _guardianFireIndex = 0;
 
             const float guardianTargetScale = 0.98f;
@@ -3663,6 +4142,20 @@ namespace Shaderwing
 
             // Cập nhật Vòng Chọn Tâm Bắn Súng khi kéo nút [L] (Mobile/Chuột) hoặc đang bật ngắm phím [L] trên PC
             bool draggingUlt = currentClass == HeroClass.LongToc && (_ultTouchId != -1 || _isDraggingUltMouse);
+            if (draggingUlt || _isAimingDragonBarrage)
+            {
+                _guardianIdleTimer = 0f;
+            }
+            else
+            {
+                _guardianIdleTimer += Time.deltaTime;
+                if (_guardianIdleTimer >= GuardianIdleDismissSec)
+                {
+                    DismissGuardianDragonsCleanly();
+                    return;
+                }
+            }
+
             if (draggingUlt && _dragonBarrageCooldown <= 0f)
             {
                 UpdateDragonBarrageReticleFromStick(_ultAimInput);
@@ -3905,7 +4398,15 @@ namespace Shaderwing
         {
             if (_isDragonBarrageLaunching) yield break;
             _isDragonBarrageLaunching = true;
-            _dragonBarrageCooldown = 2.0f;
+            if (_skipNextDragonBarrageCooldown)
+            {
+                _skipNextDragonBarrageCooldown = false;
+                _dragonBarrageCooldown = 0f;
+            }
+            else
+            {
+                _dragonBarrageCooldown = 2.0f;
+            }
 
             Vector3 toTarget = targetPos - transform.position;
             toTarget.y = 0f;
@@ -4518,11 +5019,7 @@ namespace Shaderwing
             // Trang bị & Ngoại hình đặc trưng từng Hệ (tự tháo bỏ vũ khí/cánh thường cũ khi mặc Đồ Đỏ!)
             if (heroClass == HeroClass.TuLa)
             {
-                if (!hasRedWeapon)
-                {
-                    MakePart("Fist_L", _leftArmPivot, new Vector3(0f, -0.58f, 0f), new Vector3(0.30f, 0.28f, 0.30f), glowMat);
-                    MakePart("Fist_R", _rightArmPivot, new Vector3(0f, -0.58f, 0f), new Vector3(0.30f, 0.28f, 0.30f), glowMat);
-                }
+                // Đã gỡ bỏ 2 khối lập phương nắm đấm sáng chói thô (Fist_L/Fist_R) để tay nhân vật gọn đẹp khi mặc trang phục!
                 if (!hasRedWings)
                     MakePart("Scarf", _upperBodyPivot, new Vector3(0f, 0.67f, -0.24f), new Vector3(0.42f, 0.14f, 0.28f), accentMat);
             }
@@ -4577,7 +5074,7 @@ namespace Shaderwing
                     MakePart("StaffShaft", baseStaff, new Vector3(0f, 0.12f, 0f), new Vector3(0.065f, 1.55f, 0.065f), MakeMat(urpLit, new Color(0.14f, 0.14f, 0.18f)));
                     MakePart("StaffCapBot", baseStaff, new Vector3(0f, -0.66f, 0f), new Vector3(0.10f, 0.18f, 0.10f), accentMat);
                     MakePart("StaffCapTop", baseStaff, new Vector3(0f, 0.90f, 0f), new Vector3(0.14f, 0.22f, 0.14f), accentMat);
-                    MakePart("StaffCore", baseStaff, new Vector3(0f, 1.08f, 0f), new Vector3(0.22f, 0.22f, 0.22f), glowMat);
+                    MakePart("StaffCore", baseStaff, new Vector3(0f, 1.05f, 0f), new Vector3(0.11f, 0.11f, 0.11f), accentMat);
                 }
             }
 
@@ -4600,8 +5097,282 @@ namespace Shaderwing
         private Vector3 _redWingLastWorldPos;
         private bool _redWingPosInit;
         private bool _redWingWasGrounded = true;
+        private const float GuardianIdleDismissSec = 3.0f;
+        private float _guardianIdleTimer;
+        private float _nextJudgementCutBonusMul = 1.0f;
+        private float _lastTuLaHitStackTime = -10f;
+        private GameObject _dragonEchoAuraRoot;
+        private Transform _dragonEchoRingTr;
+        private Transform _dragonEchoInnerRingTr;
+        private Transform _dragonEchoOrbA;
+        private Transform _dragonEchoOrbB;
+        private TrailRenderer _dragonEchoTrailA;
+        private TrailRenderer _dragonEchoTrailB;
+
+        private void DismissGuardianDragonsCleanly()
+        {
+            if (_guardianDragons.Count == 0) return;
+            _guardianIdleTimer = 0f;
+            _statusBannerText = L("⏳ Hết 3s không tung chiêu — Tam Long đã tự biến mất!", "⏳ 3s expired — Tri-Dragons vanished!");
+            _statusBannerTimer = 1.4f;
+            ClearOrbitDragons();
+        }
+
+        private static Material CreateAdditiveVfxMaterial(Color tint)
+        {
+            Shader sh = Shader.Find("Universal Render Pipeline/Particles/Unlit")
+                     ?? Shader.Find("Particles/Standard Unlit")
+                     ?? Shader.Find("Sprites/Default");
+            var mat = new Material(sh);
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f); // Transparent
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 2f);     // Additive
+            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.One);
+            if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", tint);
+            mat.color = tint;
+            mat.renderQueue = 3100;
+            return mat;
+        }
+
+        private static LineRenderer BuildHollowFlameRing(Transform parent, string name, float radius, float width, int segs, Color cStart, Color cEnd, Material mat)
+        {
+            var go = new GameObject(name);
+            go.hideFlags = HideFlags.DontSave;
+            go.transform.SetParent(parent, false);
+            var lr = go.AddComponent<LineRenderer>();
+            lr.useWorldSpace = false;
+            lr.loop = true;
+            lr.positionCount = segs;
+            lr.startWidth = width;
+            lr.endWidth = width;
+            lr.numCornerVertices = 2;
+            lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            lr.receiveShadows = false;
+            lr.sharedMaterial = mat;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[] { new GradientColorKey(cStart, 0f), new GradientColorKey(cEnd, 0.5f), new GradientColorKey(cStart, 1f) },
+                new[] { new GradientAlphaKey(0.90f, 0f), new GradientAlphaKey(0.65f, 0.5f), new GradientAlphaKey(0.90f, 1f) });
+            lr.colorGradient = grad;
+            for (int i = 0; i < segs; i++)
+            {
+                float a = (i / (float)segs) * Mathf.PI * 2f;
+                lr.SetPosition(i, new Vector3(Mathf.Cos(a) * radius, 0f, Mathf.Sin(a) * radius));
+            }
+            return lr;
+        }
+
+        private static TrailRenderer BuildFlameSpiritWisp(Transform parent, string name, Material trailMat, Material sparkMat)
+        {
+            var wispGo = new GameObject(name);
+            wispGo.hideFlags = HideFlags.DontSave;
+            wispGo.transform.SetParent(parent, false);
+
+            var tr = wispGo.AddComponent<TrailRenderer>();
+            tr.time = 0.46f;
+            tr.minVertexDistance = 0.06f;
+            tr.startWidth = 0.24f;
+            tr.endWidth = 0.0f;
+            tr.numCapVertices = 3;
+            tr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            tr.receiveShadows = false;
+            tr.sharedMaterial = trailMat;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[]
+                {
+                    new GradientColorKey(new Color(1.0f, 0.96f, 0.72f), 0.0f),
+                    new GradientColorKey(new Color(1.0f, 0.56f, 0.12f), 0.35f),
+                    new GradientColorKey(new Color(0.95f, 0.16f, 0.04f), 0.80f),
+                    new GradientColorKey(new Color(0.50f, 0.05f, 0.02f), 1.0f)
+                },
+                new[]
+                {
+                    new GradientAlphaKey(0.95f, 0.0f),
+                    new GradientAlphaKey(0.78f, 0.40f),
+                    new GradientAlphaKey(0.28f, 0.80f),
+                    new GradientAlphaKey(0.0f, 1.0f)
+                });
+            tr.colorGradient = grad;
+
+            // Hạt lửa mềm rải dọc theo vệt rồng
+            var ps = wispGo.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = true;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.26f, 0.48f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.15f, 0.65f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.08f, 0.18f);
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.maxParticles = 40;
+            main.startColor = new ParticleSystem.MinMaxGradient(new Color(1.0f, 0.88f, 0.35f, 0.95f), new Color(1.0f, 0.32f, 0.06f, 0.85f));
+            var em = ps.emission;
+            em.rateOverTime = 26f;
+            var shape = ps.shape;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.09f;
+            var colLife = ps.colorOverLifetime;
+            colLife.enabled = true;
+            var psGrad = new Gradient();
+            psGrad.SetKeys(
+                new[] { new GradientColorKey(new Color(1.0f, 0.90f, 0.40f), 0f), new GradientColorKey(new Color(1.0f, 0.24f, 0.04f), 1f) },
+                new[] { new GradientAlphaKey(0.90f, 0f), new GradientAlphaKey(0.0f, 1f) });
+            colLife.color = psGrad;
+            var psr = ps.GetComponent<ParticleSystemRenderer>();
+            psr.sharedMaterial = sparkMat;
+            psr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            psr.receiveShadows = false;
+
+            return tr;
+        }
+
+        private void EnsureDragonEchoAuraVfx()
+        {
+            if (_dragonEchoAuraRoot != null) return;
+
+            _dragonEchoAuraRoot = new GameObject("DragonEchoPersistentAura");
+            _dragonEchoAuraRoot.hideFlags = HideFlags.DontSave;
+            _dragonEchoAuraRoot.transform.SetParent(transform, false);
+            _dragonEchoAuraRoot.transform.localPosition = Vector3.zero;
+
+            Material ringMat = CreateAdditiveVfxMaterial(new Color(1.0f, 0.62f, 0.14f, 0.88f));
+            Material trailMat = CreateAdditiveVfxMaterial(new Color(1.0f, 0.72f, 0.22f, 0.92f));
+            Material sparkMat = CreateAdditiveVfxMaterial(new Color(1.0f, 0.76f, 0.28f, 0.95f));
+
+            // 1. Vòng Long Ấn rỗng ruột 2 lớp mảnh xoay ngược chiều dưới chân (hết hoàn toàn cảm giác đĩa nhựa!)
+            var outerLr = BuildHollowFlameRing(_dragonEchoAuraRoot.transform, "DragonEchoOuterRing", 1.28f, 0.075f, 40,
+                new Color(1.0f, 0.78f, 0.22f), new Color(1.0f, 0.28f, 0.06f), ringMat);
+            outerLr.transform.localPosition = new Vector3(0f, 0.14f, 0f);
+            _dragonEchoRingTr = outerLr.transform;
+
+            var innerLr = BuildHollowFlameRing(_dragonEchoAuraRoot.transform, "DragonEchoInnerRing", 0.96f, 0.045f, 12,
+                new Color(1.0f, 0.92f, 0.48f), new Color(1.0f, 0.45f, 0.10f), ringMat);
+            innerLr.transform.localPosition = new Vector3(0f, 0.18f, 0f);
+            _dragonEchoInnerRingTr = innerLr.transform;
+
+            // 2. Tàn lửa & khí lửa mềm bốc lên từ vòng tròn dưới chân
+            var emberGo = new GameObject("DragonEchoFootEmbers");
+            emberGo.hideFlags = HideFlags.DontSave;
+            emberGo.transform.SetParent(_dragonEchoAuraRoot.transform, false);
+            emberGo.transform.localPosition = new Vector3(0f, 0.16f, 0f);
+            emberGo.transform.localRotation = Quaternion.Euler(-90f, 0f, 0f);
+            var eps = emberGo.AddComponent<ParticleSystem>();
+            var emain = eps.main;
+            emain.loop = true;
+            emain.startLifetime = new ParticleSystem.MinMaxCurve(0.55f, 1.05f);
+            emain.startSpeed = new ParticleSystem.MinMaxCurve(1.1f, 2.3f);
+            emain.startSize = new ParticleSystem.MinMaxCurve(0.06f, 0.15f);
+            emain.simulationSpace = ParticleSystemSimulationSpace.World;
+            emain.maxParticles = 60;
+            emain.startColor = new ParticleSystem.MinMaxGradient(new Color(1.0f, 0.86f, 0.32f, 0.90f), new Color(1.0f, 0.28f, 0.05f, 0.80f));
+            var eem = eps.emission;
+            eem.rateOverTime = 28f;
+            var esh = eps.shape;
+            esh.shapeType = ParticleSystemShapeType.Circle;
+            esh.radius = 1.18f;
+            esh.radiusThickness = 0.18f;
+            var ecol = eps.colorOverLifetime;
+            ecol.enabled = true;
+            var egrad = new Gradient();
+            egrad.SetKeys(
+                new[] { new GradientColorKey(new Color(1.0f, 0.90f, 0.42f), 0f), new GradientColorKey(new Color(1.0f, 0.22f, 0.04f), 1f) },
+                new[] { new GradientAlphaKey(0.85f, 0f), new GradientAlphaKey(0.0f, 1f) });
+            ecol.color = egrad;
+            var epsr = eps.GetComponent<ParticleSystemRenderer>();
+            epsr.sharedMaterial = sparkMat;
+            epsr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            epsr.receiveShadows = false;
+
+            // 3. 2 dải Linh Hồn Hỏa Long kéo vệt lửa trong suốt uốn lượn xoắn ốc quanh người
+            _dragonEchoTrailA = BuildFlameSpiritWisp(_dragonEchoAuraRoot.transform, "DragonEchoWispA", trailMat, sparkMat);
+            _dragonEchoTrailB = BuildFlameSpiritWisp(_dragonEchoAuraRoot.transform, "DragonEchoWispB", trailMat, sparkMat);
+            _dragonEchoOrbA = _dragonEchoTrailA.transform;
+            _dragonEchoOrbB = _dragonEchoTrailB.transform;
+
+            _dragonEchoAuraRoot.SetActive(false);
+        }
+
+        private void UpdateDragonEchoPersistentAura()
+        {
+            bool shouldShow = Application.isPlaying
+                && currentClass == HeroClass.LongToc
+                && _dragonDoubleCastArmed
+                && !_isPlayerDowned
+                && !_isWardrobeOpen;
+
+            if (shouldShow && _dragonEchoAuraRoot == null)
+                EnsureDragonEchoAuraVfx();
+
+            if (_dragonEchoAuraRoot == null) return;
+            if (_dragonEchoAuraRoot.activeSelf != shouldShow)
+            {
+                _dragonEchoAuraRoot.SetActive(shouldShow);
+                if (shouldShow)
+                {
+                    if (_dragonEchoTrailA != null) _dragonEchoTrailA.Clear();
+                    if (_dragonEchoTrailB != null) _dragonEchoTrailB.Clear();
+                }
+            }
+            if (!shouldShow) return;
+
+            float t = Time.time;
+            float pulse = 1f + 0.07f * Mathf.Sin(t * 6.5f);
+            if (_dragonEchoRingTr != null)
+            {
+                _dragonEchoRingTr.Rotate(0f, 75f * Time.deltaTime, 0f, Space.Self);
+                _dragonEchoRingTr.localScale = new Vector3(pulse, 1f, pulse);
+            }
+            if (_dragonEchoInnerRingTr != null)
+            {
+                _dragonEchoInnerRingTr.Rotate(0f, -110f * Time.deltaTime, 0f, Space.Self);
+            }
+
+            float ang = t * 4.4f;
+            float orbitR = 1.15f + 0.14f * Mathf.Sin(t * 3.1f);
+            float yA = 1.15f + 0.52f * Mathf.Sin(t * 3.2f);
+            float yB = 1.15f - 0.52f * Mathf.Sin(t * 3.2f);
+            if (_dragonEchoOrbA != null)
+                _dragonEchoOrbA.localPosition = new Vector3(Mathf.Cos(ang) * orbitR, yA, Mathf.Sin(ang) * orbitR);
+            if (_dragonEchoOrbB != null)
+                _dragonEchoOrbB.localPosition = new Vector3(-Mathf.Cos(ang) * orbitR, yB, -Mathf.Sin(ang) * orbitR);
+        }
+
+        private IEnumerator SpawnDragonResonanceVfxRoutine()
+        {
+            Material mat = CreateAdditiveVfxMaterial(new Color(1.0f, 0.72f, 0.18f, 0.92f));
+            var lr = BuildHollowFlameRing(null, "DragonResonanceRingVfx", 1.0f, 0.16f, 36,
+                new Color(1.0f, 0.90f, 0.35f), new Color(1.0f, 0.30f, 0.06f), mat);
+            var go = lr.gameObject;
+
+            float t = 0f;
+            const float dur = 0.50f;
+            while (t < dur)
+            {
+                t += Time.deltaTime;
+                float u = Mathf.Clamp01(t / dur);
+                go.transform.position = transform.position + Vector3.up * (0.20f + u * 2.1f);
+                float r = Mathf.Lerp(0.95f, 3.4f, 1f - Mathf.Pow(1f - u, 2.2f));
+                go.transform.localScale = new Vector3(r, 1f, r);
+                lr.startWidth = Mathf.Lerp(0.18f, 0.02f, u);
+                lr.endWidth = lr.startWidth;
+                Color fade = new Color(1.0f, Mathf.Lerp(0.84f, 0.24f, u), 0.10f, (1f - u) * 0.92f);
+                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", fade);
+                mat.color = fade;
+                yield return null;
+            }
+
+            Destroy(go);
+            Destroy(mat);
+        }
+
         private int _redWeaponHitCounter;
-        private float _redOrbAutoBoltTimer;
+        private int _classPassiveStacks;
+        private float _classPassiveTimer;
+        private float _dragonEchoCooldown;
+        private bool _dragonDoubleCastArmed;
+        private bool _isExecutingDragonEchoAttack;
+        private bool _skipNextDragonBarrageCooldown;
+        private HeroClass _lastPassiveHeroClass;
 
         private void TriggerDemonHeadFlash(float duration = 1.35f)
         {
@@ -4675,29 +5446,235 @@ namespace Shaderwing
                 _redWingRightPivot.localScale = wingScale;
             }
 
-            // 2. Xích Long Pháp Châu: 2 vòng cổ ngữ xoay tròn + Nội tại tự bắn tia Lửa Rồng mỗi 2.5s!
+            // 2. Xích Long Pháp Châu: 2 vòng cổ ngữ xoay tròn trang trí (đã gỡ hoàn toàn cơ chế đứng yên tự bắn quái)
             if (_redOrbRingH != null)
                 _redOrbRingH.Rotate(0f, 95f * Time.deltaTime, 0f, Space.Self);
             if (_redOrbRingV != null)
                 _redOrbRingV.Rotate(75f * Time.deltaTime, -60f * Time.deltaTime, 0f, Space.Self);
+        }
 
-            if (Application.isPlaying && !_isWardrobeOpen && currentClass == HeroClass.LongToc && RedLootInventory.HasEquippedRedWeapon(HeroClass.LongToc))
+        private int GetClassPassiveMaxStacks()
+        {
+            if (currentClass == HeroClass.KiemThanh) return 6;
+            if (currentClass == HeroClass.LongToc) return 5;
+            return 5;
+        }
+
+        private float GetClassPassiveDuration()
+        {
+            if (currentClass == HeroClass.KiemThanh) return 5.5f;
+            if (currentClass == HeroClass.LongToc) return 8.0f;
+            return 7.0f;
+        }
+
+        private void SyncTuLaPassiveHpBonus()
+        {
+            if (_stats == null) return;
+            float targetBonus = (currentClass == HeroClass.TuLa && _classPassiveStacks > 0)
+                ? (_classPassiveStacks * 0.03f)
+                : 0f;
+            if (!Mathf.Approximately(_stats.passiveMaxHpBonusPercent, targetBonus))
             {
-                _redOrbAutoBoltTimer -= Time.deltaTime;
-                if (_redOrbAutoBoltTimer <= 0f)
+                float oldMax = _stats.maxHp;
+                _stats.passiveMaxHpBonusPercent = targetBonus;
+                _stats.RecalculateDerivedStats(false);
+                float deltaMax = _stats.maxHp - oldMax;
+                if (deltaMax > 0f && _stats.currentHp > 0f)
+                    _stats.currentHp = Mathf.Min(_stats.maxHp, _stats.currentHp + deltaMax);
+            }
+        }
+
+        private void OnPlayerHitForTuLaPassive()
+        {
+            if (!Application.isPlaying || currentClass != HeroClass.TuLa || _isPlayerDowned) return;
+            if (Time.time - _lastTuLaHitStackTime < 0.35f) return;
+            _lastTuLaHitStackTime = Time.time;
+
+            int maxS = GetClassPassiveMaxStacks();
+            bool hitMaxNow = _classPassiveStacks < maxS && (_classPassiveStacks + 1) >= maxS;
+            _classPassiveStacks = Mathf.Min(maxS, _classPassiveStacks + 1);
+            _classPassiveTimer = GetClassPassiveDuration();
+            SyncTuLaPassiveHpBonus();
+
+            if (hitMaxNow)
+            {
+                ProceduralSfxManager.PlayPassiveProc();
+                _statusBannerText = L("💀 HUYẾT CHIẾN TỐI ĐA (5/5): +20% TỐC CHẠY • +15% HP/TỐC ĐÁNH/HÚT MÁU!",
+                                      "💀 BLOODRUSH MAX (5/5): +20% SPD • +15% HP/ATK SPD/LIFESTEAL!");
+                _statusBannerTimer = 1.8f;
+            }
+        }
+
+        private void UpdateClassPassiveState()
+        {
+            if (_stats != null && _stats.OnPlayerDamaged == null)
+                _stats.OnPlayerDamaged = OnPlayerHitForTuLaPassive;
+
+            if (_lastPassiveHeroClass != currentClass)
+            {
+                _lastPassiveHeroClass = currentClass;
+                _classPassiveStacks = 0;
+                _classPassiveTimer = 0f;
+                _dragonEchoCooldown = 0f;
+                _dragonDoubleCastArmed = false;
+                _skipNextDragonBarrageCooldown = false;
+                SyncTuLaPassiveHpBonus();
+            }
+
+            if (_dragonEchoCooldown > 0f)
+                _dragonEchoCooldown = Mathf.Max(0f, _dragonEchoCooldown - Time.deltaTime);
+
+            if (_classPassiveTimer > 0f)
+            {
+                _classPassiveTimer -= Time.deltaTime;
+                if (_classPassiveTimer <= 0f)
                 {
-                    ProceduralEnemy nearest = FindNearestActiveEnemy(transform.position, 18f);
-                    if (nearest != null)
-                    {
-                        _redOrbAutoBoltTimer = 2.5f;
-                        StartCoroutine(SpawnCrimsonOrbAutoBoltRoutine(nearest));
-                    }
-                    else
-                    {
-                        _redOrbAutoBoltTimer = 0.5f;
-                    }
+                    _classPassiveStacks = 0;
+                    _dragonDoubleCastArmed = false;
+                    SyncTuLaPassiveHpBonus();
                 }
             }
+
+            UpdateDragonEchoPersistentAura();
+        }
+
+        private void RegisterClassPassiveStack(Vector3 impactCenter)
+        {
+            if (!Application.isPlaying) return;
+
+            if (currentClass == HeroClass.LongToc)
+            {
+                if (_dragonEchoCooldown > 0f || _dragonDoubleCastArmed) return;
+                _classPassiveStacks = Mathf.Min(GetClassPassiveMaxStacks(), _classPassiveStacks + 1);
+                _classPassiveTimer = GetClassPassiveDuration();
+                if (_classPassiveStacks >= GetClassPassiveMaxStacks())
+                {
+                    _dragonDoubleCastArmed = true;
+                    ProceduralSfxManager.PlayPassiveProc();
+                    StartCoroutine(SpawnDragonResonanceVfxRoutine());
+                    _statusBannerText = L("🔥 CỘNG HƯỞNG SONG LONG (5/5) — HÀNH ĐỘNG KẾ TIẾP x2!", "🔥 TWIN DRAGON RESONANCE (5/5) — NEXT ACTION x2!");
+                    _statusBannerTimer = 1.8f;
+                }
+                return;
+            }
+
+            if (currentClass == HeroClass.KiemThanh)
+            {
+                _classPassiveStacks = Mathf.Min(GetClassPassiveMaxStacks(), _classPassiveStacks + 1);
+                _classPassiveTimer = GetClassPassiveDuration();
+                return;
+            }
+        }
+
+        private bool TryConsumeDragonDoubleCastForSkill(ref float cooldownVar, float refundEnergy)
+        {
+            if (currentClass != HeroClass.LongToc || !_dragonDoubleCastArmed) return false;
+            _dragonDoubleCastArmed = false;
+            _classPassiveStacks = 0;
+            _classPassiveTimer = 0f;
+            _dragonEchoCooldown = 3.5f;
+            cooldownVar = 0f;
+            if (Mathf.Approximately(refundEnergy, 25f))
+                _skipNextDragonBarrageCooldown = true;
+            if (_stats != null && refundEnergy > 0f)
+                _stats.GainEnergy(refundEnergy);
+            ProceduralSfxManager.PlayPassiveProc();
+            StartCoroutine(SpawnDragonResonanceVfxRoutine());
+            TriggerCameraShake(0.14f, 0.16f);
+            return true;
+        }
+
+        private void ConsumeDragonDoubleCastForBasicAttack(int step)
+        {
+            _dragonDoubleCastArmed = false;
+            _classPassiveStacks = 0;
+            _classPassiveTimer = 0f;
+            _dragonEchoCooldown = 3.5f;
+            StartCoroutine(SpawnDragonResonanceVfxRoutine());
+            TriggerCameraShake(0.12f, 0.14f);
+            StartCoroutine(DragonDoubleBasicAttackRoutine(step));
+        }
+
+        private IEnumerator DragonDoubleBasicAttackRoutine(int step)
+        {
+            _isExecutingDragonEchoAttack = true;
+            ProceduralSfxManager.PlayPassiveProc();
+            _statusBannerText = L("🔥 SONG LONG CỘNG HƯỞNG — HỎA LONG SONG KÍCH x2!", "🔥 TWIN DRAGON ECHO — DOUBLE FIRE STRIKE x2!");
+            _statusBannerTimer = 1.4f;
+
+            StartCoroutine(DragonFireballAttackRoutine(step));
+            yield return new WaitForSeconds(0.16f);
+            if (currentClass == HeroClass.LongToc)
+            {
+                StartCoroutine(DragonFireballAttackRoutine(step));
+                if (_stats != null) _stats.Heal(_stats.maxHp * 0.04f);
+            }
+            _isExecutingDragonEchoAttack = false;
+        }
+
+        private void DrawClassPassiveHud()
+        {
+            if (_isWardrobeOpen || _isSkillPanelOpen || WorldNpcHubManager.IsAnyNpcPanelOpen) return;
+            if (_stats != null && _stats.activePopup != PlayerStats.HudPopupKind.None) return;
+            if (ScenePortalTransition.IsTransitioning) return;
+
+            int maxStacks = GetClassPassiveMaxStacks();
+            bool armed = currentClass == HeroClass.LongToc && _dragonDoubleCastArmed;
+            bool isMax = armed || _classPassiveStacks >= maxStacks;
+            float sw = Screen.width;
+            float sh = Screen.height;
+            float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.78f, 1.15f);
+
+            float pillW = 280f * uiScale;
+            float pillH = 34f * uiScale;
+            float px = sw * 0.5f - pillW * 0.5f;
+            float py = sh - pillH - 18f * uiScale;
+
+            Color accentCol = currentClass == HeroClass.KiemThanh
+                ? new Color(0.32f, 0.84f, 1.0f)
+                : (currentClass == HeroClass.LongToc ? new Color(1.0f, 0.48f, 0.14f) : new Color(0.84f, 0.34f, 1.0f));
+            float pulse = isMax ? (0.78f + 0.22f * Mathf.Sin(Time.unscaledTime * 9f)) : 1f;
+            float idleAlpha = (_classPassiveStacks > 0 || armed) ? 0.94f : 0.62f;
+
+            GUI.color = new Color(accentCol.r, accentCol.g, accentCol.b, (isMax ? 0.96f : 0.72f) * idleAlpha * pulse);
+            GUI.DrawTexture(new Rect(px - 2f, py - 2f, pillW + 4f, pillH + 4f), Texture2D.whiteTexture);
+            GUI.color = new Color(0.06f, 0.07f, 0.11f, 0.88f * idleAlpha);
+            GUI.DrawTexture(new Rect(px, py, pillW, pillH), Texture2D.whiteTexture);
+
+            if (_classPassiveStacks > 0 || armed)
+            {
+                float ratio = armed ? 1f : Mathf.Clamp01((float)_classPassiveStacks / maxStacks);
+                GUI.color = new Color(accentCol.r, accentCol.g, accentCol.b, (isMax ? 0.42f : 0.26f) * pulse);
+                GUI.DrawTexture(new Rect(px + 2f, py + 2f, (pillW - 4f) * ratio, pillH - 4f), Texture2D.whiteTexture);
+            }
+
+            string passiveLabel;
+            if (currentClass == HeroClass.LongToc)
+            {
+                passiveLabel = armed
+                    ? L("🔥 SONG LONG: HÀNH ĐỘNG x2 SẴN SÀNG!", "🔥 TWIN DRAGON: NEXT ACTION x2 READY!")
+                    : (_dragonEchoCooldown > 0f
+                        ? L($"🔥 Song Long Cộng Hưởng (Hồi {_dragonEchoCooldown:0.0}s)", $"🔥 Twin Dragon Echo (CD {_dragonEchoCooldown:0.0}s)")
+                        : L($"🔥 Song Long Cộng Hưởng: {_classPassiveStacks}/{maxStacks}", $"🔥 Twin Dragon Echo: {_classPassiveStacks}/{maxStacks}"));
+            }
+            else if (currentClass == HeroClass.KiemThanh)
+            {
+                int pct = _classPassiveStacks * 5;
+                passiveLabel = L($"⚔ Kiếm Ý Liên Hoàn: {_classPassiveStacks}/{maxStacks} (+{pct}% ST & TĐ)",
+                                 $"⚔ Blade Intent: {_classPassiveStacks}/{maxStacks} (+{pct}% DMG & SPD)");
+            }
+            else
+            {
+                int spdPct = _classPassiveStacks * 4;
+                int otherPct = _classPassiveStacks * 3;
+                passiveLabel = L($"💀 Huyết Chiến: {_classPassiveStacks}/{maxStacks} (+{spdPct}% TChạy • +{otherPct}% HP/TĐ/HM)",
+                                 $"💀 Bloodrush: {_classPassiveStacks}/{maxStacks} (+{spdPct}% SPD • +{otherPct}% HP/AS/LS)");
+            }
+
+            GUI.color = isMax ? new Color(1.0f, 0.94f, 0.56f, 1f) : new Color(0.92f, 0.95f, 1.0f, idleAlpha);
+            _guiBoxStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.5f * uiScale));
+            GUI.Label(new Rect(px + 6f, py, pillW - 12f, pillH), passiveLabel, _guiBoxStyle);
+            GUI.color = Color.white;
         }
 
         private ProceduralEnemy FindNearestActiveEnemy(Vector3 origin, float maxRange)
@@ -4878,8 +5855,10 @@ namespace Shaderwing
             Destroy(m);
         }
 
-        private void AttachCrimsonFlameVfx(Transform parent, Vector3 localPos, float radius, float rateOverTime, float startSize)
+        private void AttachCrimsonFlameVfx(Transform parent, Vector3 localPos, float radius, float rateOverTime, float startSize, Color? primaryCol = null, Color? secondaryCol = null)
         {
+            Color colA = primaryCol ?? new Color(1.0f, 0.22f, 0.04f, 0.96f);
+            Color colB = secondaryCol ?? new Color(1.0f, 0.88f, 0.18f, 0.96f);
             var vfxGo = new GameObject("CrimsonFlameVfx");
             vfxGo.hideFlags = HideFlags.DontSave;
             vfxGo.transform.SetParent(parent, false);
@@ -4891,9 +5870,9 @@ namespace Shaderwing
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.28f, 0.58f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(0.45f, 1.25f);
             main.startSize = new ParticleSystem.MinMaxCurve(startSize * 0.55f, startSize * 1.25f);
-            main.startColor = new ParticleSystem.MinMaxGradient(new Color(1.0f, 0.22f, 0.04f, 0.96f), new Color(1.0f, 0.88f, 0.18f, 0.96f));
+            main.startColor = new ParticleSystem.MinMaxGradient(colA, colB);
             main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.gravityModifier = -0.45f; // Ngọn lửa bốc rực mạnh lên trên
+            main.gravityModifier = -0.45f; // Ngọn lửa / khí năng lượng bốc nhẹ lên trên
             main.maxParticles = 64;
 
             var emission = ps.emission;
@@ -4915,8 +5894,8 @@ namespace Shaderwing
             Shader unlit = Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default");
             var pMat = new Material(unlit);
             pMat.SetFloat("_Surface", 1f);
-            pMat.SetFloat("_Blend", 2f); // Additive glow rực lửa
-            pMat.SetColor("_BaseColor", new Color(1.0f, 0.48f, 0.12f, 1.0f));
+            pMat.SetFloat("_Blend", 2f); // Additive glow rực rỡ
+            pMat.SetColor("_BaseColor", Color.Lerp(colA, colB, 0.45f));
             pMat.color = new Color(1.0f, 0.48f, 0.12f, 1.0f);
             psr.sharedMaterial = pMat;
         }
@@ -5337,6 +6316,254 @@ namespace Shaderwing
             }
         }
 
+        private struct GearRarityMaterialSet
+        {
+            public Material BaseMat;
+            public Material PrimaryMat;
+            public Material TrimMat;
+            public Material CoreMat;
+            public Material AccentMat;
+            public Material GemMat;
+            public Color VfxColA;
+            public Color VfxColB;
+            public Color LightCol;
+        }
+
+        private GearRarityMaterialSet BuildRarityMaterialSet(Shader urpLit, GearRarity rarity, int styleVariant = 0, bool brightLower = false)
+        {
+            float emMul = brightLower ? 1.25f : 1.0f;
+            bool v2 = styleVariant == 1;
+            switch (rarity)
+            {
+                case GearRarity.Green:
+                    if (v2)
+                    {
+                        // 🟢 Bản 2 — Lâm Phong Ẩn Sĩ: Rêu đậm huyền bí - giáp đen rừng - viền vàng cổ điển
+                        return new GearRarityMaterialSet
+                        {
+                            BaseMat = MakeMat(urpLit, new Color(0.11f, 0.16f, 0.12f), new Color(0.03f, 0.08f, 0.04f), 0.50f, 0.68f, PbrSurfaceKind.ForgedMetal),
+                            PrimaryMat = MakeMat(urpLit, new Color(0.10f, 0.42f, 0.18f), new Color(0.08f, 0.46f, 0.18f) * (0.55f * emMul), 0.42f, 0.72f, PbrSurfaceKind.ForgedMetal),
+                            TrimMat = MakeMat(urpLit, new Color(0.92f, 0.76f, 0.28f), new Color(0.76f, 0.58f, 0.14f) * (0.50f * emMul), 0.90f, 0.88f, PbrSurfaceKind.ForgedMetal),
+                            CoreMat = MakeMat(urpLit, new Color(0.34f, 1.0f, 0.48f), new Color(0.24f, 1.0f, 0.44f) * 2.3f, 0.15f, 0.94f, PbrSurfaceKind.ForgedMetal),
+                            AccentMat = MakeMat(urpLit, new Color(0.14f, 0.48f, 0.22f), new Color(0.06f, 0.22f, 0.10f), 0.25f, 0.65f, PbrSurfaceKind.ForgedMetal),
+                            GemMat = MakeMat(urpLit, new Color(0.28f, 0.96f, 0.46f), new Color(0.24f, 1.0f, 0.48f) * 2.2f, 0.30f, 0.95f, PbrSurfaceKind.ForgedMetal),
+                            VfxColA = new Color(0.14f, 0.86f, 0.36f, 0.92f),
+                            VfxColB = new Color(0.78f, 1.0f, 0.52f, 0.92f),
+                            LightCol = new Color(0.24f, 0.92f, 0.42f)
+                        };
+                    }
+                    // 🟢 Bản 1 — Thanh Trúc Bạch Bào: Đạo bào trắng tinh khôi - viền xanh lá trúc - vàng đồng
+                    return new GearRarityMaterialSet
+                    {
+                        BaseMat = MakeMat(urpLit, new Color(0.94f, 0.97f, 0.93f), new Color(0.10f, 0.18f, 0.12f), 0.18f, 0.64f, PbrSurfaceKind.ForgedMetal),
+                        PrimaryMat = MakeMat(urpLit, new Color(0.18f, 0.72f, 0.34f), new Color(0.16f, 0.74f, 0.36f) * (0.52f * emMul), 0.48f, 0.80f, PbrSurfaceKind.ForgedMetal),
+                        TrimMat = MakeMat(urpLit, new Color(0.92f, 0.80f, 0.38f), new Color(0.76f, 0.62f, 0.20f) * (0.45f * emMul), 0.86f, 0.86f, PbrSurfaceKind.ForgedMetal),
+                        CoreMat = MakeMat(urpLit, new Color(0.36f, 1.0f, 0.58f), new Color(0.28f, 1.0f, 0.52f) * 2.2f, 0.15f, 0.94f, PbrSurfaceKind.ForgedMetal),
+                        AccentMat = MakeMat(urpLit, new Color(0.96f, 0.99f, 0.96f), new Color(0.20f, 0.34f, 0.24f), 0.18f, 0.76f, PbrSurfaceKind.ForgedMetal),
+                        GemMat = MakeMat(urpLit, new Color(0.22f, 0.96f, 0.48f), new Color(0.24f, 1.0f, 0.52f) * 2.1f, 0.30f, 0.95f, PbrSurfaceKind.ForgedMetal),
+                        VfxColA = new Color(0.20f, 0.94f, 0.46f, 0.92f),
+                        VfxColB = new Color(0.84f, 1.0f, 0.88f, 0.92f),
+                        LightCol = new Color(0.30f, 0.96f, 0.50f)
+                    };
+
+                case GearRarity.Blue:
+                    if (v2)
+                    {
+                        // 🔵 Bản 2 — Hàn Băng Lĩnh Chủ: Áo choàng xanh navy đậm - cổ lông tuyết trắng dày - băng tinh thể
+                        return new GearRarityMaterialSet
+                        {
+                            BaseMat = MakeMat(urpLit, new Color(0.08f, 0.16f, 0.36f), new Color(0.05f, 0.14f, 0.34f), 0.68f, 0.78f, PbrSurfaceKind.ForgedMetal),
+                            PrimaryMat = MakeMat(urpLit, new Color(0.12f, 0.38f, 0.84f), new Color(0.16f, 0.50f, 0.98f) * (0.72f * emMul), 0.64f, 0.86f, PbrSurfaceKind.ForgedMetal),
+                            TrimMat = MakeMat(urpLit, new Color(0.92f, 0.97f, 1.0f), new Color(0.62f, 0.88f, 1.0f) * (0.68f * emMul), 0.82f, 0.90f, PbrSurfaceKind.ForgedMetal),
+                            CoreMat = MakeMat(urpLit, new Color(0.42f, 0.92f, 1.0f), new Color(0.30f, 0.88f, 1.0f) * 2.9f, 0.15f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                            AccentMat = MakeMat(urpLit, new Color(0.96f, 0.99f, 1.0f), new Color(0.55f, 0.78f, 0.98f) * 0.42f, 0.12f, 0.55f, PbrSurfaceKind.ForgedMetal),
+                            GemMat = MakeMat(urpLit, new Color(0.28f, 0.84f, 1.0f), new Color(0.30f, 0.88f, 1.0f) * 2.6f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                            VfxColA = new Color(0.16f, 0.64f, 1.0f, 0.94f),
+                            VfxColB = new Color(0.84f, 0.98f, 1.0f, 0.94f),
+                            LightCol = new Color(0.28f, 0.76f, 1.0f)
+                        };
+                    }
+                    // 🔵 Bản 1 — Tuyết Nguyệt Tiên Y: Áo trắng tuyết thanh thoát - viền băng lam tươi - bạc sáng
+                    return new GearRarityMaterialSet
+                    {
+                        BaseMat = MakeMat(urpLit, new Color(0.93f, 0.97f, 1.0f), new Color(0.12f, 0.24f, 0.38f), 0.20f, 0.72f, PbrSurfaceKind.ForgedMetal),
+                        PrimaryMat = MakeMat(urpLit, new Color(0.20f, 0.60f, 0.98f), new Color(0.20f, 0.66f, 1.0f) * (0.68f * emMul), 0.62f, 0.88f, PbrSurfaceKind.ForgedMetal),
+                        TrimMat = MakeMat(urpLit, new Color(0.84f, 0.95f, 1.0f), new Color(0.55f, 0.86f, 1.0f) * (0.65f * emMul), 0.92f, 0.92f, PbrSurfaceKind.ForgedMetal),
+                        CoreMat = MakeMat(urpLit, new Color(0.46f, 0.94f, 1.0f), new Color(0.34f, 0.90f, 1.0f) * 2.7f, 0.15f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                        AccentMat = MakeMat(urpLit, new Color(0.95f, 0.99f, 1.0f), new Color(0.36f, 0.72f, 1.0f) * 0.50f, 0.24f, 0.90f, PbrSurfaceKind.ForgedMetal),
+                        GemMat = MakeMat(urpLit, new Color(0.30f, 0.84f, 1.0f), new Color(0.32f, 0.88f, 1.0f) * 2.5f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                        VfxColA = new Color(0.22f, 0.72f, 1.0f, 0.94f),
+                        VfxColB = new Color(0.86f, 0.98f, 1.0f, 0.94f),
+                        LightCol = new Color(0.34f, 0.82f, 1.0f)
+                    };
+
+                case GearRarity.Purple:
+                    if (v2)
+                    {
+                        // 🟣 Bản 2 — Tử Nguyệt Tiên Bào: Áo trắng ngọc phối tím lavender thanh thoát
+                        return new GearRarityMaterialSet
+                        {
+                            BaseMat = MakeMat(urpLit, new Color(0.94f, 0.91f, 0.99f), new Color(0.22f, 0.14f, 0.34f), 0.22f, 0.72f, PbrSurfaceKind.ForgedMetal),
+                            PrimaryMat = MakeMat(urpLit, new Color(0.64f, 0.34f, 0.96f), new Color(0.70f, 0.36f, 1.0f) * (0.76f * emMul), 0.58f, 0.88f, PbrSurfaceKind.ForgedMetal),
+                            TrimMat = MakeMat(urpLit, new Color(0.92f, 0.86f, 1.0f), new Color(0.74f, 0.52f, 1.0f) * (0.68f * emMul), 0.88f, 0.90f, PbrSurfaceKind.ForgedMetal),
+                            CoreMat = MakeMat(urpLit, new Color(0.90f, 0.54f, 1.0f), new Color(0.86f, 0.42f, 1.0f) * 3.0f, 0.15f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                            AccentMat = MakeMat(urpLit, new Color(0.98f, 0.95f, 1.0f), new Color(0.60f, 0.32f, 0.92f) * 0.48f, 0.22f, 0.86f, PbrSurfaceKind.ForgedMetal),
+                            GemMat = MakeMat(urpLit, new Color(0.92f, 0.38f, 1.0f), new Color(0.90f, 0.34f, 1.0f) * 2.7f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                            VfxColA = new Color(0.74f, 0.32f, 1.0f, 0.95f),
+                            VfxColB = new Color(0.98f, 0.86f, 1.0f, 0.95f),
+                            LightCol = new Color(0.80f, 0.44f, 1.0f)
+                        };
+                    }
+                    // 🟣 Bản 1 — Tử Kim Hoàng Bào: Tím hoàng gia đậm - nền đen tím - viền vàng kim quyền quý
+                    return new GearRarityMaterialSet
+                    {
+                        BaseMat = MakeMat(urpLit, new Color(0.14f, 0.09f, 0.22f), new Color(0.16f, 0.06f, 0.28f), 0.84f, 0.84f, PbrSurfaceKind.ForgedMetal),
+                        PrimaryMat = MakeMat(urpLit, new Color(0.46f, 0.14f, 0.82f), new Color(0.58f, 0.18f, 0.98f) * (0.78f * emMul), 0.66f, 0.88f, PbrSurfaceKind.ForgedMetal),
+                        TrimMat = MakeMat(urpLit, new Color(0.96f, 0.80f, 0.28f), new Color(0.86f, 0.64f, 0.18f) * (0.68f * emMul), 0.94f, 0.90f, PbrSurfaceKind.ForgedMetal),
+                        CoreMat = MakeMat(urpLit, new Color(0.86f, 0.44f, 1.0f), new Color(0.82f, 0.34f, 1.0f) * 3.0f, 0.15f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                        AccentMat = MakeMat(urpLit, new Color(0.94f, 0.88f, 1.0f), new Color(0.54f, 0.24f, 0.88f) * 0.45f, 0.22f, 0.86f, PbrSurfaceKind.ForgedMetal),
+                        GemMat = MakeMat(urpLit, new Color(0.90f, 0.28f, 1.0f), new Color(0.88f, 0.26f, 1.0f) * 2.7f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                        VfxColA = new Color(0.66f, 0.18f, 1.0f, 0.95f),
+                        VfxColB = new Color(0.96f, 0.72f, 1.0f, 0.95f),
+                        LightCol = new Color(0.74f, 0.32f, 1.0f)
+                    };
+
+                case GearRarity.Orange:
+                    if (v2)
+                    {
+                        // 🟠 Bản 2 — Bạch Kim Thánh Y: Áo trắng thánh khiết phối giáp vai vàng rực sáng + cánh vàng trắng
+                        return new GearRarityMaterialSet
+                        {
+                            BaseMat = MakeMat(urpLit, new Color(0.98f, 0.96f, 0.90f), new Color(0.32f, 0.24f, 0.08f), 0.26f, 0.78f, PbrSurfaceKind.ForgedMetal),
+                            PrimaryMat = MakeMat(urpLit, new Color(1.0f, 0.74f, 0.18f), new Color(1.0f, 0.72f, 0.14f) * (0.90f * emMul), 0.86f, 0.92f, PbrSurfaceKind.ForgedMetal),
+                            TrimMat = MakeMat(urpLit, new Color(1.0f, 0.90f, 0.34f), new Color(1.0f, 0.82f, 0.20f) * (0.88f * emMul), 0.96f, 0.94f, PbrSurfaceKind.ForgedMetal),
+                            CoreMat = MakeMat(urpLit, new Color(1.0f, 0.86f, 0.26f), new Color(1.0f, 0.78f, 0.18f) * 3.2f, 0.15f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                            AccentMat = MakeMat(urpLit, new Color(1.0f, 0.98f, 0.90f), new Color(1.0f, 0.82f, 0.34f) * 0.70f, 0.28f, 0.92f, PbrSurfaceKind.ForgedMetal),
+                            GemMat = MakeMat(urpLit, new Color(1.0f, 0.68f, 0.12f), new Color(1.0f, 0.72f, 0.14f) * 2.8f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                            VfxColA = new Color(1.0f, 0.68f, 0.12f, 0.96f),
+                            VfxColB = new Color(1.0f, 0.98f, 0.68f, 0.96f),
+                            LightCol = new Color(1.0f, 0.78f, 0.24f)
+                        };
+                    }
+                    // 🟠 Bản 1 — Xích Kim Chiến Bào: Đỏ son rực phối giáp vàng kim chói lọi + nền đen than
+                    return new GearRarityMaterialSet
+                    {
+                        BaseMat = MakeMat(urpLit, new Color(0.16f, 0.11f, 0.09f), new Color(0.24f, 0.10f, 0.03f), 0.86f, 0.84f, PbrSurfaceKind.ForgedMetal),
+                        PrimaryMat = MakeMat(urpLit, new Color(0.90f, 0.28f, 0.08f), new Color(1.0f, 0.44f, 0.08f) * (0.88f * emMul), 0.74f, 0.90f, PbrSurfaceKind.ForgedMetal),
+                        TrimMat = MakeMat(urpLit, new Color(1.0f, 0.86f, 0.24f), new Color(1.0f, 0.78f, 0.16f) * (0.88f * emMul), 0.96f, 0.94f, PbrSurfaceKind.ForgedMetal),
+                        CoreMat = MakeMat(urpLit, new Color(1.0f, 0.80f, 0.18f), new Color(1.0f, 0.72f, 0.12f) * 3.2f, 0.15f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                        AccentMat = MakeMat(urpLit, new Color(1.0f, 0.94f, 0.78f), new Color(1.0f, 0.76f, 0.24f) * 0.62f, 0.26f, 0.90f, PbrSurfaceKind.ForgedMetal),
+                        GemMat = MakeMat(urpLit, new Color(1.0f, 0.62f, 0.08f), new Color(1.0f, 0.66f, 0.10f) * 2.8f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                        VfxColA = new Color(1.0f, 0.48f, 0.06f, 0.96f),
+                        VfxColB = new Color(1.0f, 0.92f, 0.36f, 0.96f),
+                        LightCol = new Color(1.0f, 0.64f, 0.14f)
+                    };
+
+                default:
+                    if (v2)
+                    {
+                        // 🔴 Bản 2 — Bạch Huyết Long Bào: Áo choàng trắng tinh phối giáp đỏ thẫm & đen tuyền sang trọng
+                        return new GearRarityMaterialSet
+                        {
+                            BaseMat = MakeMat(urpLit, new Color(0.96f, 0.93f, 0.94f), new Color(0.24f, 0.06f, 0.08f), 0.24f, 0.76f, PbrSurfaceKind.ForgedMetal),
+                            PrimaryMat = MakeMat(urpLit, new Color(0.84f, 0.08f, 0.14f), new Color(0.96f, 0.14f, 0.14f) * (0.86f * emMul), 0.66f, 0.88f, PbrSurfaceKind.ForgedMetal),
+                            TrimMat = MakeMat(urpLit, new Color(0.14f, 0.12f, 0.16f), new Color(0.45f, 0.08f, 0.10f) * (0.72f * emMul), 0.90f, 0.90f, PbrSurfaceKind.ForgedMetal),
+                            CoreMat = MakeMat(urpLit, new Color(1.0f, 0.24f, 0.18f), new Color(1.0f, 0.26f, 0.14f) * 3.1f, 0.15f, 0.95f, PbrSurfaceKind.ForgedMetal),
+                            AccentMat = MakeMat(urpLit, new Color(0.98f, 0.95f, 0.95f), new Color(0.48f, 0.12f, 0.14f), 0.20f, 0.82f, PbrSurfaceKind.ForgedMetal),
+                            GemMat = MakeMat(urpLit, new Color(1.0f, 0.10f, 0.22f), new Color(1.0f, 0.14f, 0.26f) * 2.7f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                            VfxColA = new Color(1.0f, 0.16f, 0.18f, 0.96f),
+                            VfxColB = new Color(1.0f, 0.86f, 0.84f, 0.96f),
+                            LightCol = new Color(1.0f, 0.24f, 0.20f)
+                        };
+                    }
+                    // 🔴 Bản 1 — Hắc Diệm Ma Giáp: Giáp đen tuyền gân lửa đỏ rực + sừng lửa đỏ
+                    return new GearRarityMaterialSet
+                    {
+                        BaseMat = MakeMat(urpLit, new Color(0.11f, 0.10f, 0.14f), new Color(0.12f, 0.03f, 0.04f), 0.90f, 0.84f, PbrSurfaceKind.ForgedMetal),
+                        PrimaryMat = MakeMat(urpLit, brightLower ? new Color(0.88f, 0.09f, 0.11f) : new Color(0.76f, 0.06f, 0.10f), new Color(0.95f, 0.14f, 0.09f) * (0.80f * emMul), 0.64f, 0.86f, PbrSurfaceKind.ForgedMetal),
+                        TrimMat = MakeMat(urpLit, new Color(0.98f, 0.78f, 0.22f), new Color(0.95f, 0.65f, 0.12f) * (0.68f * emMul), 0.94f, 0.90f, PbrSurfaceKind.ForgedMetal),
+                        CoreMat = MakeMat(urpLit, new Color(1.0f, 0.44f, 0.08f), new Color(1.0f, 0.48f, 0.06f) * 3.1f, 0.15f, 0.95f, PbrSurfaceKind.ForgedMetal),
+                        AccentMat = MakeMat(urpLit, new Color(0.96f, 0.92f, 0.80f), new Color(0.32f, 0.28f, 0.20f), 0.16f, 0.74f, PbrSurfaceKind.ForgedMetal),
+                        GemMat = MakeMat(urpLit, new Color(1.0f, 0.08f, 0.24f), new Color(1.0f, 0.12f, 0.30f) * 2.6f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal),
+                        VfxColA = new Color(1.0f, 0.22f, 0.04f, 0.96f),
+                        VfxColB = new Color(1.0f, 0.88f, 0.18f, 0.96f),
+                        LightCol = new Color(1.0f, 0.32f, 0.08f)
+                    };
+            }
+        }
+
+        private void GetVoxelOutfitPalette(Shader urpLit, GearRarity rarity, out VoxelOutfitTheme theme,
+            out Material mainMat, out Material secMat, out Material trimMat, out Material beltMat, out Material glowMat,
+            out Material pantsMat, out Material bootMat, out Material soleMat)
+        {
+            // Bảng chất liệu PBR rõ nét cả ngày lẫn đêm:
+            // - Vải/da lì tự nhiên (smoothness 0.18..0.28) nhưng có ambient self-fill nhẹ (albedo * 0.30f) để ban đêm KHÔNG bị chìm thành cục đen!
+            // - Độ tương phản rõ rệt giữa thân áo, viền lót, đai lưng, quần và giáp kim loại rèn.
+            soleMat = MakeMat(urpLit, new Color(0.18f, 0.17f, 0.20f), new Color(0.05f, 0.05f, 0.06f), 0.10f, 0.26f, PbrSurfaceKind.Auto);
+            switch (rarity)
+            {
+                case GearRarity.Green:
+                    // 🟢 Thanh Ngọc Phong Vệ: Vải lanh ngà sáng + Vạt xanh rêu rõ nét + Đai thừng nâu ấm + Quần xanh rừng
+                    theme = VoxelOutfitTheme.JadeWind;
+                    mainMat = MakeMat(urpLit, new Color(0.90f, 0.85f, 0.74f), new Color(0.28f, 0.26f, 0.22f), 0.0f, 0.18f, PbrSurfaceKind.Auto);
+                    secMat = MakeMat(urpLit, new Color(0.34f, 0.54f, 0.30f), new Color(0.11f, 0.20f, 0.10f), 0.0f, 0.20f, PbrSurfaceKind.Auto);
+                    trimMat = MakeMat(urpLit, new Color(0.62f, 0.46f, 0.24f), new Color(0.18f, 0.13f, 0.06f), 0.18f, 0.36f, PbrSurfaceKind.Auto);
+                    beltMat = MakeMat(urpLit, new Color(0.64f, 0.46f, 0.26f), new Color(0.18f, 0.12f, 0.06f), 0.0f, 0.18f, PbrSurfaceKind.Auto);
+                    glowMat = MakeMat(urpLit, new Color(0.42f, 0.88f, 0.54f), new Color(0.24f, 0.60f, 0.34f), 0.15f, 0.78f, PbrSurfaceKind.Auto);
+                    pantsMat = MakeMat(urpLit, new Color(0.24f, 0.40f, 0.26f), new Color(0.08f, 0.14f, 0.09f), 0.0f, 0.20f, PbrSurfaceKind.Auto);
+                    bootMat = MakeMat(urpLit, new Color(0.48f, 0.35f, 0.22f), new Color(0.14f, 0.10f, 0.06f), 0.06f, 0.28f, PbrSurfaceKind.Auto);
+                    break;
+
+                case GearRarity.Blue:
+                    // 🔵 Băng Tinh Kiếm Sĩ: Áo dạ xanh-xám sáng rõ + Cầu vai thép bạc rèn sáng nổi + Ngọc băng cyan
+                    theme = VoxelOutfitTheme.GlacierAstral;
+                    mainMat = MakeMat(urpLit, new Color(0.36f, 0.46f, 0.60f), new Color(0.12f, 0.16f, 0.22f), 0.06f, 0.24f, PbrSurfaceKind.Auto);
+                    secMat = MakeMat(urpLit, new Color(0.24f, 0.32f, 0.46f), new Color(0.08f, 0.11f, 0.17f), 0.06f, 0.26f, PbrSurfaceKind.Auto);
+                    trimMat = MakeMat(urpLit, new Color(0.76f, 0.84f, 0.92f), new Color(0.26f, 0.32f, 0.38f), 0.74f, 0.62f, PbrSurfaceKind.ForgedMetal);
+                    beltMat = MakeMat(urpLit, new Color(0.32f, 0.30f, 0.34f), new Color(0.10f, 0.09f, 0.11f), 0.10f, 0.28f, PbrSurfaceKind.Auto);
+                    glowMat = MakeMat(urpLit, new Color(0.46f, 0.92f, 1.0f), new Color(0.32f, 0.82f, 0.94f) * 1.8f, 0.20f, 0.90f, PbrSurfaceKind.ForgedMetal);
+                    pantsMat = MakeMat(urpLit, new Color(0.24f, 0.32f, 0.46f), new Color(0.08f, 0.11f, 0.16f), 0.0f, 0.22f, PbrSurfaceKind.Auto);
+                    bootMat = MakeMat(urpLit, new Color(0.34f, 0.34f, 0.38f), new Color(0.11f, 0.11f, 0.13f), 0.12f, 0.32f, PbrSurfaceKind.Auto);
+                    break;
+
+                case GearRarity.Purple:
+                    // 🟣 Tinh Vân U Ảnh: Áo choàng chàm-xanh tím sáng rõ + Viền lót tím mận nổi bật + Đồng cổ sáng + Giáp chân thép
+                    theme = VoxelOutfitTheme.StarlightPhantom;
+                    mainMat = MakeMat(urpLit, new Color(0.34f, 0.31f, 0.46f), new Color(0.13f, 0.11f, 0.19f), 0.06f, 0.22f, PbrSurfaceKind.Auto);
+                    secMat = MakeMat(urpLit, new Color(0.64f, 0.38f, 0.60f), new Color(0.24f, 0.13f, 0.24f), 0.06f, 0.24f, PbrSurfaceKind.Auto);
+                    trimMat = MakeMat(urpLit, new Color(0.84f, 0.70f, 0.36f), new Color(0.30f, 0.24f, 0.10f), 0.74f, 0.60f, PbrSurfaceKind.ForgedMetal);
+                    beltMat = MakeMat(urpLit, new Color(0.26f, 0.22f, 0.34f), new Color(0.09f, 0.07f, 0.13f), 0.08f, 0.26f, PbrSurfaceKind.Auto);
+                    glowMat = MakeMat(urpLit, new Color(0.90f, 0.72f, 0.98f), new Color(0.72f, 0.48f, 0.88f) * 1.6f, 0.15f, 0.86f, PbrSurfaceKind.Auto);
+                    pantsMat = MakeMat(urpLit, new Color(0.26f, 0.22f, 0.38f), new Color(0.10f, 0.08f, 0.15f), 0.0f, 0.22f, PbrSurfaceKind.Auto);
+                    bootMat = MakeMat(urpLit, new Color(0.44f, 0.48f, 0.56f), new Color(0.15f, 0.17f, 0.21f), 0.66f, 0.56f, PbrSurfaceKind.ForgedMetal);
+                    break;
+
+                case GearRarity.Orange:
+                    // 🟠 Thái Dương Phượng Hoàng: Vàng đất-đồng ấm sáng rõ + Áo trong đỏ gạch nổi + Cầu vai lông đồng + Quần kem lanh
+                    theme = VoxelOutfitTheme.SolarPhoenix;
+                    mainMat = MakeMat(urpLit, new Color(0.82f, 0.58f, 0.22f), new Color(0.28f, 0.19f, 0.06f), 0.20f, 0.36f, PbrSurfaceKind.Auto);
+                    secMat = MakeMat(urpLit, new Color(0.70f, 0.28f, 0.16f), new Color(0.24f, 0.09f, 0.04f), 0.0f, 0.22f, PbrSurfaceKind.Auto);
+                    trimMat = MakeMat(urpLit, new Color(0.84f, 0.68f, 0.34f), new Color(0.30f, 0.23f, 0.09f), 0.74f, 0.58f, PbrSurfaceKind.ForgedMetal);
+                    beltMat = MakeMat(urpLit, new Color(0.88f, 0.82f, 0.68f), new Color(0.28f, 0.25f, 0.20f), 0.0f, 0.20f, PbrSurfaceKind.Auto);
+                    glowMat = MakeMat(urpLit, new Color(1.0f, 0.80f, 0.32f), new Color(0.85f, 0.58f, 0.14f) * 1.4f, 0.30f, 0.86f, PbrSurfaceKind.ForgedMetal);
+                    pantsMat = MakeMat(urpLit, new Color(0.88f, 0.82f, 0.68f), new Color(0.28f, 0.25f, 0.20f), 0.0f, 0.20f, PbrSurfaceKind.Auto);
+                    bootMat = MakeMat(urpLit, new Color(0.50f, 0.36f, 0.22f), new Color(0.16f, 0.11f, 0.06f), 0.08f, 0.30f, PbrSurfaceKind.Auto);
+                    break;
+
+                default:
+                    // 🔴 Anh Đào Tu La Tướng: Sắt đen ánh thép rõ khối + Sơn mài đỏ đô nổi + Trăng lưỡi liềm đồng sáng + Chỉ đỏ rực
+                    theme = VoxelOutfitTheme.SakuraShogun;
+                    mainMat = MakeMat(urpLit, new Color(0.34f, 0.34f, 0.38f), new Color(0.12f, 0.12f, 0.15f), 0.72f, 0.56f, PbrSurfaceKind.ForgedMetal);
+                    secMat = MakeMat(urpLit, new Color(0.68f, 0.18f, 0.22f), new Color(0.26f, 0.06f, 0.08f), 0.26f, 0.42f, PbrSurfaceKind.Auto);
+                    trimMat = MakeMat(urpLit, new Color(0.90f, 0.76f, 0.36f), new Color(0.34f, 0.27f, 0.10f), 0.80f, 0.62f, PbrSurfaceKind.ForgedMetal);
+                    beltMat = MakeMat(urpLit, new Color(0.70f, 0.18f, 0.22f), new Color(0.26f, 0.06f, 0.08f), 0.04f, 0.24f, PbrSurfaceKind.Auto);
+                    glowMat = MakeMat(urpLit, new Color(1.0f, 0.22f, 0.26f), new Color(1.0f, 0.18f, 0.22f) * 2.4f, 0.20f, 0.90f, PbrSurfaceKind.ForgedMetal);
+                    pantsMat = MakeMat(urpLit, new Color(0.44f, 0.16f, 0.18f), new Color(0.16f, 0.05f, 0.06f), 0.0f, 0.22f, PbrSurfaceKind.Auto);
+                    bootMat = MakeMat(urpLit, new Color(0.36f, 0.36f, 0.40f), new Color(0.13f, 0.13f, 0.16f), 0.70f, 0.56f, PbrSurfaceKind.ForgedMetal);
+                    break;
+            }
+        }
+
         private void BuildEquippedRedGearVisuals(Shader urpLit, HeroClass heroClass)
         {
             _redOrbRingH = null;
@@ -5344,69 +6571,94 @@ namespace Shaderwing
             _redWingLeftPivot = null;
             _redWingRightPivot = null;
 
-            Material obsidianMat = MakeMat(urpLit, new Color(0.14f, 0.13f, 0.17f), new Color(0.10f, 0.03f, 0.04f), 0.88f, 0.82f, PbrSurfaceKind.ForgedMetal);
-            Material redScaleMat = MakeMat(urpLit, new Color(0.76f, 0.06f, 0.10f), new Color(0.88f, 0.10f, 0.08f) * 0.72f, 0.64f, 0.86f, PbrSurfaceKind.ForgedMetal);
-            Material goldTrimMat = MakeMat(urpLit, new Color(0.98f, 0.78f, 0.22f), new Color(0.95f, 0.65f, 0.12f) * 0.62f, 0.94f, 0.90f, PbrSurfaceKind.ForgedMetal);
-            Material flameCoreMat = MakeMat(urpLit, new Color(1.0f, 0.44f, 0.08f), new Color(1.0f, 0.48f, 0.06f) * 3.1f, 0.15f, 0.95f, PbrSurfaceKind.ForgedMetal);
-            Material ivoryTeethMat = MakeMat(urpLit, new Color(0.96f, 0.92f, 0.80f), new Color(0.32f, 0.28f, 0.20f), 0.16f, 0.74f, PbrSurfaceKind.ForgedMetal);
-            Material rubyGemMat = MakeMat(urpLit, new Color(1.0f, 0.08f, 0.24f), new Color(1.0f, 0.12f, 0.30f) * 2.6f, 0.35f, 0.96f, PbrSurfaceKind.ForgedMetal);
-
-            // 0. Long Giáp Xích Diễm (Áo Đỏ — Thiết kế chuẩn ảnh mẫu: Vảy rồng đỏ nổi 3D, cổ giáp vàng, ngọc lửa hình thoi giữa ngực, đai lưng ruby + 3 tà giáp + 2 Cầu Vai Đầu Rồng 3D có sừng & răng nanh!)
-            if (RedLootInventory.HasEquippedRedArmor() && _upperBodyPivot != null)
+            // 0. Áo / Giáp 3D: styleVariant == 1 -> 5 Bộ Trang Phục Voxel Mới (chuẩn Preview); styleVariant == 0 -> Bộ Giáp Rồng Đỏ gốc!
+            var eqArmor = RedLootInventory.GetEquippedArmor();
+            if (eqArmor != null && _upperBodyPivot != null)
             {
-                CrimsonDragonGearMeshBuilder.BuildCrimsonDragonArmor(
-                    _upperBodyPivot, _leftArmPivot, _rightArmPivot,
-                    redScaleMat, goldTrimMat, obsidianMat, flameCoreMat, ivoryTeethMat);
-                // Làn tàn lửa đỏ ấm lượn nhẹ sau vai giống hào quang ảnh mẫu
-                AttachCrimsonFlameVfx(_upperBodyPivot, new Vector3(0f, 0.46f, 0.24f), 0.10f, 6f, 0.07f);
+                if (eqArmor.styleVariant == 1)
+                {
+                    GetVoxelOutfitPalette(urpLit, eqArmor.rarity, out var theme, out var mainM, out var secM, out var trimM, out var beltM, out var glowM, out _, out _, out _);
+                    VoxelHeroOutfitMeshBuilder.BuildVoxelOutfitArmor(
+                        _upperBodyPivot, _leftArmPivot, _rightArmPivot, _headPivot,
+                        theme, mainM, secM, trimM, beltM, glowM);
+                }
+                else
+                {
+                    var am = BuildRarityMaterialSet(urpLit, eqArmor.rarity, 0);
+                    CrimsonDragonGearMeshBuilder.BuildCrimsonDragonArmor(
+                        _upperBodyPivot, _leftArmPivot, _rightArmPivot,
+                        am.PrimaryMat, am.TrimMat, am.BaseMat, am.CoreMat, am.AccentMat);
+                    AttachCrimsonFlameVfx(_upperBodyPivot, new Vector3(0f, 0.46f, 0.24f), 0.10f, 6f, 0.07f, am.VfxColA, am.VfxColB);
+                }
             }
 
-            // 0a. Long Khố Xích Diễm (Quần Đỏ — Giáp đùi vảy rồng nổi 3D sáng rực đồng bộ áo, viền vàng kim rực sáng, giáp đầu gối mũi giáo gắn ngọc lửa!)
-            if (RedLootInventory.HasEquippedRedPants())
+            // 0a. Quần 3D
+            var eqPants = RedLootInventory.GetEquippedPants();
+            if (eqPants != null)
             {
-                Material brightRedLowerMat = MakeMat(urpLit, new Color(0.88f, 0.09f, 0.11f), new Color(1.0f, 0.18f, 0.10f) * 1.15f, 0.60f, 0.88f, PbrSurfaceKind.ForgedMetal);
-                Material brightGoldLowerMat = MakeMat(urpLit, new Color(1.0f, 0.82f, 0.24f), new Color(1.0f, 0.72f, 0.14f) * 0.95f, 0.92f, 0.92f, PbrSurfaceKind.ForgedMetal);
-                CrimsonDragonGearMeshBuilder.BuildCrimsonDragonPants(
-                    _leftLegPivot, _rightLegPivot,
-                    brightRedLowerMat, brightGoldLowerMat, redScaleMat, flameCoreMat);
+                if (eqPants.styleVariant == 1)
+                {
+                    GetVoxelOutfitPalette(urpLit, eqPants.rarity, out _, out _, out var secM, out var trimM, out _, out _, out var pantsM, out _, out _);
+                    Material kneeM = eqPants.rarity == GearRarity.Red ? secM : trimM;
+                    VoxelHeroOutfitMeshBuilder.BuildVoxelOutfitPants(_leftLegPivot, _rightLegPivot, pantsM, kneeM, kneeM);
+                }
+                else
+                {
+                    var pm = BuildRarityMaterialSet(urpLit, eqPants.rarity, 0, true);
+                    CrimsonDragonGearMeshBuilder.BuildCrimsonDragonPants(
+                        _leftLegPivot, _rightLegPivot,
+                        pm.PrimaryMat, pm.TrimMat, pm.BaseMat, pm.CoreMat);
+                }
             }
 
-            // 0b. Long Ngoa Xích Diễm (Giày Đỏ — Ủng chiến thần vảy rồng cổ vàng chữ V sáng rực, mũi giày móng vuốt rồng lửa + cựa gót vàng!)
-            if (RedLootInventory.HasEquippedRedBoots())
+            // 0b. Giày 3D (đế chạm khít mặt đất y = 0.00f!)
+            var eqBoots = RedLootInventory.GetEquippedBoots();
+            if (eqBoots != null)
             {
-                Material brightRedBootMat = MakeMat(urpLit, new Color(0.90f, 0.10f, 0.12f), new Color(1.0f, 0.20f, 0.10f) * 1.25f, 0.60f, 0.88f, PbrSurfaceKind.ForgedMetal);
-                Material brightGoldBootMat = MakeMat(urpLit, new Color(1.0f, 0.84f, 0.26f), new Color(1.0f, 0.74f, 0.16f) * 1.05f, 0.92f, 0.92f, PbrSurfaceKind.ForgedMetal);
-                CrimsonDragonGearMeshBuilder.BuildCrimsonDragonBoots(
-                    _leftLegPivot, _rightLegPivot,
-                    brightRedBootMat, brightGoldBootMat, obsidianMat, flameCoreMat);
+                if (eqBoots.styleVariant == 1)
+                {
+                    GetVoxelOutfitPalette(urpLit, eqBoots.rarity, out _, out _, out var secM, out var trimM, out _, out _, out _, out var bootM, out var soleM);
+                    Material bootTrim = eqBoots.rarity == GearRarity.Red ? secM : trimM;
+                    VoxelHeroOutfitMeshBuilder.BuildVoxelOutfitBoots(_leftLegPivot, _rightLegPivot, bootM, bootTrim, soleM);
+                }
+                else
+                {
+                    var bm = BuildRarityMaterialSet(urpLit, eqBoots.rarity, 0, true);
+                    CrimsonDragonGearMeshBuilder.BuildCrimsonDragonBoots(
+                        _leftLegPivot, _rightLegPivot,
+                        bm.PrimaryMat, bm.TrimMat, bm.BaseMat, bm.CoreMat);
+                }
             }
 
-            // 1. Cánh Xích Diễm Long (Dựng đúng dáng Cánh Rồng Lửa ảnh mẫu: khung xương Hắc Diệu Thạch sắc nhọn có vuốt cong, màng đỏ ruby cắt khuyết vòm rồng, gân dung nham cam-vàng & viền lửa cháy!)
-            if (RedLootInventory.HasEquippedRedWings() && _upperBodyPivot != null)
+            // 1. Cánh (đổi màu màng cánh, gân năng lượng & viền theo bậc phẩm chất đang mặc)
+            var eqWings = RedLootInventory.GetEquippedWings();
+            if (eqWings != null && _upperBodyPivot != null)
             {
-                Material wingObsidianMat = MakeMat(urpLit, new Color(0.09f, 0.08f, 0.12f), new Color(0.20f, 0.04f, 0.02f), 0.90f, 0.88f, PbrSurfaceKind.ForgedMetal);
-                Material wingMembraneMat = MakeMat(urpLit, new Color(0.68f, 0.05f, 0.05f), new Color(0.95f, 0.14f, 0.04f) * 1.15f, 0.22f, 0.62f, PbrSurfaceKind.ForgedMetal);
-                Material wingLavaVeinMat = MakeMat(urpLit, new Color(1.0f, 0.62f, 0.08f), new Color(1.0f, 0.56f, 0.06f) * 3.1f, 0.10f, 0.95f, PbrSurfaceKind.ForgedMetal);
-                Material wingFireEdgeMat = MakeMat(urpLit, new Color(1.0f, 0.34f, 0.05f), new Color(1.0f, 0.42f, 0.06f) * 2.5f, 0.15f, 0.92f, PbrSurfaceKind.ForgedMetal);
-                BuildDetailedCrimsonDragonWings(_upperBodyPivot, wingObsidianMat, wingMembraneMat, wingLavaVeinMat, wingFireEdgeMat);
+                var wm = BuildRarityMaterialSet(urpLit, eqWings.rarity, eqWings.styleVariant, true);
+                BuildDetailedCrimsonDragonWings(_upperBodyPivot, wm.BaseMat, wm.PrimaryMat, wm.CoreMat, wm.GemMat);
             }
 
-            // 2. Huyết Long Quyền Giáp (Tu La — Thiết kế chuẩn ảnh mẫu: Giáp cẳng tay Hắc Thiết + Đầu Rồng nổi có trán ruby, mắt lửa, hàm dung nham & cặp sừng vàng + mu bàn tay vảy đỏ + 4 tinh thể khớp tay + 5 móng vuốt lửa!)
-            if (heroClass == HeroClass.TuLa && RedLootInventory.HasEquippedRedWeapon(HeroClass.TuLa))
+            // 2. Vũ khí 3 hệ (đổi toàn bộ chất liệu, VFX và ánh sáng theo bậc phẩm chất & biến thể!)
+            var eqWeapon = RedLootInventory.GetEquippedWeaponForClass(heroClass);
+            if (eqWeapon == null) return;
+            var wepMat = BuildRarityMaterialSet(urpLit, eqWeapon.rarity, eqWeapon.styleVariant);
+
+            // 2A. Quyền Giáp (Hệ Tu La)
+            if (heroClass == HeroClass.TuLa && eqWeapon.kind == RedItemKind.CrimsonDragonGauntlets)
             {
                 CrimsonDragonGearMeshBuilder.BuildCrimsonDragonGauntlets(
                     _leftArmPivot, _rightArmPivot,
-                    obsidianMat, redScaleMat, goldTrimMat, flameCoreMat, rubyGemMat);
+                    wepMat.BaseMat, wepMat.PrimaryMat, wepMat.TrimMat, wepMat.CoreMat, wepMat.GemMat);
 
                 if (_leftArmPivot != null)
                 {
-                    AttachCrimsonFlameVfx(_leftArmPivot, new Vector3(-0.10f, -0.34f, 0.02f), 0.11f, 9f, 0.08f);
-                    AttachCrimsonFlameVfx(_leftArmPivot, new Vector3(-0.04f, -0.78f, 0.06f), 0.10f, 10f, 0.08f);
+                    AttachCrimsonFlameVfx(_leftArmPivot, new Vector3(-0.10f, -0.34f, 0.02f), 0.11f, 8f, 0.08f, wepMat.VfxColA, wepMat.VfxColB);
+                    AttachCrimsonFlameVfx(_leftArmPivot, new Vector3(-0.04f, -0.78f, 0.06f), 0.10f, 9f, 0.08f, wepMat.VfxColA, wepMat.VfxColB);
                 }
                 if (_rightArmPivot != null)
                 {
-                    AttachCrimsonFlameVfx(_rightArmPivot, new Vector3(0.10f, -0.34f, 0.02f), 0.11f, 9f, 0.08f);
-                    AttachCrimsonFlameVfx(_rightArmPivot, new Vector3(0.04f, -0.78f, 0.06f), 0.10f, 10f, 0.08f);
+                    AttachCrimsonFlameVfx(_rightArmPivot, new Vector3(0.10f, -0.34f, 0.02f), 0.11f, 8f, 0.08f, wepMat.VfxColA, wepMat.VfxColB);
+                    AttachCrimsonFlameVfx(_rightArmPivot, new Vector3(0.04f, -0.78f, 0.06f), 0.10f, 9f, 0.08f, wepMat.VfxColA, wepMat.VfxColB);
 
                     var fistLightObj = new GameObject("CrimsonGauntletLight");
                     fistLightObj.hideFlags = HideFlags.DontSave;
@@ -5414,65 +6666,60 @@ namespace Shaderwing
                     fistLightObj.transform.localPosition = new Vector3(0f, -0.56f, 0.12f);
                     var fl = fistLightObj.AddComponent<Light>();
                     fl.type = LightType.Point;
-                    fl.color = new Color(1.0f, 0.34f, 0.08f);
+                    fl.color = wepMat.LightCol;
                     fl.range = 4.2f;
-                    fl.intensity = 2.4f;
+                    fl.intensity = 2.2f;
                     fl.shadows = LightShadows.None;
                 }
             }
 
-            // 3. Long Hỏa Pháp Trượng 3D (Long Tộc — Cán hắc kim bọc vàng 2 đầu, đỉnh đầu rồng 3D ngậm lõi lửa phát sáng chuẩn ảnh concept #1!)
-            if (heroClass == HeroClass.LongToc && RedLootInventory.HasEquippedRedWeapon(HeroClass.LongToc) && _rightArmPivot != null)
+            // 2B. Pháp Trượng 3D (Hệ Long Tộc)
+            if (heroClass == HeroClass.LongToc && eqWeapon.kind == RedItemKind.CrimsonDragonOrb && _rightArmPivot != null)
             {
                 var staffRoot = new GameObject("CrimsonDragonStaff3D").transform;
                 staffRoot.SetParent(_rightArmPivot, false);
                 staffRoot.localPosition = new Vector3(0f, -0.58f, 0.12f);
                 staffRoot.localRotation = Quaternion.Euler(74f, 0f, -6f);
 
-                // Cán trượng hắc kim dài + chụp vàng cổ điển ở 2 đầu + đá đỏ điểm nhấn
-                MakePart("StaffShaft", staffRoot, new Vector3(0f, 0.14f, 0f), new Vector3(0.072f, 1.72f, 0.072f), obsidianMat);
-                MakePart("StaffPommelGold", staffRoot, new Vector3(0f, -0.76f, 0f), new Vector3(0.115f, 0.22f, 0.115f), goldTrimMat);
-                MakePart("StaffPommelGem", staffRoot, new Vector3(0f, -0.88f, 0f), new Vector3(0.08f, 0.12f, 0.08f), redScaleMat);
-                MakePart("StaffCollarGold", staffRoot, new Vector3(0f, 0.98f, 0f), new Vector3(0.145f, 0.24f, 0.145f), goldTrimMat);
-                MakePart("StaffCollarGem", staffRoot, new Vector3(0f, 1.00f, 0.075f), new Vector3(0.06f, 0.09f, 0.04f), redScaleMat);
+                MakePart("StaffShaft", staffRoot, new Vector3(0f, 0.14f, 0f), new Vector3(0.072f, 1.72f, 0.072f), wepMat.BaseMat);
+                MakePart("StaffPommelGold", staffRoot, new Vector3(0f, -0.76f, 0f), new Vector3(0.115f, 0.22f, 0.115f), wepMat.TrimMat);
+                MakePart("StaffPommelGem", staffRoot, new Vector3(0f, -0.88f, 0f), new Vector3(0.08f, 0.12f, 0.08f), wepMat.PrimaryMat);
+                MakePart("StaffCollarGold", staffRoot, new Vector3(0f, 0.98f, 0f), new Vector3(0.145f, 0.24f, 0.145f), wepMat.TrimMat);
+                MakePart("StaffCollarGem", staffRoot, new Vector3(0f, 1.00f, 0.075f), new Vector3(0.06f, 0.09f, 0.04f), wepMat.PrimaryMat);
 
-                // Đầu Rồng 3D hắc kim ở đỉnh trượng (sọ + hàm trên/dưới há rộng + sừng vàng + mắt lửa)
                 var headPivot = new GameObject("DragonStaffHead").transform;
                 headPivot.SetParent(staffRoot, false);
                 headPivot.localPosition = new Vector3(0f, 1.24f, 0.02f);
 
-                MakePart("DragonSkull", headPivot, new Vector3(0f, 0.08f, -0.04f), new Vector3(0.28f, 0.26f, 0.30f), obsidianMat);
-                var upperJaw = MakePart("UpperJaw", headPivot, new Vector3(0f, 0.14f, 0.16f), new Vector3(0.22f, 0.11f, 0.28f), obsidianMat);
+                MakePart("DragonSkull", headPivot, new Vector3(0f, 0.08f, -0.04f), new Vector3(0.28f, 0.26f, 0.30f), wepMat.BaseMat);
+                var upperJaw = MakePart("UpperJaw", headPivot, new Vector3(0f, 0.14f, 0.16f), new Vector3(0.22f, 0.11f, 0.28f), wepMat.BaseMat);
                 upperJaw.transform.localRotation = Quaternion.Euler(-16f, 0f, 0f);
-                var lowerJaw = MakePart("LowerJaw", headPivot, new Vector3(0f, -0.10f, 0.14f), new Vector3(0.20f, 0.09f, 0.25f), obsidianMat);
+                var lowerJaw = MakePart("LowerJaw", headPivot, new Vector3(0f, -0.10f, 0.14f), new Vector3(0.20f, 0.09f, 0.25f), wepMat.BaseMat);
                 lowerJaw.transform.localRotation = Quaternion.Euler(22f, 0f, 0f);
 
-                // 2 Cặp sừng rồng vàng cong về sau
-                var shL = MakePart("StaffHornL", headPivot, new Vector3(-0.14f, 0.22f, -0.16f), new Vector3(0.065f, 0.28f, 0.065f), goldTrimMat);
+                var shL = MakePart("StaffHornL", headPivot, new Vector3(-0.14f, 0.22f, -0.16f), new Vector3(0.065f, 0.28f, 0.065f), wepMat.TrimMat);
                 shL.transform.localRotation = Quaternion.Euler(-48f, 0f, 22f);
-                var shR = MakePart("StaffHornR", headPivot, new Vector3(0.14f, 0.22f, -0.16f), new Vector3(0.065f, 0.28f, 0.065f), goldTrimMat);
+                var shR = MakePart("StaffHornR", headPivot, new Vector3(0.14f, 0.22f, -0.16f), new Vector3(0.065f, 0.28f, 0.065f), wepMat.TrimMat);
                 shR.transform.localRotation = Quaternion.Euler(-48f, 0f, -22f);
-                var shL2 = MakePart("StaffHornSubL", headPivot, new Vector3(-0.16f, 0.06f, -0.15f), new Vector3(0.05f, 0.18f, 0.05f), goldTrimMat);
+                var shL2 = MakePart("StaffHornSubL", headPivot, new Vector3(-0.16f, 0.06f, -0.15f), new Vector3(0.05f, 0.18f, 0.05f), wepMat.TrimMat);
                 shL2.transform.localRotation = Quaternion.Euler(-65f, 0f, 36f);
-                var shR2 = MakePart("StaffHornSubR", headPivot, new Vector3(0.16f, 0.06f, -0.15f), new Vector3(0.05f, 0.18f, 0.05f), goldTrimMat);
+                var shR2 = MakePart("StaffHornSubR", headPivot, new Vector3(0.16f, 0.06f, -0.15f), new Vector3(0.05f, 0.18f, 0.05f), wepMat.TrimMat);
                 shR2.transform.localRotation = Quaternion.Euler(-65f, 0f, -36f);
 
-                // Đôi mắt rồng rực lửa
-                MakePart("StaffEyeL", headPivot, new Vector3(-0.12f, 0.14f, 0.08f), new Vector3(0.05f, 0.04f, 0.06f), flameCoreMat);
-                MakePart("StaffEyeR", headPivot, new Vector3(0.12f, 0.14f, 0.08f), new Vector3(0.05f, 0.04f, 0.06f), flameCoreMat);
+                MakePart("StaffEyeL", headPivot, new Vector3(-0.12f, 0.14f, 0.08f), new Vector3(0.05f, 0.04f, 0.06f), wepMat.CoreMat);
+                MakePart("StaffEyeR", headPivot, new Vector3(0.12f, 0.14f, 0.08f), new Vector3(0.05f, 0.04f, 0.06f), wepMat.CoreMat);
 
-                // Viên Lõi Lửa Tinh Thể cam-vàng phát sáng ngậm trong miệng rồng + vòng xoay nhẹ
                 var orbGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
                 Destroy(orbGo.GetComponent<Collider>());
                 orbGo.name = "DragonStaffFlameCore";
                 orbGo.transform.SetParent(headPivot, false);
                 orbGo.transform.localPosition = new Vector3(0f, 0.02f, 0.17f);
                 orbGo.transform.localScale = Vector3.one * 0.20f;
-                orbGo.GetComponent<Renderer>().sharedMaterial = flameCoreMat;
+                orbGo.GetComponent<Renderer>().sharedMaterial = wepMat.CoreMat;
 
-                _redOrbRingH = MakePart("StaffCoreRing", headPivot, new Vector3(0f, 0.02f, 0.17f), new Vector3(0.28f, 0.028f, 0.28f), goldTrimMat).transform;
+                _redOrbRingH = MakePart("StaffCoreRing", headPivot, new Vector3(0f, 0.02f, 0.17f), new Vector3(0.28f, 0.028f, 0.28f), wepMat.TrimMat).transform;
                 _redOrbRingV = null;
-                AttachCrimsonFlameVfx(headPivot, new Vector3(0f, 0.04f, 0.17f), 0.10f, 8f, 0.08f);
+                AttachCrimsonFlameVfx(headPivot, new Vector3(0f, 0.04f, 0.17f), 0.10f, 8f, 0.08f, wepMat.VfxColA, wepMat.VfxColB);
 
                 var staffLightObj = new GameObject("DragonStaffLight");
                 staffLightObj.hideFlags = HideFlags.DontSave;
@@ -5480,25 +6727,24 @@ namespace Shaderwing
                 staffLightObj.transform.localPosition = new Vector3(0f, 0.05f, 0.20f);
                 var sl = staffLightObj.AddComponent<Light>();
                 sl.type = LightType.Point;
-                sl.color = new Color(1.0f, 0.45f, 0.12f);
+                sl.color = wepMat.LightCol;
                 sl.range = 4.0f;
                 sl.intensity = 2.0f;
                 sl.shadows = LightShadows.None;
             }
 
-            // 4. Huyết Long Kiếm (Kiếm Thánh — Lưỡi hắc diệu thạch rực lửa đỏ + tàn lửa mảnh dọc sống kiếm!)
-            if (heroClass == HeroClass.KiemThanh && RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh) && _handSwordRoot != null)
+            // 2C. Thần Kiếm 3D (Hệ Kiếm Thánh)
+            if (heroClass == HeroClass.KiemThanh && eqWeapon.kind == RedItemKind.CrimsonDragonBlade && _handSwordRoot != null)
             {
-                MakePart("RedSwordPommel", _handSwordRoot.transform, new Vector3(0f, -0.22f, 0f), new Vector3(0.14f, 0.12f, 0.14f), goldTrimMat);
-                MakePart("RedSwordHilt", _handSwordRoot.transform, new Vector3(0f, -0.05f, 0f), new Vector3(0.09f, 0.30f, 0.09f), obsidianMat);
-                MakePart("RedSwordGuard", _handSwordRoot.transform, new Vector3(0f, 0.12f, 0f), new Vector3(0.42f, 0.10f, 0.14f), goldTrimMat);
-                MakePart("RedSwordBladeCore", _handSwordRoot.transform, new Vector3(0f, 0.90f, 0f), new Vector3(0.14f, 1.54f, 0.055f), obsidianMat);
-                MakePart("RedSwordMoltenEdge", _handSwordRoot.transform, new Vector3(0f, 0.92f, 0f), new Vector3(0.19f, 1.48f, 0.030f), flameCoreMat);
-                MakePart("RedSwordTip", _handSwordRoot.transform, new Vector3(0f, 1.72f, 0f), new Vector3(0.09f, 0.24f, 0.04f), redScaleMat);
+                MakePart("RedSwordPommel", _handSwordRoot.transform, new Vector3(0f, -0.22f, 0f), new Vector3(0.14f, 0.12f, 0.14f), wepMat.TrimMat);
+                MakePart("RedSwordHilt", _handSwordRoot.transform, new Vector3(0f, -0.05f, 0f), new Vector3(0.09f, 0.30f, 0.09f), wepMat.BaseMat);
+                MakePart("RedSwordGuard", _handSwordRoot.transform, new Vector3(0f, 0.12f, 0f), new Vector3(0.42f, 0.10f, 0.14f), wepMat.TrimMat);
+                MakePart("RedSwordBladeCore", _handSwordRoot.transform, new Vector3(0f, 0.90f, 0f), new Vector3(0.14f, 1.54f, 0.055f), wepMat.BaseMat);
+                MakePart("RedSwordMoltenEdge", _handSwordRoot.transform, new Vector3(0f, 0.92f, 0f), new Vector3(0.19f, 1.48f, 0.030f), wepMat.CoreMat);
+                MakePart("RedSwordTip", _handSwordRoot.transform, new Vector3(0f, 1.72f, 0f), new Vector3(0.09f, 0.24f, 0.04f), wepMat.PrimaryMat);
 
-                // Tàn lửa đỏ mảnh chạy dọc thân kiếm (gọn sang, không thô) + ánh sáng đỏ kim
-                AttachCrimsonFlameVfx(_handSwordRoot.transform, new Vector3(0f, 0.72f, 0f), 0.08f, 10f, 0.09f);
-                AttachCrimsonFlameVfx(_handSwordRoot.transform, new Vector3(0f, 1.38f, 0f), 0.07f, 10f, 0.08f);
+                AttachCrimsonFlameVfx(_handSwordRoot.transform, new Vector3(0f, 0.72f, 0f), 0.08f, 9f, 0.09f, wepMat.VfxColA, wepMat.VfxColB);
+                AttachCrimsonFlameVfx(_handSwordRoot.transform, new Vector3(0f, 1.38f, 0f), 0.07f, 9f, 0.08f, wepMat.VfxColA, wepMat.VfxColB);
 
                 var bladeLightObj = new GameObject("CrimsonBladeLight");
                 bladeLightObj.hideFlags = HideFlags.DontSave;
@@ -5506,7 +6752,7 @@ namespace Shaderwing
                 bladeLightObj.transform.localPosition = new Vector3(0f, 1.0f, 0f);
                 var bl = bladeLightObj.AddComponent<Light>();
                 bl.type = LightType.Point;
-                bl.color = new Color(1.0f, 0.26f, 0.10f);
+                bl.color = wepMat.LightCol;
                 bl.range = 4.2f;
                 bl.intensity = 2.0f;
                 bl.shadows = LightShadows.None;
@@ -5900,6 +7146,18 @@ namespace Shaderwing
 
             _thirdSkillMaxCooldown = 4.0f;
             _thirdSkillCooldown = _thirdSkillMaxCooldown;
+            if (currentClass == HeroClass.LongToc)
+            {
+                if (TryConsumeDragonDoubleCastForSkill(ref _thirdSkillCooldown, 35f))
+                {
+                    _statusBannerText = L("🔥 SONG LONG CỘNG HƯỞNG! DÙNG TIẾP LONG TRẢO (0s CD)!", "🔥 TWIN DRAGON ECHO! CAST DRAGON CLAW AGAIN (0s CD)!");
+                    _statusBannerTimer = 1.9f;
+                }
+                else
+                {
+                    RegisterClassPassiveStack(exactTargetPos);
+                }
+            }
             float dmgMult = _stats != null ? _stats.Skill3DamageMultiplier : 1f;
             EnsureThirdSkillVfx().UpdateTargetReticle(false, Vector3.zero, Color.white);
 
@@ -5976,27 +7234,41 @@ namespace Shaderwing
                 _lastCountedKiemThanhAttackSeq = attackSeqId;
             }
 
-            if (_kiemThanhDomainHitStacks >= 3 && (Time.time - _kiemThanhHiddenReadyTime <= KiemThanhHiddenWindowSec))
+            if (_kiemThanhDomainHitStacks >= 6 && (Time.time - _kiemThanhHiddenReadyTime <= KiemThanhHiddenWindowSec))
             {
                 _kiemThanhHiddenReadyTime = Time.time;
                 return;
             }
 
-            if (_kiemThanhDomainHitStacks >= 3)
+            if (_kiemThanhDomainHitStacks >= 3 && (Time.time - _kiemThanhHiddenReadyTime > KiemThanhHiddenWindowSec))
                 _kiemThanhDomainHitStacks = 0;
 
-            _kiemThanhDomainHitStacks = Mathf.Min(3, _kiemThanhDomainHitStacks + 1);
+            _kiemThanhDomainHitStacks = Mathf.Min(6, _kiemThanhDomainHitStacks + 1);
             if (_kiemThanhDomainHitStacks < 3)
             {
-                _statusBannerText = L($"KIẾM VỰC TÍCH Ý: {_kiemThanhDomainHitStacks}/3 ĐÒN TRÚNG", $"BLADE DOMAIN CHARGE: {_kiemThanhDomainHitStacks}/3 HITS");
+                _statusBannerText = L($"KIẾM VỰC TÍCH Ý: {_kiemThanhDomainHitStacks}/6 (3 CHẤM MỞ THỨ NGUYÊN)", $"BLADE DOMAIN CHARGE: {_kiemThanhDomainHitStacks}/6 (3 TO UNLOCK)");
                 _statusBannerTimer = 1.0f;
+            }
+            else if (_kiemThanhDomainHitStacks == 3)
+            {
+                _kiemThanhHiddenReadyTime = Time.time;
+                _statusBannerText = L("ĐỦ 3/6 CHẤM — MỞ KHÓA THỨ NGUYÊN TRẢM [K]! (6/6 +30% ST)", "3/6 DOTS — RIFT SEVER [K] READY! (6/6 +30% DMG)");
+                _statusBannerTimer = 1.8f;
+                TriggerCameraShake(0.10f, 0.14f);
+            }
+            else if (_kiemThanhDomainHitStacks < 6)
+            {
+                _kiemThanhHiddenReadyTime = Time.time;
+                _statusBannerText = L($"THỨ NGUYÊN TRẢM TỤ LỰC: {_kiemThanhDomainHitStacks}/6 CHẤM!", $"RIFT SEVER CHARGE: {_kiemThanhDomainHitStacks}/6 DOTS!");
+                _statusBannerTimer = 1.1f;
             }
             else
             {
                 _kiemThanhHiddenReadyTime = Time.time;
-                _statusBannerText = L("ĐỦ 3 ĐÒN TRÚNG — MỞ KHÓA THỨ NGUYÊN TRẢM [K]!", "3 HITS REACHED — RIFT SEVER [K] UNLOCKED!");
-                _statusBannerTimer = 1.8f;
-                TriggerCameraShake(0.10f, 0.14f);
+                ProceduralSfxManager.PlayPassiveProc();
+                _statusBannerText = L("⚡ THỨ NGUYÊN TRẢM CỰC ĐẠI (6/6) — +30% SÁT THƯƠNG!", "⚡ ATOMIC SLASH MAX (6/6) — +30% DAMAGE!");
+                _statusBannerTimer = 1.9f;
+                TriggerCameraShake(0.14f, 0.18f);
             }
         }
 
@@ -6806,10 +8078,13 @@ namespace Shaderwing
                 : currentClass == HeroClass.KiemThanh
                 ? (judgementComboReady ? L("THỨ\nNGUYÊN!", "RIFT\nSEVER!") : L("VẠN\nKIẾM", "MYRIAD\nSWORDS"))
                 : (dragonComboReady ? L("LONG\nTỨC!", "DRAGON\nBREATH!") : L("CƯỠI\nRỒNG", "DRAGON\nRIDE"));
+            float dragonWindowLeft = Mathf.Clamp(GuardianIdleDismissSec - _guardianIdleTimer, 0f, GuardianIdleDismissSec);
             string ultLabel = currentClass == HeroClass.TuLa ? L("PHÁP\nTƯỚNG", "ASURA\nTITAN")
                             : currentClass == HeroClass.KiemThanh ? L("KIẾM\nVỰC", "BLADE\nDOMAIN")
                             : (dragonUltActive
-                                ? (_dragonBarrageCooldown > 0f ? $"{L("PHÁO", "CANNON")}\n{_dragonBarrageCooldown:0.0}s" : L("BẮN\nPHÁO!", "FIRE\nCANNON!"))
+                                ? (_dragonBarrageCooldown > 0f
+                                    ? $"{L("PHÁO", "CANNON")}\n{_dragonBarrageCooldown:0.0}s"
+                                    : $"{L("BẮN PHÁO", "CANNON")}\n{dragonWindowLeft:0.0}s")
                                 : L("3 RỒNG", "3 DRAGONS"));
 
             bool anyComboReady = flameComboReady || asuraComboReady || judgementComboReady || dragonComboReady;
@@ -6876,20 +8151,70 @@ namespace Shaderwing
             if (hiddenReady)
             {
                 float remainRatio = GetHiddenSkillWindowRemainRatio();
+                Color ringCol = (currentClass == HeroClass.KiemThanh && _kiemThanhDomainHitStacks >= 6)
+                    ? new Color(1.0f, 0.84f, 0.22f, 1.0f)
+                    : new Color(0.16f, 0.96f, 0.68f, 0.98f);
                 DrawRadialCountdownRing(skillCenter, skillR + 5.5f * uiScale, remainRatio,
-                    new Color(0.16f, 0.96f, 0.68f, 0.98f), 4.2f * uiScale);
+                    ringCol, 4.2f * uiScale);
             }
-            else if (domainActive)
+
+            // Hiển thị chấm tích tầng trực tiếp ngay phía trên nút Chiêu 1 theo từng hệ:
+            // - Kiếm Thánh (Kiếm Vực): 6 chấm (3 chấm mở Thứ Nguyên Trảm, 6 chấm +30% sát thương!)
+            // - Long Tộc (Cưỡi Rồng): 5 chấm Cộng Hưởng (đủ 5 chấm kích hoạt Song Long x2!)
+            // - Tu La (Bộc Phá): 5 chấm Huyết Chiến khi bị đánh trúng (+20% Tốc Chạy, +15% HP/Tốc Đánh/Hút Máu!)
+            if (currentClass == HeroClass.KiemThanh && domainActive)
             {
-                // Hiển thị 3 ngọc cộng dồn Kiếm Ý ngay trên nút K (1/3 -> 2/3 -> 3/3 mở Thứ Nguyên Trảm!)
-                float pipGap = 13f * uiScale;
-                float pipY = skillCenter.y - skillR - 10f * uiScale;
-                for (int p = 0; p < 3; p++)
+                int totalDots = 6;
+                float pipGap = 11.2f * uiScale;
+                float pipY = skillCenter.y - skillR - 11f * uiScale;
+                bool maxSix = _kiemThanhDomainHitStacks >= 6;
+                for (int p = 0; p < totalDots; p++)
                 {
-                    Vector2 pipPos = new Vector2(skillCenter.x + (p - 1) * pipGap, pipY);
+                    Vector2 pipPos = new Vector2(skillCenter.x + (p - (totalDots - 1) * 0.5f) * pipGap, pipY);
                     bool lit = p < _kiemThanhDomainHitStacks;
-                    DrawCircle(pipPos, 5.2f * uiScale, lit ? new Color(0.20f, 0.96f, 0.88f, 0.98f) : new Color(0.08f, 0.14f, 0.24f, 0.78f));
-                    DrawRing(pipPos, 5.2f * uiScale, lit ? Color.white : new Color(0.50f, 0.78f, 1.0f, 0.65f));
+                    Color fill = !lit
+                        ? new Color(0.08f, 0.14f, 0.24f, 0.78f)
+                        : (maxSix ? new Color(1.0f, 0.84f, 0.20f, 1.0f) : (p >= 3 ? new Color(0.68f, 0.42f, 1.0f, 0.98f) : new Color(0.20f, 0.96f, 0.88f, 0.98f)));
+                    DrawCircle(pipPos, 4.4f * uiScale, fill);
+                    DrawRing(pipPos, 4.4f * uiScale, lit ? Color.white : new Color(0.50f, 0.78f, 1.0f, 0.65f));
+                }
+            }
+            else if (currentClass == HeroClass.LongToc)
+            {
+                int totalDots = 5;
+                float pipGap = 14.5f * uiScale;
+                float pipY = skillCenter.y - skillR - 12.5f * uiScale;
+                int litCount = _dragonDoubleCastArmed ? 5 : _classPassiveStacks;
+                float pulse5 = _dragonDoubleCastArmed ? (0.82f + 0.18f * Mathf.Sin(Time.unscaledTime * 10f)) : 1f;
+                for (int p = 0; p < totalDots; p++)
+                {
+                    Vector2 pipPos = new Vector2(skillCenter.x + (p - (totalDots - 1) * 0.5f) * pipGap, pipY);
+                    bool lit = p < litCount;
+                    float dotR = (_dragonDoubleCastArmed ? 6.6f : (lit ? 6.0f : 5.2f)) * uiScale;
+                    if (lit)
+                        DrawCircle(pipPos, dotR + 2.8f * uiScale, new Color(1.0f, 0.62f, 0.12f, 0.42f * pulse5));
+                    Color fill = !lit
+                        ? new Color(0.18f, 0.08f, 0.06f, 0.82f)
+                        : (_dragonDoubleCastArmed ? new Color(1.0f, 0.92f, 0.30f, 1.0f) : new Color(1.0f, 0.46f, 0.12f, 0.98f));
+                    DrawCircle(pipPos, dotR, fill);
+                    DrawRing(pipPos, dotR, lit ? Color.white : new Color(1.0f, 0.65f, 0.35f, 0.72f));
+                }
+            }
+            else if (currentClass == HeroClass.TuLa)
+            {
+                int totalDots = 5;
+                float pipGap = 12.2f * uiScale;
+                float pipY = skillCenter.y - skillR - 11f * uiScale;
+                bool maxFive = _classPassiveStacks >= 5;
+                for (int p = 0; p < totalDots; p++)
+                {
+                    Vector2 pipPos = new Vector2(skillCenter.x + (p - (totalDots - 1) * 0.5f) * pipGap, pipY);
+                    bool lit = p < _classPassiveStacks;
+                    Color fill = !lit
+                        ? new Color(0.14f, 0.08f, 0.20f, 0.78f)
+                        : (maxFive ? new Color(1.0f, 0.28f, 0.55f, 1.0f) : new Color(0.76f, 0.30f, 1.0f, 0.98f));
+                    DrawCircle(pipPos, 4.8f * uiScale, fill);
+                    DrawRing(pipPos, 4.8f * uiScale, lit ? Color.white : new Color(0.84f, 0.54f, 1.0f, 0.65f));
                 }
             }
 
@@ -6899,11 +8224,30 @@ namespace Shaderwing
             float ultMaxCd = dragonUltActive ? 2.0f : _skill2MaxCooldown;
             if (ultCd > 0f)
                 DrawSkillCooldownOverlay(ultCenter, ultR, ultCd, ultMaxCd, uiScale);
+            else if (dragonUltActive && !_isDragonBarrageLaunching)
+            {
+                // Vòng đếm ngược 3.0s ngay trên nút Chiêu 2: không kéo tung Tam Long Pháo trong 3s -> 3 Rồng tự biến mất!
+                float dragonRatio = Mathf.Clamp01(dragonWindowLeft / GuardianIdleDismissSec);
+                Color timerCol = dragonWindowLeft <= 1.0f
+                    ? new Color(1.0f, 0.24f, 0.14f, 0.98f)
+                    : new Color(1.0f, 0.78f, 0.18f, 0.98f);
+                DrawRadialCountdownRing(ultCenter, ultR + 5.5f * uiScale, dragonRatio, timerCol, 4.4f * uiScale);
+            }
 
             DrawSkillJoystickButton(comboCenter, comboR, _comboAimInput, comboDragging, true, 1.48f,
                 comboFillCol, comboRimCol, comboLabel, Mathf.RoundToInt(10 * uiScale), uiScale, GetClassSkillIcon("s3"));
             if (_thirdSkillCooldown > 0f)
                 DrawSkillCooldownOverlay(comboCenter, comboR, _thirdSkillCooldown, _thirdSkillMaxCooldown, uiScale);
+
+            // Khi Long Tộc đủ 5/5 Song Long Cộng Hưởng -> bật viền lửa vàng nhấp nháy + huy hiệu "x2" nổi bật trên cả 4 nút chiêu!
+            if (currentClass == HeroClass.LongToc && _dragonDoubleCastArmed)
+            {
+                float echoPulse = 0.78f + 0.22f * Mathf.Sin(Time.unscaledTime * 9.5f);
+                DrawDragonEchoX2BadgeOnButton(atkCenter, atkR, uiScale, echoPulse);
+                DrawDragonEchoX2BadgeOnButton(skillCenter, skillR, uiScale, echoPulse);
+                DrawDragonEchoX2BadgeOnButton(ultCenter, ultR, uiScale, echoPulse);
+                DrawDragonEchoX2BadgeOnButton(comboCenter, comboR, uiScale, echoPulse);
+            }
 
             if (_stats != null) _stats.OnSettingsButtonClicked = ToggleSettingsPanel;
 
@@ -7025,8 +8369,25 @@ namespace Shaderwing
             if (GUI.Button(skillPanelHitRect, ""))
             {
                 _pointerUsedByUI = true;
-                WorldNpcHubManager.ShowNpcDirectionToast(WorldNpcKind.SkillMaster);
+                ToggleSkillPanel();
             }
+            GUI.color = Color.white;
+        }
+
+        private void DrawDragonEchoX2BadgeOnButton(Vector2 center, float radius, float uiScale, float pulse)
+        {
+            // Viền hào quang vàng-cam nhấp nháy bao quanh nút chiêu
+            DrawRing(center, radius + 4.5f * uiScale, new Color(1.0f, 0.78f, 0.16f, 0.96f * pulse));
+            DrawRing(center, radius + 7.5f * uiScale, new Color(1.0f, 0.36f, 0.08f, 0.65f * pulse));
+
+            // Huy hiệu tròn "x2" góc trên-phải nút
+            Vector2 badgePos = center + new Vector2(radius * 0.74f, -radius * 0.74f);
+            float badgeR = (12.5f + 1.4f * pulse) * uiScale;
+            DrawCircle(badgePos, badgeR + 2f * uiScale, new Color(1.0f, 0.95f, 0.55f, 0.95f * pulse));
+            DrawCircle(badgePos, badgeR, new Color(0.95f, 0.26f, 0.06f, 0.98f));
+            GUI.color = new Color(1.0f, 0.98f, 0.78f, 1f);
+            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.5f * uiScale));
+            GUI.Label(new Rect(badgePos.x - badgeR, badgePos.y - badgeR, badgeR * 2f, badgeR * 2f), "x2", _guiSwitchStyle);
             GUI.color = Color.white;
         }
 
@@ -7263,9 +8624,9 @@ namespace Shaderwing
                     _wardrobePreviewLight.hideFlags = HideFlags.DontSave;
                     var l = _wardrobePreviewLight.AddComponent<Light>();
                     l.type = LightType.Point;
-                    l.color = new Color(1.0f, 0.97f, 0.94f);
-                    l.range = 8f;
-                    l.intensity = 2.8f; // Ánh sáng phụ dịu tự nhiên để giữ đúng màu nhân vật như ngoài map!
+                    l.color = new Color(1.0f, 0.98f, 0.95f);
+                    l.range = 10f;
+                    l.intensity = 4.6f; // Soi sáng rõ chi tiết quần áo 3D cả khi đang là ban đêm!
                     l.shadows = LightShadows.None;
                 }
                 _wardrobePreviewLight.SetActive(true);
@@ -7752,7 +9113,7 @@ namespace Shaderwing
 
                     if (hasEq)
                     {
-                        Texture2D eqTex = RedLootInventory.GetIcon(eqItem.kind);
+                        Texture2D eqTex = RedLootInventory.GetIcon(eqItem.kind, eqItem.rarity, eqItem.styleVariant);
                         if (eqTex != null)
                         {
                             GUI.color = Color.white;
@@ -8026,7 +9387,7 @@ namespace Shaderwing
                     StatShort = eq ? L("★ ĐANG MẶC", "★ EQUIPPED") : RedLootInventory.GetItemShortTag(ri),
                     StatDetail = RedLootInventory.GetItemStatSummary(ri),
                     CategoryTab = catTab,
-                    CustomIcon = RedLootInventory.GetIcon(ri.kind),
+                    CustomIcon = RedLootInventory.GetIcon(ri.kind, ri.rarity, ri.styleVariant),
                     IsRedMythic = true,
                     RedItemUid = ri.uid,
                     RedKind = ri.kind,
@@ -8068,8 +9429,8 @@ namespace Shaderwing
             float gridH = (panelY + panelH - footerH - detailH - 16f * uiScale) - gridY;
             float gridW = panelW - pad * 2f;
             const int cols = 3;
-            const int totalCapacity = 30;
-            int totalSlots = Mathf.Max(totalCapacity, ((visibleItems.Count + cols - 1) / cols) * cols);
+            int totalCapacity = RedLootInventory.MaxInventoryCapacity;
+            int totalSlots = Mathf.Max(30, ((visibleItems.Count + cols - 1) / cols) * cols);
             int rows = totalSlots / cols;
             float slotGap = 8f * uiScale;
             float scrollbarW = 16f * uiScale;
@@ -8178,8 +9539,10 @@ namespace Shaderwing
                 }
                 else if (selItem.IsRedMythic && !string.IsNullOrEmpty(selItem.RedItemUid))
                 {
-                    float btnW = 124f * uiScale;
-                    float infoW = gridW - btnW - 24f;
+                    float delBtnW = 74f * uiScale;
+                    float btnW = 108f * uiScale;
+                    float gapBtn = 6f * uiScale;
+                    float infoW = gridW - btnW - delBtnW - gapBtn - 24f;
 
                     var riObj = RedLootInventory.FindByUid(selItem.RedItemUid);
                     bool canWear = RedLootInventory.CanClassEquip(selItem.RedKind, currentClass);
@@ -8207,18 +9570,20 @@ namespace Shaderwing
                     {
                         GUI.color = new Color(1.0f, 0.84f, 0.36f);
                         GUI.Label(new Rect(panelX + pad + 10f, detailY + 28f * uiScale, infoW, 22f * uiScale),
-                            L("Đồ của hệ khác — có thể mang đến Thương Nhân dưới gốc Cây Anh Đào để bán.", "Other class gear — visit the Sakura Merchant to sell."), _guiHintStyle);
+                            L("Đồ của hệ khác — có thể xóa bỏ hoặc mang đến Thương Nhân dưới gốc Cây Anh Đào để bán.", "Other class gear — delete or visit the Sakura Merchant to sell."), _guiHintStyle);
                     }
                     _guiHintStyle.alignment = TextAnchor.MiddleCenter;
 
-                    // Chỉ giữ duy nhất 1 nút gọn gàng: ⇄ Sử Dụng / Tháo (đã xóa hẳn nút Lò Rèn & Bán Đồ!)
-                    float bx = panelX + pad + gridW - btnW - 8f;
+                    // 2 nút gọn gàng: [🗑 Xóa] (xóa bỏ thủ công món đồ đang chọn) và [⇄ Sử Dụng / Tháo]
                     float actBtnH = detailH - 14f;
                     float actBtnY = detailY + 7f;
-                    Rect eqRect = new Rect(bx, actBtnY, btnW, actBtnH);
+                    float delX = panelX + pad + gridW - delBtnW - 8f;
+                    float eqX = delX - btnW - gapBtn;
+
+                    Rect eqRect = new Rect(eqX, actBtnY, btnW, actBtnH);
                     DrawRoundedBox(eqRect, canWear ? (isEq ? new Color(0.20f, 0.54f, 0.38f, 0.98f) : new Color(0.18f, 0.56f, 0.96f, 0.98f)) : new Color(0.20f, 0.22f, 0.30f, 0.85f));
                     GUI.color = canWear ? Color.white : new Color(0.58f, 0.62f, 0.72f);
-                    _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11.2f * uiScale));
+                    _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * uiScale));
                     GUI.Label(eqRect, canWear ? (isEq ? L("⇄ Tháo", "⇄ Unequip") : L("⇄ Sử Dụng", "⇄ Use")) : L("Khác Hệ", "Other"), _guiSwitchStyle);
                     if (canWear)
                     {
@@ -8232,6 +9597,23 @@ namespace Shaderwing
                             }
                         }
                     }
+
+                    Rect delRect = new Rect(delX, actBtnY, delBtnW, actBtnH);
+                    DrawRoundedBox(delRect, new Color(0.76f, 0.16f, 0.20f, 0.96f));
+                    GUI.color = Color.white;
+                    _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.8f * uiScale));
+                    GUI.Label(delRect, L("🗑 Xóa", "🗑 Del"), _guiSwitchStyle);
+                    GUI.color = new Color(1f, 1f, 1f, 0f);
+                    if (GUI.Button(delRect, ""))
+                    {
+                        if (RedLootInventory.TryDeleteItem(selItem.RedItemUid))
+                        {
+                            _wardrobeSelectedSlot = -1;
+                            if (_stats != null) _stats.RecalculateDerivedStats(false);
+                            BuildCharacterForClass(currentClass);
+                        }
+                    }
+                    GUI.color = Color.white;
                 }
                 else
                 {
@@ -8367,10 +9749,13 @@ namespace Shaderwing
         public bool IsWardrobeOpen => _isWardrobeOpen;
         public bool IsSkillPanelOpen => _isSkillPanelOpen;
 
+        private bool _skillPanelOpenedViaMaster;
+
         public void OpenSkillPanelFromNpc()
         {
             if (_isWardrobeOpen) ToggleWardrobe();
             if (_isSettingsOpen) ToggleSettingsPanel();
+            _skillPanelOpenedViaMaster = true;
             _isSkillPanelOpen = true;
             ResetMobileDragInputs();
             _joystickInput = Vector2.zero;
@@ -8380,6 +9765,7 @@ namespace Shaderwing
         {
             if (_isWardrobeOpen) ToggleWardrobe();
             if (_isSkillPanelOpen) _isSkillPanelOpen = false;
+            _skillPanelOpenedViaMaster = false;
             if (_isSettingsOpen) _isSettingsOpen = false;
             ResetMobileDragInputs();
             _joystickInput = Vector2.zero;
@@ -8394,6 +9780,7 @@ namespace Shaderwing
                 ToggleWardrobe();
 
             _isSkillPanelOpen = !_isSkillPanelOpen;
+            _skillPanelOpenedViaMaster = false;
             if (_isSkillPanelOpen)
             {
                 ResetMobileDragInputs();
@@ -8554,9 +9941,9 @@ namespace Shaderwing
                 s3Name = L("CHIÊU 3 — NGŨ ẢNH TRẢM TRẬN", "SKILL 3 — FIVE-SHADOW PENTAGRAM");
                 s3Desc = L("5 ảo ảnh chém ngôi sao 5 cánh, hợp thể Bóng Kiếm Thánh chém chéo 340 dame chí mạng nổ ấn!", "5 phantoms carve a star seal, merging into a Giant Blade Shadow for a 340 crit finisher!");
                 s4Name = L("CHIÊU 4 — THỨ NGUYÊN TRẢM (TUYỆT KỸ ẨN)", "SKILL 4 — RIFT SEVER (HIDDEN ULTIMATE)");
-                s4Desc = L("Tích đủ 3 đòn trúng trong Kiếm Vực mở [K]: giam Choáng 1.25s, cắt 22 lưỡi không gian 350 dame chí mạng!", "Land 3 hits in Blade Domain to unlock [K]: 1.25s Stun cage & 22 spatial slashes for 350 crit DMG!");
-                passiveTitle = L("BỊ ĐỘNG — KIẾM Ý TỤ TÂM", "PASSIVE — SWORD INTENT");
-                passiveDesc = L("Khi bật Kiếm Vực [L], tăng vọt +50%~+86% Sức Đánh, +155% Tốc chạy, Kiếm Ý Hộ Thể và tích 3 đòn trúng mở Chiêu 4 Thứ Nguyên Trảm.", "While Blade Domain [L] is active, gain +50%~+86% ATK, +155% speed, Blade Guard, and 3 hits unlock Rift Sever.");
+                s4Desc = L("Tích 3/6 chấm trong Kiếm Vực mở Thứ Nguyên Trảm [K]; tích đủ 6/6 chấm gây thêm +30% sát thương chí mạng!", "Charge 3/6 dots in Blade Domain to unlock Atomic Slash [K]; at 6/6 dots deals +30% bonus crit DMG!");
+                passiveTitle = L("BỊ ĐỘNG — KIẾM Ý LIÊN HOÀN (TÍCH 6 TẦNG)", "PASSIVE — BLADE INTENT (6 STACKS)");
+                passiveDesc = L("Mỗi đòn chém trúng gắn Ấn Kiếm Ý (3 tầng nổ chí mạng) và tích +1 tầng Kiếm Ý (tối đa 6 tầng, +30% ST & +30% Tốc Đánh trong 5.5s).", "Hits apply Sword Mark (3 stacks detonate) and grant +1 Blade Intent stack (max 6: +30% DMG & +30% ATK SPD for 5.5s).");
                 talentTitle = L("THIÊN PHÚ — NGỰ KIẾM VÔ SONG", "TALENT — SUPREME SWORDMASTER");
                 talentDesc = L("Mỗi cấp nâng Chỉ Số Gốc & 4 Chiêu Thức (Cấp 1→7 MAX) khuếch đại cực mạnh uy lực Phi Kiếm, Vạn Kiếm, Ngũ Ảnh Trảm và Thứ Nguyên Trảm.", "Upgrading Base Stats & all 4 Skills (Lv 1→7 MAX) massively amplifies all Blade Saint abilities.");
             }
@@ -8567,13 +9954,13 @@ namespace Shaderwing
                 s1Name = L("CHIÊU 1 — CƯỠI HỎA LONG", "SKILL 1 — FLAME DRAGON RIDE");
                 s1Desc = L("Triệu hồi Hỏa Long ngự không càn quét, phun mưa cầu lửa và thiêu đốt diện rộng kẻ địch.", "Summon a Flame Dragon mount to soar, rain fireballs, and ignite enemies across a wide area.");
                 s2Name = L("CHIÊU 2 — TRIỆU HỒI TAM LONG", "SKILL 2 — TRI-DRAGON SUMMON");
-                s2Desc = L("Triệu hồi 3 Thần Long hộ thể tự động oanh kích và khai hỏa đại chiêu Tam Long Pháo.", "Summon 3 Guardian Dragons that auto-fire and unleash the devastating Tri-Dragon Cannon.");
+                s2Desc = L("Triệu hồi 3 Thần Long hộ thể & khai hỏa Tam Long Pháo trong 3s (nếu hết 3s đếm ngược mà không kéo tung chiêu, 3 Rồng tự biến mất).", "Summon 3 Guardian Dragons & fire Tri-Dragon Cannon within 3s (vanishes automatically if the 3s countdown expires).");
                 s3Name = L("CHIÊU 3 — LONG TRẢO XÉ ĐẤT", "SKILL 3 — DRAGON CLAW RIFT");
                 s3Desc = L("Song Long Trảo 3D khổng lồ cào nứt chữ X 18m làm phun trào nham thạch và cột lửa Long Viêm.", "Twin giant 3D Dragon Claws rend an 18m X-rift erupting magma pillars and dragonfire.");
                 s4Name = L("CHIÊU 4 — LONG TỨC QUÉT NGANG (TUYỆT KỸ ẨN)", "SKILL 4 — DRAGON BREATH SWEEP (HIDDEN)");
                 s4Desc = L("Nhấn [J+K] khai hỏa luồng tia Long Hỏa hủy diệt quét ngang xuyên thấu toàn bộ mục tiêu trước mặt!", "Press [J+K] to unleash a piercing Dragonfire beam sweeping across all enemies ahead!");
-                passiveTitle = L("BỊ ĐỘNG — LONG LÂN HỘ THỂ", "PASSIVE — DRAGON SCALE GUARD");
-                passiveDesc = L("Huyết mạch Long Tộc cộng hưởng với Giáp Gốc và HP Gốc giúp trụ giao tranh bền bỉ trước Boss.", "Dragonkin bloodline scales with Base DEF & Base HP for enduring fierce Boss battles.");
+                passiveTitle = L("BỊ ĐỘNG — SONG LONG CỘNG HƯỞNG (TÍCH 5 TẦNG → x2)", "PASSIVE — TWIN DRAGON ECHO (5 STACKS → x2)");
+                passiveDesc = L("Chủ động đánh/tung chiêu tích +1 tầng Long Hồn (tối đa 5 tầng). Đủ 5 tầng: hành động kế tiếp kích hoạt 2 LẦN LIÊN TIẾP (đánh thường bắn đôi, kỹ năng 0s hồi chiêu + hoàn Nội Năng)!", "Active attacks/skills grant +1 Dragon Soul (max 5). At 5 stacks, your next action triggers TWICE in a row (double basic attack or 0s CD + energy refund on skills)!");
                 talentTitle = L("THIÊN PHÚ — VIÊM LONG CHI NỘ", "TALENT — DRAGONFLAME WRATH");
                 talentDesc = L("Mỗi cấp nâng Chỉ Số Gốc & 4 Chiêu Thức (Cấp 1→7 MAX) gia tăng mạnh uy lực Cầu Lửa, Tam Long Pháo, Long Trảo và Long Tức.", "Upgrading Base Stats & all 4 Skills (Lv 1→7 MAX) boosts Fire Orbs, Tri-Dragon Cannon, Claws & Breath.");
             }
@@ -8589,8 +9976,8 @@ namespace Shaderwing
                 s3Desc = L("Đại Quỷ Thần Địa Ngục khổng lồ (4 sừng, 3 mắt, 2 tay vuốt sắc) trồi lên bóp nghiến mục tiêu!", "A colossal 4-horned Abyssal Demon rises from below to crush targets in its claws!");
                 s4Name = L("CHIÊU 4 — SONG THIÊN THẠCH & HỎA LONG TRẢM (ẨN)", "SKILL 4 — TWIN METEORS & FLAME CLEAVE (HIDDEN)");
                 s4Desc = L("Trong Pháp Tướng: Giữ [K] ném Song Thiên Thạch 260 dame chí mạng + Choáng, hoặc [J+K] Hỏa Long Trảm!", "In Sovereign form: Hold [K] for Twin Meteors (260 crit + Stun) or [J+K] for Flame Dragon Cleave!");
-                passiveTitle = L("BỊ ĐỘNG — BẤT HOẠI PHÁP TƯỚNG", "PASSIVE — INDESTRUCTIBLE SOVEREIGN");
-                passiveDesc = L("Khi bật Tu La Pháp Tướng [L], nhận ngay lượng lớn Máu, Giáp, Chịu Đựng (45%–72% giảm ST) và tăng mạnh Công.", "Activating Asura Sovereign [L] grants huge Max HP, DEF, 45%–72% Tenacity, and massive ATK.");
+                passiveTitle = L("BỊ ĐỘNG — HUYẾT CHIẾN TU LA (5 CHẤM KHI BỊ ĐÁNH TRÚNG)", "PASSIVE — ASURA BLOODRUSH (5 DOTS WHEN HIT)");
+                passiveDesc = L("Mỗi lần bị quái/Boss đánh trúng tích +1 chấm (tối đa 5 chấm trong 7s): tăng tối đa +20% Tốc Chạy, +15% Máu Tối Đa, +15% Tốc Đánh & +15% Hút Máu!", "Taking hits grants +1 dot (max 5 for 7s): up to +20% Move Speed, +15% Max HP, +15% Attack Speed & +15% Lifesteal!");
                 talentTitle = L("THIÊN PHÚ — HẮC HỎA BẤT DIỆT", "TALENT — ETERNAL OBSIDIAN FLAME");
                 talentDesc = L("Nâng cấp Chỉ Số Gốc & 4 Chiêu Thức (Cấp 1→7 MAX) giúp Pháp Tướng cực trâu, Song Thiên Thạch và Đại Quỷ bóp cực khủng.", "Upgrading Base Stats & all 4 Skills (Lv 1→7 MAX) maximizes Sovereign tankiness, Meteors & Abyssal Grasp.");
             }
@@ -8720,94 +10107,9 @@ namespace Shaderwing
             }
             GUI.color = Color.white;
 
-            // Khối Đột Phá Cảnh Giới (hình trụ tím huyền ảo + Icon Hoa Sen phát sáng + icon Châu & Vàng)
-            float btBtnY = bodyY + SkillPanelTabNames.Length * (tabH + tabGap) + 6f * uiScale;
-            float btBtnH = Mathf.Max(94f * uiScale, (bodyY + bodyH) - btBtnY);
-            Rect npcBtRect = new Rect(panelX + pad, btBtnY, leftColW, btBtnH);
-            bool canNpcBt = _stats != null && RedLootInventory.CanBreakthroughRealm(_stats);
-            RedLootInventory.GetRealmBreakthroughCost(out int btDia, out int btGold);
+            // Đã gỡ bỏ mục Kim Đan (Golden Core / Đột Phá Cảnh Giới) khỏi Bảng Kỹ Năng theo yêu cầu.
 
-            DrawRoundedBox(new Rect(npcBtRect.x - 2f, npcBtRect.y - 2f, npcBtRect.width + 4f, npcBtRect.height + 4f),
-                canNpcBt ? new Color(0.95f, 0.45f, 1.0f, 0.96f) : new Color(0.55f, 0.36f, 0.82f, 0.62f));
-            DrawRoundedBox(npcBtRect, canNpcBt ? new Color(0.28f, 0.14f, 0.46f, 0.96f) : new Color(0.15f, 0.11f, 0.29f, 0.94f));
-
-            float lotusSz = Mathf.Min(54f * uiScale, btBtnH * 0.46f);
-            if (_skillIconLotus != null)
-            {
-                GUI.color = canNpcBt ? Color.white : new Color(0.82f, 0.78f, 0.95f, 0.88f);
-                GUI.DrawTexture(new Rect(npcBtRect.x + (npcBtRect.width - lotusSz) * 0.5f, npcBtRect.y + 8f * uiScale, lotusSz, lotusSz),
-                    _skillIconLotus, ScaleMode.ScaleToFit, true);
-            }
-
-            float infoTopY = npcBtRect.y + lotusSz + 10f * uiScale;
-            _guiSwitchStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.5f * uiScale));
-            GUI.color = canNpcBt ? new Color(1.0f, 0.92f, 0.55f) : new Color(0.88f, 0.84f, 0.98f);
-            GUI.Label(new Rect(npcBtRect.x + 4f, infoTopY, npcBtRect.width - 8f, 18f * uiScale),
-                RedLootInventory.GetRealmName(RedLootInventory.BreakthroughRealm), _guiSwitchStyle);
-
-            if (btDia > 0)
-            {
-                float costRowY = infoTopY + 18f * uiScale;
-                float miniIc = 15f * uiScale;
-                Texture2D orbIc = RedLootInventory.GetIcon(RedItemKind.RedDiamond);
-                Texture2D goldIc = RedLootInventory.GetGoldCoinIcon();
-                bool hasOrb = RedLootInventory.RedDiamondCount >= btDia;
-                bool hasGold = _stats != null && _stats.goldCoins >= btGold;
-
-                // Hàng 1: Icon Pháp Châu + số lượng
-                if (orbIc != null)
-                {
-                    GUI.color = Color.white;
-                    GUI.DrawTexture(new Rect(npcBtRect.x + 16f * uiScale, costRowY + 1f, miniIc, miniIc), orbIc, ScaleMode.ScaleToFit, true);
-                }
-                GUI.color = hasOrb ? new Color(0.55f, 1.0f, 0.72f) : new Color(1.0f, 0.48f, 0.48f);
-                _guiSwitchStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
-                GUI.Label(new Rect(npcBtRect.x + 32f * uiScale, costRowY, npcBtRect.width - 38f * uiScale, 17f * uiScale),
-                    $"{btDia}", _guiSwitchStyle);
-
-                // Hàng 2: Icon Xu Vàng + số lượng
-                float costRow2Y = costRowY + 17f * uiScale;
-                if (goldIc != null)
-                {
-                    GUI.color = Color.white;
-                    GUI.DrawTexture(new Rect(npcBtRect.x + 16f * uiScale, costRow2Y + 1f, miniIc, miniIc), goldIc, ScaleMode.ScaleToFit, true);
-                }
-                GUI.color = hasGold ? new Color(1.0f, 0.90f, 0.42f) : new Color(1.0f, 0.48f, 0.48f);
-                GUI.Label(new Rect(npcBtRect.x + 32f * uiScale, costRow2Y, npcBtRect.width - 38f * uiScale, 17f * uiScale),
-                    $"{btGold:N0}", _guiSwitchStyle);
-            }
-            else
-            {
-                GUI.color = new Color(0.45f, 1.0f, 0.70f);
-                GUI.Label(new Rect(npcBtRect.x + 4f, infoTopY + 20f * uiScale, npcBtRect.width - 8f, 18f * uiScale), "MAX", _guiSwitchStyle);
-            }
-
-            if (canNpcBt)
-                DrawRedNotificationDot(new Vector2(npcBtRect.xMax - 6f * uiScale, npcBtRect.y + 6f * uiScale), 5.5f * uiScale, 0, uiScale);
-
-            GUI.color = new Color(1f, 1f, 1f, 0f);
-            if (GUI.Button(npcBtRect, ""))
-            {
-                if (canNpcBt)
-                {
-                    RedLootInventory.TryBreakthroughRealm(_stats);
-                    _statusBannerText = L($"★ ĐỘT PHÁ THÀNH CÔNG: {RedLootInventory.GetRealmName(RedLootInventory.BreakthroughRealm)}!",
-                        $"★ ASCENDED: {RedLootInventory.GetRealmName(RedLootInventory.BreakthroughRealm)}!");
-                    _statusBannerTimer = 2.0f;
-                }
-                else if (btDia > 0 && _stats != null)
-                {
-                    int missOrb = Mathf.Max(0, btDia - RedLootInventory.RedDiamondCount);
-                    int missGold = Mathf.Max(0, btGold - _stats.goldCoins);
-                    _statusBannerText = missGold > 0
-                        ? L($"Thiếu {missGold:N0} Vàng để Đột Phá!", $"Need {missGold:N0} more Gold!")
-                        : L($"Thiếu {missOrb} Pháp Châu để Đột Phá!", $"Need {missOrb} more Dragon Orbs!");
-                    _statusBannerTimer = 2.0f;
-                }
-            }
-            GUI.color = Color.white;
-
-            // === KHU VỰC NỘI DUNG BÊN PHẢI (TỐI GIẢN CHỮ, ƯU TIÊN ICON + SỐ + PROGRESS BAR) ===
+            // === KHU VỰC NỘI DUNG BÊN PHẢI (CHỈ NÂNG CẤP 4 CHỈ SỐ GỐC + XEM MÔ TẢ CHIÊU THỨC) ===
             float contentX = panelX + pad + leftColW + 14f * uiScale;
             float contentW = (panelX + panelW - pad) - contentX;
 
@@ -8915,7 +10217,7 @@ namespace Shaderwing
                     new Color(0.86f, 0.56f, 1.0f), uiScale, _skillIconTabSkills);
                 curY += sectionH + 4f * uiScale;
 
-                DrawAllFourSkillCards(0f, curY, innerW, rowH, rowGap, s1Name, "", s2Name, "", s3Name, "", s4Name, "", classGlowCol, uiScale);
+                DrawAllFourSkillCards(0f, curY, innerW, rowH, rowGap, s1Name, s1Desc, s2Name, s2Desc, s3Name, s3Desc, s4Name, s4Desc, classGlowCol, uiScale);
 
                 GUI.EndScrollView();
             }
@@ -8923,7 +10225,7 @@ namespace Shaderwing
             {
                 float cardGap = 9f * uiScale;
                 float skillCardH = Mathf.Floor((bodyH - cardGap * 3f) * 0.25f);
-                DrawAllFourSkillCards(contentX, bodyY, contentW, skillCardH, cardGap, s1Name, "", s2Name, "", s3Name, "", s4Name, "", classGlowCol, uiScale);
+                DrawAllFourSkillCards(contentX, bodyY, contentW, skillCardH, cardGap, s1Name, s1Desc, s2Name, s2Desc, s3Name, s3Desc, s4Name, s4Desc, classGlowCol, uiScale);
             }
             else
             {
@@ -9107,97 +10409,151 @@ namespace Shaderwing
             Color classGlowCol,
             float uiScale)
         {
-            // Chiêu 1
-            int c1 = _stats.GetSkillUpgradeCost(_stats.skill1Level);
-            DrawUpgradeCard(
-                new Rect(x, startY, w, cardH),
-                s1Name,
-                FormatSkillDamageLine(_stats.skill1Level),
-                s1Desc,
-                classGlowCol,
-                0,
-                _stats.skill1Level,
-                PlayerStats.MaxSkillLevel,
-                c1,
-                -1,
-                0,
-                uiScale,
-                () => _stats.TryUpgradeSkillSlot(1),
-                null,
-                _stats.GetSkillUpgradeDurationSec(_stats.skill1Level),
-                _stats.IsSkillUpgrading(1),
-                _stats.GetSkillUpgradeRemainingSec(1),
-                () => _stats.TryInstantFinishSkillWithDiamonds(1),
-                () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(1, 1800)));
+            // Mở tại NPC Sư Phụ -> cho phép nâng cấp CẢ 4 Chỉ Số Gốc LẪN 4 Chiêu Thức!
+            if (_skillPanelOpenedViaMaster)
+            {
+                int c1 = _stats.GetSkillUpgradeCost(_stats.skill1Level);
+                DrawUpgradeCard(
+                    new Rect(x, startY, w, cardH),
+                    s1Name,
+                    FormatSkillDamageLine(_stats.skill1Level),
+                    "",
+                    classGlowCol,
+                    0,
+                    _stats.skill1Level,
+                    PlayerStats.MaxSkillLevel,
+                    c1,
+                    -1,
+                    0,
+                    uiScale,
+                    () => _stats.TryUpgradeSkillSlot(1),
+                    null,
+                    _stats.GetSkillUpgradeDurationSec(_stats.skill1Level),
+                    _stats.IsSkillUpgrading(1),
+                    _stats.GetSkillUpgradeRemainingSec(1),
+                    () => _stats.TryInstantFinishSkillWithDiamonds(1),
+                    () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(1, 1800)));
 
-            // Chiêu 2
-            int c2 = _stats.GetSkillUpgradeCost(_stats.skill2Level);
-            DrawUpgradeCard(
-                new Rect(x, startY + (cardH + gap), w, cardH),
-                s2Name,
-                FormatSkillDamageLine(_stats.skill2Level),
-                s2Desc,
-                classGlowCol,
-                1,
-                _stats.skill2Level,
-                PlayerStats.MaxSkillLevel,
-                c2,
-                -1,
-                0,
-                uiScale,
-                () => _stats.TryUpgradeSkillSlot(2),
-                null,
-                _stats.GetSkillUpgradeDurationSec(_stats.skill2Level),
-                _stats.IsSkillUpgrading(2),
-                _stats.GetSkillUpgradeRemainingSec(2),
-                () => _stats.TryInstantFinishSkillWithDiamonds(2),
-                () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(2, 1800)));
+                int c2 = _stats.GetSkillUpgradeCost(_stats.skill2Level);
+                DrawUpgradeCard(
+                    new Rect(x, startY + (cardH + gap), w, cardH),
+                    s2Name,
+                    FormatSkillDamageLine(_stats.skill2Level),
+                    "",
+                    classGlowCol,
+                    1,
+                    _stats.skill2Level,
+                    PlayerStats.MaxSkillLevel,
+                    c2,
+                    -1,
+                    0,
+                    uiScale,
+                    () => _stats.TryUpgradeSkillSlot(2),
+                    null,
+                    _stats.GetSkillUpgradeDurationSec(_stats.skill2Level),
+                    _stats.IsSkillUpgrading(2),
+                    _stats.GetSkillUpgradeRemainingSec(2),
+                    () => _stats.TryInstantFinishSkillWithDiamonds(2),
+                    () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(2, 1800)));
 
-            // Chiêu 3
-            int c3 = _stats.GetSkillUpgradeCost(_stats.skill3Level);
-            DrawUpgradeCard(
-                new Rect(x, startY + (cardH + gap) * 2f, w, cardH),
-                s3Name,
-                FormatSkillDamageLine(_stats.skill3Level),
-                s3Desc,
-                classGlowCol,
-                2,
-                _stats.skill3Level,
-                PlayerStats.MaxSkillLevel,
-                c3,
-                -1,
-                0,
-                uiScale,
-                () => _stats.TryUpgradeSkillSlot(3),
-                null,
-                _stats.GetSkillUpgradeDurationSec(_stats.skill3Level),
-                _stats.IsSkillUpgrading(3),
-                _stats.GetSkillUpgradeRemainingSec(3),
-                () => _stats.TryInstantFinishSkillWithDiamonds(3),
-                () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(3, 1800)));
+                int c3 = _stats.GetSkillUpgradeCost(_stats.skill3Level);
+                DrawUpgradeCard(
+                    new Rect(x, startY + (cardH + gap) * 2f, w, cardH),
+                    s3Name,
+                    FormatSkillDamageLine(_stats.skill3Level),
+                    "",
+                    classGlowCol,
+                    2,
+                    _stats.skill3Level,
+                    PlayerStats.MaxSkillLevel,
+                    c3,
+                    -1,
+                    0,
+                    uiScale,
+                    () => _stats.TryUpgradeSkillSlot(3),
+                    null,
+                    _stats.GetSkillUpgradeDurationSec(_stats.skill3Level),
+                    _stats.IsSkillUpgrading(3),
+                    _stats.GetSkillUpgradeRemainingSec(3),
+                    () => _stats.TryInstantFinishSkillWithDiamonds(3),
+                    () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(3, 1800)));
 
-            // Chiêu 4 — Tuyệt Kỹ Ẩn
-            int c4 = _stats.GetSkillUpgradeCost(_stats.skill4Level);
-            DrawUpgradeCard(
-                new Rect(x, startY + (cardH + gap) * 3f, w, cardH),
-                s4Name,
-                FormatSkillDamageLine(_stats.skill4Level),
-                s4Desc,
-                new Color(1.0f, 0.72f, 0.22f),
-                7,
-                _stats.skill4Level,
-                PlayerStats.MaxSkillLevel,
-                c4,
-                -1,
-                0,
-                uiScale,
-                () => _stats.TryUpgradeSkillSlot(4),
-                null,
-                _stats.GetSkillUpgradeDurationSec(_stats.skill4Level),
-                _stats.IsSkillUpgrading(4),
-                _stats.GetSkillUpgradeRemainingSec(4),
-                () => _stats.TryInstantFinishSkillWithDiamonds(4),
-                () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(4, 1800)));
+                int c4 = _stats.GetSkillUpgradeCost(_stats.skill4Level);
+                DrawUpgradeCard(
+                    new Rect(x, startY + (cardH + gap) * 3f, w, cardH),
+                    s4Name,
+                    FormatSkillDamageLine(_stats.skill4Level),
+                    "",
+                    new Color(1.0f, 0.72f, 0.22f),
+                    7,
+                    _stats.skill4Level,
+                    PlayerStats.MaxSkillLevel,
+                    c4,
+                    -1,
+                    0,
+                    uiScale,
+                    () => _stats.TryUpgradeSkillSlot(4),
+                    null,
+                    _stats.GetSkillUpgradeDurationSec(_stats.skill4Level),
+                    _stats.IsSkillUpgrading(4),
+                    _stats.GetSkillUpgradeRemainingSec(4),
+                    () => _stats.TryInstantFinishSkillWithDiamonds(4),
+                    () => StartRewardedAdForTimeSkip(() => _stats.ApplyAdTimeReductionSkill(4, 1800)));
+                return;
+            }
+
+            // Mở nhanh từ nút Kỹ Năng / [U] -> chỉ xem mô tả Chiêu Thức (muốn nâng cấp chiêu phải gặp Sư Phụ!)
+            DrawReadOnlySkillInfoCard(new Rect(x, startY, w, cardH), s1Name, s1Desc, classGlowCol, 0, uiScale);
+            DrawReadOnlySkillInfoCard(new Rect(x, startY + (cardH + gap), w, cardH), s2Name, s2Desc, classGlowCol, 1, uiScale);
+            DrawReadOnlySkillInfoCard(new Rect(x, startY + (cardH + gap) * 2f, w, cardH), s3Name, s3Desc, classGlowCol, 2, uiScale);
+            DrawReadOnlySkillInfoCard(new Rect(x, startY + (cardH + gap) * 3f, w, cardH), s4Name, s4Desc, new Color(1.0f, 0.72f, 0.22f), 7, uiScale);
+        }
+
+        private void DrawReadOnlySkillInfoCard(Rect rect, string title, string descLine, Color accentCol, int iconType, float uiScale)
+        {
+            DrawRoundedBox(new Rect(rect.x - 1.5f, rect.y - 1.5f, rect.width + 3f, rect.height + 3f),
+                new Color(accentCol.r, accentCol.g, accentCol.b, 0.50f));
+            DrawRoundedBox(rect, new Color(0.08f, 0.12f, 0.24f, 0.94f));
+
+            float iconSz = Mathf.Min(rect.height - 16f * uiScale, 54f * uiScale);
+            Rect icRect = new Rect(rect.x + 12f * uiScale, rect.y + (rect.height - iconSz) * 0.5f, iconSz, iconSz);
+            DrawRoundedBox(new Rect(icRect.x - 1.5f, icRect.y - 1.5f, icRect.width + 3f, icRect.height + 3f),
+                new Color(accentCol.r, accentCol.g, accentCol.b, 0.75f));
+            DrawRoundedBox(icRect, new Color(0.05f, 0.08f, 0.16f, 0.96f));
+
+            Texture2D skillTex = iconType == 0 ? GetClassSkillIcon("s1")
+                               : iconType == 1 ? GetClassSkillIcon("s2")
+                               : iconType == 2 ? GetClassSkillIcon("s3")
+                               : GetClassSkillIcon("hidden");
+            if (skillTex != null)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(icRect.x + 3f, icRect.y + 3f, icRect.width - 6f, icRect.height - 6f), skillTex, ScaleMode.ScaleToFit, true);
+            }
+
+            float textX = icRect.xMax + 14f * uiScale;
+            float badgeW = 148f * uiScale;
+            float textW = rect.xMax - textX - badgeW - 18f * uiScale;
+            _guiBoxStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13f * uiScale));
+            _guiBoxStyle.alignment = TextAnchor.MiddleLeft;
+            GUI.color = new Color(1.0f, 0.94f, 0.76f);
+            GUI.Label(new Rect(textX, rect.y + 8f * uiScale, textW, 22f * uiScale), title, _guiBoxStyle);
+
+            // Nhãn nhỏ nhắc đến gặp NPC Sư Phụ để nâng cấp Chiêu Thức
+            Rect hintRect = new Rect(rect.xMax - badgeW - 10f * uiScale, rect.y + (rect.height - 26f * uiScale) * 0.5f, badgeW, 26f * uiScale);
+            DrawRoundedBox(hintRect, new Color(0.16f, 0.12f, 0.28f, 0.90f));
+            _guiBoxStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+            _guiBoxStyle.alignment = TextAnchor.MiddleCenter;
+            GUI.color = new Color(0.95f, 0.80f, 0.42f, 0.95f);
+            GUI.Label(hintRect, L("🔒 Gặp Sư Phụ để nâng", "🔒 Visit Master to upgrade"), _guiBoxStyle);
+
+            _guiBoxStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.2f * uiScale));
+            _guiBoxStyle.wordWrap = true;
+            _guiBoxStyle.alignment = TextAnchor.UpperLeft;
+            GUI.color = new Color(0.84f, 0.90f, 0.98f, 0.95f);
+            GUI.Label(new Rect(textX, rect.y + 30f * uiScale, textW, rect.height - 34f * uiScale), descLine, _guiBoxStyle);
+            _guiBoxStyle.alignment = TextAnchor.MiddleCenter;
+            GUI.color = Color.white;
         }
 
         private void DrawUpgradeCard(
@@ -9719,10 +11075,48 @@ namespace Shaderwing
             GUI.color = Color.white;
         }
 
+        private void DrawDragonIntroLetterbox()
+        {
+            float sw = Screen.width;
+            float sh = Screen.height;
+            float elapsed = ProceduralEnemy.ActiveDragonIntroElapsed;
+            float remain = ProceduralEnemy.ActiveDragonIntroRemaining;
+            float barIn = Mathf.Clamp01(elapsed / 0.35f) * Mathf.Clamp01(remain / 0.35f);
+            float barH = sh * 0.11f * barIn;
+
+            GUI.color = Color.black;
+            GUI.DrawTexture(new Rect(0f, 0f, sw, barH), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(0f, sh - barH, sw, barH), Texture2D.whiteTexture);
+
+            // Tiêu đề hiện ra khi Rồng gầm (sau khi đáp đất)
+            float titleA = Mathf.Clamp01((elapsed - 1.25f) / 0.4f) * Mathf.Clamp01(remain / 0.5f);
+            if (titleA > 0.01f)
+            {
+                float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.72f, 1.30f);
+                Rect r1 = new Rect(0f, sh - barH - 92f * uiScale, sw, 46f * uiScale);
+                Rect r2 = new Rect(0f, r1.yMax, sw, 26f * uiScale);
+                _guiBannerStyle.fontSize = Mathf.RoundToInt(34f * uiScale);
+                GUI.color = new Color(0f, 0f, 0f, 0.85f * titleA);
+                GUI.Label(new Rect(r1.x + 2f, r1.y + 2f, r1.width, r1.height), L("XÍCH DIỄM LONG VƯƠNG", "CRIMSON DRAGON LORD"), _guiBannerStyle);
+                GUI.color = new Color(1.0f, 0.82f, 0.26f, titleA);
+                GUI.Label(r1, L("XÍCH DIỄM LONG VƯƠNG", "CRIMSON DRAGON LORD"), _guiBannerStyle);
+                _guiBannerStyle.fontSize = Mathf.RoundToInt(15f * uiScale);
+                GUI.color = new Color(1.0f, 0.55f, 0.45f, titleA);
+                GUI.Label(r2, L("WORLD BOSS • 5,000,000 HP", "WORLD BOSS • 5,000,000 HP"), _guiBannerStyle);
+            }
+            GUI.color = Color.white;
+        }
+
         private void OnGUI()
         {
             if (!Application.isPlaying) return;
             EnsureGuiStyles();
+
+            if (ProceduralEnemy.IsMap1DragonIntroActive)
+            {
+                DrawDragonIntroLetterbox();
+                return;
+            }
 
             if (_isSettingsOpen)
             {
@@ -9741,6 +11135,84 @@ namespace Shaderwing
             }
             if (WorldNpcHubManager.IsAnyNpcPanelOpen)
                 return;
+
+            // HIỆU ỨNG CẢNH BÁO THIÊU ĐỐT KHI CHẠM DUNG NHAM (Viền đỏ nóng nhấp nháy 4 cạnh màn hình + nhãn cảnh báo)
+            if (_stats != null && _stats.isLavaBurning)
+            {
+                float sw = Screen.width;
+                float sh = Screen.height;
+                float pulse = 0.58f + 0.42f * Mathf.Sin(Time.unscaledTime * 10f);
+                float edgeAlpha = Mathf.Clamp01(_stats.lavaBurnIntensity) * 0.42f * pulse;
+                float edge = Mathf.Clamp(Mathf.Min(sw, sh) * 0.045f, 18f, 44f);
+                GUI.color = new Color(1.0f, 0.22f, 0.04f, edgeAlpha);
+                GUI.DrawTexture(new Rect(0f, 0f, sw, edge), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(0f, sh - edge, sw, edge), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(0f, edge, edge, sh - edge * 2f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(sw - edge, edge, edge, sh - edge * 2f), Texture2D.whiteTexture);
+
+                float bw = Mathf.Min(sw - 40f, 420f);
+                float bh = 32f;
+                float bx = sw * 0.5f - bw * 0.5f;
+                float by = 72f;
+                GUI.color = new Color(0.24f, 0.04f, 0.02f, 0.88f * _stats.lavaBurnIntensity);
+                GUI.DrawTexture(new Rect(bx, by, bw, bh), Texture2D.whiteTexture);
+                GUI.color = new Color(1.0f, 0.72f, 0.22f, _stats.lavaBurnIntensity);
+                _guiBoxStyle.fontSize = 14;
+                string burnTxt = _isStandingInLava
+                    ? L("🔥 ĐANG BỊ DUNG NHAM THIÊU ĐỐT — MAU NHẢY LÊN BỜ!", "🔥 BURNING IN LAVA — JUMP OUT NOW!")
+                    : L("🔥 ĐANG BỊ THIÊU ĐỐT!", "🔥 BURNING!");
+                GUI.Label(new Rect(bx + 6f, by, bw - 12f, bh), burnTxt, _guiBoxStyle);
+                GUI.color = Color.white;
+            }
+
+            // HIỆU ỨNG GỤC NGÃ KIỂU FREE FIRE (2s nằm trên đất, vẫn xoay camera quan sát xung quanh)
+            if (_isPlayerDowned)
+            {
+                float swD = Screen.width;
+                float shD = Screen.height;
+                float edgeD = 22f;
+                float pulseD = 0.55f + 0.25f * Mathf.Sin(Time.unscaledTime * 6.0f);
+                GUI.color = new Color(0.85f, 0.06f, 0.06f, 0.42f * pulseD);
+                GUI.DrawTexture(new Rect(0f, 0f, swD, edgeD), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(0f, shD - edgeD, swD, edgeD), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(0f, edgeD, edgeD, shD - edgeD * 2f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(swD - edgeD, edgeD, edgeD, shD - edgeD * 2f), Texture2D.whiteTexture);
+
+                float bw = Mathf.Min(swD - 32f, 560f);
+                float bh = 50f;
+                float bx = swD * 0.5f - bw * 0.5f;
+                float by = shD * 0.22f;
+                GUI.color = new Color(0.95f, 0.22f, 0.18f, 0.92f);
+                GUI.DrawTexture(new Rect(bx - 2f, by - 2f, bw + 4f, bh + 4f), Texture2D.whiteTexture);
+                GUI.color = new Color(0.10f, 0.03f, 0.04f, 0.90f);
+                GUI.DrawTexture(new Rect(bx, by, bw, bh), Texture2D.whiteTexture);
+                GUI.color = new Color(1.0f, 0.92f, 0.72f);
+                _guiBoxStyle.fontSize = 15;
+                float rem = Mathf.Max(0f, _downedRespawnTimer);
+                string downedTxt = L(
+                    $"💀 BẠN ĐÃ GỤC NGÃ — TỰ ĐỘNG HỒI SINH SAU {rem:0.0}s\n(Xoay camera để quan sát xung quanh)",
+                    $"💀 KNOCKED DOWN — RESPAWNING IN {rem:0.0}s\n(Move camera to spectate around)");
+                GUI.Label(new Rect(bx + 8f, by, bw - 16f, bh), downedTxt, _guiBoxStyle);
+                GUI.color = Color.white;
+            }
+
+            // THÔNG BÁO HỒI SINH TẠI ĐIỂM XUẤT PHÁT MAP
+            if (_respawnBannerTimer > 0f && !string.IsNullOrEmpty(_respawnBannerText))
+            {
+                float alpha = Mathf.Clamp01(_respawnBannerTimer);
+                float bw = Mathf.Min(Screen.width - 32f, 640f);
+                float bh = 40f;
+                float bx = Screen.width * 0.5f - bw * 0.5f;
+                float by = 112f;
+                GUI.color = new Color(1.0f, 0.45f, 0.16f, 0.90f * alpha);
+                GUI.DrawTexture(new Rect(bx - 2f, by - 2f, bw + 4f, bh + 4f), Texture2D.whiteTexture);
+                GUI.color = new Color(0.12f, 0.04f, 0.04f, 0.92f * alpha);
+                GUI.DrawTexture(new Rect(bx, by, bw, bh), Texture2D.whiteTexture);
+                GUI.color = new Color(1.0f, 0.92f, 0.52f, alpha);
+                _guiBoxStyle.fontSize = 14;
+                GUI.Label(new Rect(bx + 8f, by, bw - 16f, bh), _respawnBannerText, _guiBoxStyle);
+                GUI.color = Color.white;
+            }
 
             // THÔNG BÁO WORLD BOSS RỒNG: Cảnh báo trước 1 phút (viền cam-vàng) & Chính thức xuất hiện (viền đỏ rực)
             if (ProceduralEnemy.NightDragonAnnouncementTimer > 0f && !string.IsNullOrEmpty(ProceduralEnemy.NightDragonSpawnAnnouncement))
@@ -9767,6 +11239,9 @@ namespace Shaderwing
                 GUI.Label(new Rect(bx + 8f, by, boxW - 16f, boxH), ProceduralEnemy.NightDragonSpawnAnnouncement, _guiBoxStyle);
                 GUI.color = Color.white;
             }
+
+            // Hiển thị Huy Hiệu 1 Nội Tại Tích Tầng Cốt Lõi ở giữa-dưới màn hình
+            DrawClassPassiveHud();
 
             // Hiển thị bộ đếm FPS nếu bật trong Cài Đặt
             if (GameSettingsManager.ShowFpsCounter)

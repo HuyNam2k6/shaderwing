@@ -58,6 +58,8 @@ namespace Shaderwing
             _sharedRedEquipMat = null;
             _sharedGreenEquipMat = null;
             _sharedBlueEquipMat = null;
+            _sharedPurpleEquipMat = null;
+            _sharedOrangeEquipMat = null;
         }
 
         public static WorldLootDrop SpawnGoldCoin(Vector3 origin, Vector3 landOffset, int goldValue)
@@ -131,6 +133,8 @@ namespace Shaderwing
         private static Material _sharedRedEquipMat;
         private static Material _sharedGreenEquipMat;
         private static Material _sharedBlueEquipMat;
+        private static Material _sharedPurpleEquipMat;
+        private static Material _sharedOrangeEquipMat;
 
         private void BuildVisual()
         {
@@ -201,11 +205,11 @@ namespace Shaderwing
             }
             else
             {
-                // Trang Bị Đỏ Hiếm: Hiển thị rõ ảnh PNG đã tách nền trong suốt (bỏ khung vuông đặc) + vòng hào quang rực trên đất!
+                // Trang Bị 5 bậc phẩm chất: Hiển thị rõ ảnh PNG đã chuyển đúng tông màu + vòng hào quang & cột sáng theo bậc!
                 BuildLootIconCard(
-                    $"RedEquipCard_{redItemKind}",
-                    RedLootInventory.GetIcon(redItemKind),
-                    $"red_{redItemKind}",
+                    $"EquipCard_{redItemKind}_{gearRarity}",
+                    RedLootInventory.GetIcon(redItemKind, gearRarity),
+                    $"eq_{redItemKind}_{(int)gearRarity}",
                     1.58f,
                     out Shader safeLit);
 
@@ -229,24 +233,43 @@ namespace Shaderwing
                         _sharedBlueEquipMat = CreateGlowMat(safeLit, rCol, rCol * 2.0f, 0.25f, 0.92f);
                     ringMat = _sharedBlueEquipMat;
                 }
+                else if (gearRarity == GearRarity.Purple)
+                {
+                    if (_sharedPurpleEquipMat == null)
+                        _sharedPurpleEquipMat = CreateGlowMat(safeLit, rCol, rCol * 2.15f, 0.25f, 0.92f);
+                    ringMat = _sharedPurpleEquipMat;
+                }
+                else if (gearRarity == GearRarity.Orange)
+                {
+                    if (_sharedOrangeEquipMat == null)
+                        _sharedOrangeEquipMat = CreateGlowMat(safeLit, rCol, rCol * 2.3f, 0.25f, 0.94f);
+                    ringMat = _sharedOrangeEquipMat;
+                }
                 else
                 {
                     if (_sharedRedEquipMat == null)
-                        _sharedRedEquipMat = CreateGlowMat(safeLit, new Color(1.0f, 0.22f, 0.10f), new Color(1.0f, 0.28f, 0.08f) * 2.0f, 0.25f, 0.92f);
+                        _sharedRedEquipMat = CreateGlowMat(safeLit, new Color(1.0f, 0.22f, 0.10f), new Color(1.0f, 0.28f, 0.08f) * 2.2f, 0.25f, 0.92f);
                     ringMat = _sharedRedEquipMat;
                 }
                 ring.GetComponent<Renderer>().sharedMaterial = ringMat;
                 _beamTr = ring.transform;
 
-                // Cột tia sáng mảnh màu Xanh Lá / Xanh Dương / Đỏ chiếu lên trời để nhận biết phẩm chất từ xa!
+                // Cột tia sáng mảnh màu Xanh Lá / Xanh Dương / Tím / Cam / Đỏ chiếu lên trời để nhận biết phẩm chất từ xa!
                 var beam = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                 Destroy(beam.GetComponent<Collider>());
                 beam.name = "RarityBeam";
                 beam.transform.SetParent(transform, false);
-                float beamH = gearRarity == GearRarity.Red ? 4.2f : (gearRarity == GearRarity.Blue ? 3.2f : 2.4f);
+                float beamH = gearRarity switch
+                {
+                    GearRarity.Green => 2.2f,
+                    GearRarity.Blue => 2.8f,
+                    GearRarity.Purple => 3.3f,
+                    GearRarity.Orange => 3.8f,
+                    _ => 4.4f
+                };
                 beam.transform.localPosition = new Vector3(0f, beamH * 0.5f - 0.3f, 0f);
                 beam.transform.localScale = new Vector3(0.18f, beamH * 0.5f, 0.18f);
-                beam.GetComponent<Renderer>().sharedMaterial = CreateSafeBeamMat(safeLit, new Color(rCol.r, rCol.g, rCol.b, 0.42f));
+                beam.GetComponent<Renderer>().sharedMaterial = CreateSafeBeamMat(safeLit, new Color(rCol.r, rCol.g, rCol.b, 0.44f));
 
                 CreateFloatingLabel(BuildRedEquipLabelText(), rCol, 1.72f, 0.088f);
             }
@@ -336,7 +359,7 @@ namespace Shaderwing
 
         private string BuildRedEquipLabelText()
         {
-            string itemName = RedLootInventory.GetItemName(redItemKind);
+            string itemName = RedLootInventory.GetItemName(redItemKind, gearRarity);
             string prefix = gearRarity == GearRarity.Red ? "★ " : $"[{RedLootInventory.GetRarityTag(gearRarity)}] ";
             if (ownerLockRemaining > 0.01f && !string.IsNullOrEmpty(killerOwnerId))
             {
@@ -484,7 +507,7 @@ namespace Shaderwing
                 {
                     var added = RedLootInventory.AddEquipment(redItemKind, gearRarity);
                     ProceduralSfxManager.PlayRedLootDrop();
-                    _playerStats.NotifyNewWardrobeItem(added != null ? RedLootInventory.GetItemDisplayName(added) : RedLootInventory.GetItemName(redItemKind));
+                    _playerStats.NotifyNewWardrobeItem(added != null ? RedLootInventory.GetItemDisplayName(added) : RedLootInventory.GetItemName(redItemKind, gearRarity));
                 }
             }
 
