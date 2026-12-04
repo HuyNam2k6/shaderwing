@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 namespace Shaderwing.Procedural
 {
@@ -35,7 +36,8 @@ namespace Shaderwing.Procedural
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.Space))
+            var kb = Keyboard.current;
+            if (kb != null && kb.spaceKey.wasPressedThisFrame)
             {
                 showSusanoo = !showSusanoo;
                 if (_susanooRoot != null)

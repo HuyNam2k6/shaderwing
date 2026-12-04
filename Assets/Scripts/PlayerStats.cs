@@ -17,14 +17,14 @@ namespace Shaderwing
         public const float MaxBaseStatValue = 1000000f; // Trần tối đa 1,000,000 cho từng chỉ số gốc!
         public const int MaxSkillLevel = 9; // 0..9 -> hiển thị Cấp 1..10 (MAX)
 
-        // Chi phí nâng 9 bậc kỹ năng (Cấp 1->2 ... 9->10) — từ Cấp 5 trở đi tốn Linh Lực cực lớn!
-        private static readonly int[] SkillUpgradeCosts = { 500, 1500, 4000, 25000, 120000, 350000, 900000, 2200000, 5000000 };
+        // Chi phí nâng 9 bậc kỹ năng (Cấp 1->2 ... 9->10) — tăng tiến mượt theo mạch Linh Lực Map 1 -> Map 2
+        private static readonly int[] SkillUpgradeCosts = { 300, 800, 1800, 3800, 7500, 14000, 25000, 42000, 70000 };
 
-        // Thời gian chờ nâng cấp 9 bậc kỹ năng (giây) — từ Cấp 5 trở đi tốn thời gian cực lớn (15p -> 1g -> 3g -> 6g -> 12g -> 24g)!
-        private static readonly int[] SkillUpgradeDurationsSec = { 15, 45, 120, 900, 3600, 10800, 21600, 43200, 86400 };
+        // Thời gian chờ nâng cấp 9 bậc kỹ năng (giây) — nhịp độ hợp lý từ 5s đầu game tới 15p ở bậc tối đa
+        private static readonly int[] SkillUpgradeDurationsSec = { 5, 15, 30, 60, 120, 240, 420, 600, 900 };
 
-        // Càng cấp cao chiêu + % sát thương gây ra càng nhiều (Cấp 1..10 MAX: +0% -> +500%!)
-        public static readonly int[] SkillDamageBonusPercents = { 0, 20, 45, 75, 115, 165, 225, 300, 390, 500 };
+        // Càng cấp cao chiêu + % sát thương gây ra càng rõ rệt nhưng không phá vỡ TTK cuối game (Cấp 1..10 MAX: +0% -> +185%)
+        public static readonly int[] SkillDamageBonusPercents = { 0, 12, 25, 40, 58, 78, 100, 125, 152, 185 };
 
         // Thời điểm kết thúc nâng cấp lưu theo UTC Ticks (tắt game mở lại vẫn đếm tiếp!)
         private readonly long[] _statUpgradeEndTicks = new long[4];
@@ -72,8 +72,8 @@ namespace Shaderwing
         [Header("Equipment Bonus Stats (Chỉ Số Trang Bị Đang Mặc — Cân Bằng 3 Hệ)")]
         public HeroClass activeHeroClass = HeroClass.TuLa;
         public float equipBonusAttack = 10f;      // Vũ khí thường: +10 Công (cộng thêm Đồ Đỏ khi mặc)
-        public float equipBonusArmor = 50f;       // Bộ Áo thường: +50 Giáp (cộng thêm Giáp Đỏ khi mặc)
-        public float equipBonusHp = 40f;          // Quần thường: +40 HP (cộng thêm Giáp Đỏ khi mặc)
+        public float equipBonusArmor = 38f;       // Bộ Áo thường: +38 Giáp (cộng thêm Giáp Đỏ khi mặc)
+        public float equipBonusHp = 60f;          // Quần thường: +60 HP (cộng thêm Giáp Đỏ khi mặc)
         public float baseCritChance = 0.20f;      // Tỉ lệ chí mạng gốc: 20%
         public float equipBonusCritChance = 0.05f;// Vũ khí cộng thêm: +5% Tỉ lệ chí mạng
         public float baseCritDamage = 1.75f;      // Sát thương chí mạng: 175%
@@ -91,8 +91,8 @@ namespace Shaderwing
             get
             {
                 float wCrit = RedLootInventory.HasEquippedRedWeapon(activeHeroClass) ? 0f : equipBonusCritChance;
-                if (isSusanooBuffActive) return 1.0f;
-                float extra = (isBladeDomainBuffActive || isDragonSpiritBuffActive) ? 0.15f : 0f;
+                float extra = isSusanooBuffActive ? 0.35f
+                            : ((isBladeDomainBuffActive || isDragonSpiritBuffActive) ? 0.22f : 0f);
                 return Mathf.Clamp01(baseCritChance + wCrit + redBonusCritChance + extra + CombatFeelManager.ComboCritBonus);
             }
         }
@@ -120,8 +120,8 @@ namespace Shaderwing
         public int armorUpgradeLevel = 0;
         public int energyUpgradeLevel = 0;
 
-        // Hệ số Sức Đánh Gốc + Trang Bị Đỏ + Đột Phá Cảnh Giới & Cường Hóa cân bằng 3 hệ!
-        public float BaseAttackMultiplier => Mathf.Max(0.1f, ((baseAttack + (RedLootInventory.HasEquippedRedWeapon(activeHeroClass) ? 0f : equipBonusAttack) + redBonusAttack) * RedLootInventory.RealmAttackMultiplier) / Mathf.Max(1f, initialBaseAttack + 10f));
+        // Hệ số Sức Đánh Gốc + Cấp Độ + Trang Bị + Đột Phá Cảnh Giới & Cường Hóa cân bằng 3 hệ!
+        public float BaseAttackMultiplier => Mathf.Max(0.1f, ((baseAttack + LevelBonusAttack + (RedLootInventory.HasEquippedRedWeapon(activeHeroClass) ? 0f : equipBonusAttack) + redBonusAttack) * RedLootInventory.RealmAttackMultiplier) / Mathf.Max(1f, initialBaseAttack + 10f));
         public float SusanooDamageMultiplier => isSusanooBuffActive ? (1.42f + skill2Level * 0.08f) : 1.0f;
         public float BladeDomainDamageMultiplier => isBladeDomainBuffActive ? (1.42f + skill2Level * 0.08f) : 1.0f;
         public float DragonSpiritDamageMultiplier => isDragonSpiritBuffActive ? (1.42f + skill2Level * 0.08f) : 1.0f;
@@ -170,20 +170,20 @@ namespace Shaderwing
         private Texture2D _hudCircleTex;
         private Texture2D _hudRoundRectTex;
 
-        public long ExpToNextLevel => 250L + (long)(playerLevel - 1) * 180L + (long)(playerLevel - 1) * (playerLevel - 1) * 35L;
-        public float LevelBonusAttack => Mathf.Max(0, playerLevel - 1) * 150f;
-        public float LevelBonusHp => Mathf.Max(0, playerLevel - 1) * 1200f;
-        public float LevelBonusArmor => Mathf.Max(0, playerLevel - 1) * 45f;
-        public float LevelBonusEnergy => Mathf.Max(0, playerLevel - 1) * 200f;
+        public long ExpToNextLevel => 180L + (long)(playerLevel - 1) * 140L + (long)(playerLevel - 1) * (playerLevel - 1) * 28L;
+        public float LevelBonusAttack => Mathf.Max(0, playerLevel - 1) * 12f;
+        public float LevelBonusHp => Mathf.Max(0, playerLevel - 1) * 85f;
+        public float LevelBonusArmor => Mathf.Max(0, playerLevel - 1) * 14f;
+        public float LevelBonusEnergy => Mathf.Max(0, playerLevel - 1) * 18f;
 
         private const string PrefSkillPoints = "Shaderwing_Potential_v4";
         private const string PrefSkillPoints64 = "Shaderwing_Potential64_v5";
         private const string PrefSpentPotential64 = "Shaderwing_SpentPotential64_v5";
+        private const string PrefGoldCoins = "Shaderwing_GoldCoins_v1";
         private const string PrefDiamonds = "Shaderwing_Diamonds_v1";
-        private const string PrefTestGrant2M = "Shaderwing_TestGrant2M_v1";
-        private const string PrefTestGrant10M20k = "Shaderwing_TestGrant10M_20kD_v1";
+        private const string PrefStarterPackGranted = "Shaderwing_StarterPack_v1";
+        private const string PrefBalanceResetTestGrant = "Shaderwing_RebalanceTestGrant_v1";
         private const string PrefTestGrant10B100M = "Shaderwing_TestGrant10B_100M_v1";
-        private const string PrefTestGrantPlus100B = "Shaderwing_TestGrantPlus100B_v1";
         private const string PrefStatTimerPrefix = "Shaderwing_StatEndTicks_";
         private const string PrefSkillTimerPrefix = "Shaderwing_SkillEndTicks_";
         private const string PrefStatDurPrefix = "Shaderwing_StatDurSec_";
@@ -202,6 +202,26 @@ namespace Shaderwing
         private GUIStyle _currencyStyle;
         private GUIStyle _barLabelStyle;
         private GUIStyle _miniStatStyle;
+        private readonly GUIContent _calcSizeGc = new GUIContent();
+
+        /// <summary>
+        /// Cho biết thanh trạng thái đếm ngược / xuất hiện World Boss Rồng bên dưới thanh EXP có đang hiển thị không
+        /// (để bảng Quest Tracker tự động dời xuống tránh đè nhau).
+        /// </summary>
+        public static bool IsNightDragonStatusPillVisible
+        {
+            get
+            {
+                float bossSecsLeft = Shaderwing.Procedural.ProceduralSkyIslandMap.CurrentSecondsUntilNightBoss;
+                float bossLead = Shaderwing.Procedural.ProceduralSkyIslandMap.BossWarningLeadSeconds;
+                if (bossSecsLeft > 0f && bossSecsLeft <= bossLead)
+                    return true;
+                return Shaderwing.Procedural.ProceduralSkyIslandMap.ActiveInstance != null
+                    && Shaderwing.Procedural.ProceduralSkyIslandMap.ActiveInstance.mapThemeId == 0
+                    && Shaderwing.Procedural.ProceduralSkyIslandMap.IsCurrentlyNight
+                    && ProceduralEnemy.IsNightDragonAlive;
+            }
+        }
 
         private void EnsureGuiStyles()
         {
@@ -257,6 +277,11 @@ namespace Shaderwing
             whiteTex.Apply();
         }
 
+        private void OnApplicationQuit()
+        {
+            SaveUpgrades();
+        }
+
         public void LoadUpgrades()
         {
             if (PlayerPrefs.HasKey(PrefSkillPoints64) || PlayerPrefs.HasKey(PrefSkillPoints))
@@ -282,10 +307,11 @@ namespace Shaderwing
             }
             else
             {
-                skillPoints = 10000000000L;
+                skillPoints = 600L;
                 totalSpentPotential = 0L;
             }
 
+            goldCoins = Mathf.Max(0, PlayerPrefs.GetInt(PrefGoldCoins, Mathf.Max(1500, goldCoins)));
             diamonds = Mathf.Max(0, PlayerPrefs.GetInt(PrefDiamonds, diamonds));
             playerLevel = Mathf.Max(1, PlayerPrefs.GetInt(PrefPlayerLevel, 1));
             if (long.TryParse(PlayerPrefs.GetString(PrefPlayerExp, "0"), out long parsedExp))
@@ -295,30 +321,41 @@ namespace Shaderwing
             questKillsDragonBoss = Mathf.Max(0, PlayerPrefs.GetInt(PrefQuestDragon, 0));
             _questClaimedMask = PlayerPrefs.GetInt(PrefQuestClaimed, 0);
 
-            // Tặng gói test: 10 Tỉ (10,000,000,000) Linh Lực + 100 Triệu (100,000,000) Ngọc / Kim Cương!
-            if (PlayerPrefs.GetInt(PrefTestGrant10B100M, 0) == 0)
+            // Thu hồi gói TestGrant 10B/100B cũ (nếu còn lưu trong PlayerPrefs) để trả lại mạch cày cuốc chuẩn
+            if (PlayerPrefs.GetInt(PrefBalanceResetTestGrant, 0) == 0)
             {
-                skillPoints = Math.Max(skillPoints, 10000000000L);
-                diamonds = Mathf.Max(diamonds, 100000000);
-                PlayerPrefs.SetInt(PrefTestGrant10B100M, 1);
-                PlayerPrefs.SetString(PrefSkillPoints64, skillPoints.ToString());
-                PlayerPrefs.SetInt(PrefDiamonds, diamonds);
-            PlayerPrefs.SetInt(PrefPlayerLevel, playerLevel);
-            PlayerPrefs.SetString(PrefPlayerExp, currentExp.ToString());
-            PlayerPrefs.SetInt(PrefQuestNormal, questKillsNormal);
-            PlayerPrefs.SetInt(PrefQuestBoss, questKillsBoss);
-            PlayerPrefs.SetInt(PrefQuestDragon, questKillsDragonBoss);
-            PlayerPrefs.SetInt(PrefQuestClaimed, _questClaimedMask);
-                PlayerPrefs.Save();
+                bool changed = false;
+                if (skillPoints >= 5000000L || PlayerPrefs.GetInt(PrefTestGrant10B100M, 0) == 1)
+                {
+                    if (skillPoints >= 5000000L) skillPoints = 600L;
+                    if (totalSpentPotential >= 5000000L)
+                    {
+                        totalSpentPotential = 0L;
+                        attackUpgradeLevel = Mathf.Min(attackUpgradeLevel, 150);
+                        hpUpgradeLevel = Mathf.Min(hpUpgradeLevel, 800);
+                        armorUpgradeLevel = Mathf.Min(armorUpgradeLevel, 150);
+                        energyUpgradeLevel = Mathf.Min(energyUpgradeLevel, 300);
+                    }
+                    changed = true;
+                }
+                if (diamonds >= 1000000)
+                {
+                    diamonds = 100;
+                    changed = true;
+                }
+                PlayerPrefs.SetInt(PrefBalanceResetTestGrant, 1);
+                if (changed) SaveUpgrades();
+                else PlayerPrefs.Save();
             }
 
-            // Cộng thêm 100 Tỉ (100,000,000,000) Linh Lực để test nâng MAX 1,000,000 chỉ số!
-            if (PlayerPrefs.GetInt(PrefTestGrantPlus100B, 0) == 0)
+            // Gói Khởi Đầu Tân Thủ chuẩn: 600 Linh Lực + 1,500 Xu Vàng + 100 Kim Cương Xanh
+            if (PlayerPrefs.GetInt(PrefStarterPackGranted, 0) == 0)
             {
-                skillPoints += 100000000000L;
-                PlayerPrefs.SetInt(PrefTestGrantPlus100B, 1);
-                PlayerPrefs.SetString(PrefSkillPoints64, skillPoints.ToString());
-                PlayerPrefs.Save();
+                skillPoints = Math.Max(skillPoints, 600L);
+                goldCoins = Mathf.Max(goldCoins, 1500);
+                diamonds = Mathf.Max(diamonds, 100);
+                PlayerPrefs.SetInt(PrefStarterPackGranted, 1);
+                SaveUpgrades();
             }
 
             // Nạp lại các bộ đếm thời gian nâng cấp đang chạy (UTC Ticks)
@@ -336,6 +373,7 @@ namespace Shaderwing
         {
             PlayerPrefs.SetString(PrefSkillPoints64, skillPoints.ToString());
             PlayerPrefs.SetString(PrefSpentPotential64, totalSpentPotential.ToString());
+            PlayerPrefs.SetInt(PrefGoldCoins, goldCoins);
             PlayerPrefs.SetInt(PrefDiamonds, diamonds);
             PlayerPrefs.SetInt(PrefPlayerLevel, playerLevel);
             PlayerPrefs.SetString(PrefPlayerExp, currentExp.ToString());
@@ -482,8 +520,8 @@ namespace Shaderwing
         private long ComputeDirectStatBulkCost(int statIndex, int curAdded, int steps)
         {
             if (steps <= 0) return -1L;
-            long baseCost = statIndex == 0 ? 10L : (statIndex == 2 ? 8L : 5L);
-            long div = statIndex == 0 ? 25L : (statIndex == 2 ? 35L : 50L);
+            long baseCost = statIndex == 0 ? 10L : (statIndex == 2 ? 8L : (statIndex == 3 ? 4L : 2L));
+            long div = statIndex == 0 ? 25L : (statIndex == 2 ? 35L : (statIndex == 3 ? 60L : 80L));
             long n = steps;
             long v = Math.Max(0, curAdded);
             long sumScale = (n * (2L * v + n - 1L)) / (2L * div);
@@ -922,8 +960,8 @@ namespace Shaderwing
             {
                 RecalculateDerivedStats(true);
                 _levelUpBannerText = GameSettingsManager.L(
-                    $"★ LÊN CẤP Lv.{playerLevel}! (+150 Công • +1,200 HP • +45 Giáp • +200 Nội Năng)",
-                    $"★ LEVEL UP Lv.{playerLevel}! (+150 ATK • +1,200 HP • +45 DEF • +200 Energy)");
+                    $"★ LÊN CẤP Lv.{playerLevel}! (+12 Công • +85 HP • +14 Giáp • +18 Nội Năng)",
+                    $"★ LEVEL UP Lv.{playerLevel}! (+12 ATK • +85 HP • +14 DEF • +18 Energy)");
                 _levelUpBannerTimer = 4.0f;
                 ProceduralSfxManager.PlayRedLootDrop();
             }
@@ -962,12 +1000,12 @@ namespace Shaderwing
 
         private static readonly QuestDef[] AllQuests =
         {
-            new QuestDef { TitleVi = "Khởi Đầu Tu Luyện — Hạ 5 Quái Thường", TitleEn = "First Hunt — Defeat 5 Normal Monsters", Target = 5, RewardGold = 15000, RewardExp = 400, MetricKind = 0 },
-            new QuestDef { TitleVi = "Sát Thần Diệt Quái — Hạ 20 Quái Thường", TitleEn = "Monster Slayer — Defeat 20 Normal Monsters", Target = 20, RewardGold = 60000, RewardExp = 1200, RewardRedDiamonds = 1, MetricKind = 0 },
-            new QuestDef { TitleVi = "Chinh Phục Lãnh Chúa — Hạ 3 Boss Khu Vực", TitleEn = "Boss Conqueror — Defeat 3 Area Bosses", Target = 3, RewardGold = 120000, RewardExp = 2500, RewardRedDiamonds = 3, MetricKind = 1 },
-            new QuestDef { TitleVi = "Đồ Long Chiến Thần — Hạ 1 Boss Rồng Đêm", TitleEn = "Dragon Slayer — Defeat 1 Night Dragon Boss", Target = 1, RewardGold = 350000, RewardExp = 5000, RewardRedDiamonds = 6, MetricKind = 2 },
-            new QuestDef { TitleVi = "Tu Luyện Đột Phá — Đạt Cấp Độ Lv.5", TitleEn = "Cultivation — Reach Level 5", Target = 5, RewardGold = 100000, RewardDiamonds = 2000, RewardRedDiamonds = 3, MetricKind = 3 },
-            new QuestDef { TitleVi = "Chí Tôn Tuyệt Đỉnh — Đạt Cấp Độ Lv.10", TitleEn = "Supreme Master — Reach Level 10", Target = 10, RewardGold = 500000, RewardDiamonds = 10000, RewardRedDiamonds = 10, MetricKind = 3 }
+            new QuestDef { TitleVi = "Khởi Đầu Tu Luyện — Hạ 5 Quái Thường", TitleEn = "First Hunt — Defeat 5 Normal Monsters", Target = 5, RewardGold = 1200, RewardExp = 220, MetricKind = 0 },
+            new QuestDef { TitleVi = "Sát Thần Diệt Quái — Hạ 20 Quái Thường", TitleEn = "Monster Slayer — Defeat 20 Normal Monsters", Target = 20, RewardGold = 3200, RewardExp = 650, RewardRedDiamonds = 1, MetricKind = 0 },
+            new QuestDef { TitleVi = "Chinh Phục Lãnh Chúa — Hạ 3 Boss Khu Vực", TitleEn = "Boss Conqueror — Defeat 3 Area Bosses", Target = 3, RewardGold = 7500, RewardExp = 1600, RewardRedDiamonds = 2, MetricKind = 1 },
+            new QuestDef { TitleVi = "Đồ Long Chiến Thần — Hạ 1 Boss Rồng Đêm", TitleEn = "Dragon Slayer — Defeat 1 Night Dragon Boss", Target = 1, RewardGold = 18000, RewardExp = 4000, RewardRedDiamonds = 4, MetricKind = 2 },
+            new QuestDef { TitleVi = "Tu Luyện Đột Phá — Đạt Cấp Độ Lv.5", TitleEn = "Cultivation — Reach Level 5", Target = 5, RewardGold = 5000, RewardDiamonds = 150, RewardRedDiamonds = 2, MetricKind = 3 },
+            new QuestDef { TitleVi = "Chí Tôn Tuyệt Đỉnh — Đạt Cấp Độ Lv.10", TitleEn = "Supreme Master — Reach Level 10", Target = 10, RewardGold = 22000, RewardDiamonds = 500, RewardRedDiamonds = 5, MetricKind = 3 }
         };
 
         private int GetQuestProgress(QuestDef q)
@@ -1024,11 +1062,13 @@ namespace Shaderwing
             float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.72f, 1.30f);
 
             // Vùng góc trên trái (Avatar + Thanh HP/Nội năng/EXP)
-            if (new Rect(0f, 0f, 330f * uiScale, 108f * uiScale).Contains(guiPos))
+            if (new Rect(0f, 0f, 320f * uiScale, 100f * uiScale).Contains(guiPos))
                 return true;
 
-            // Vùng góc trên phải (3 thẻ tiền tệ + nút Cài đặt + hàng 4 nút Sự kiện/Nhiệm vụ/Cửa hàng/Đặc quyền)
-            if (new Rect(sw - 460f * uiScale, 0f, 460f * uiScale, 122f * uiScale).Contains(guiPos))
+            // Vùng góc trên phải: hàng Tiền Tệ + Cài Đặt (y = 0..48*u) và cụm 4 nút Sự kiện/Nhiệm vụ/Cửa hàng/Đặc quyền bên trái Minimap (x = sw-376*u..sw-170*u, y = 46..108*u)
+            if (new Rect(sw - 450f * uiScale, 0f, 450f * uiScale, 48f * uiScale).Contains(guiPos))
+                return true;
+            if (new Rect(sw - 378f * uiScale, 46f * uiScale, 210f * uiScale, 62f * uiScale).Contains(guiPos))
                 return true;
 
             return false;
@@ -1129,65 +1169,127 @@ namespace Shaderwing
             GUI.color = Color.white;
         }
 
+        private static readonly string[] FeatIconsStatic = { "🎁", "📋", "🏪", "👑" };
+        private static readonly Color[] FeatBgColsStatic =
+        {
+            new Color(0.32f, 0.12f, 0.16f, 0.92f),
+            new Color(0.12f, 0.18f, 0.34f, 0.92f),
+            new Color(0.28f, 0.14f, 0.18f, 0.92f),
+            new Color(0.30f, 0.20f, 0.08f, 0.92f)
+        };
+        private readonly string[] _cachedFeatNames = new string[4];
+        private GameLanguage _cachedHudLang = (GameLanguage)(-1);
+        private int _cachedHpCur = -1, _cachedHpMax = -1;
+        private int _cachedEnCur = -1, _cachedEnMax = -1;
+        private long _cachedExpCur = -1, _cachedExpNeed = -1;
+        private int _cachedGoldVal = -1, _cachedBlueVal = -1, _cachedRedVal = -1;
+        private float _cachedPillScale = -1f;
+        private float _cachedGoldW = 88f, _cachedBlueW = 98f, _cachedRedW = 78f;
+        private string _cachedHpTag = "";
+        private string _cachedEnTag = "";
+        private string _cachedExpTag = "";
+        private string _cachedGoldTxt = "0";
+        private string _cachedBlueTxt = "0";
+        private string _cachedRedTxt = "x0";
+
         private void OnGUI()
         {
-            bool anyNpcOrSkillOpen = WorldNpcHubManager.IsAnyNpcPanelOpen
+            if (GameFlowAndMenuUI.IsMainMenuOpen || ScenePortalTransition.IsTransitioning || ProceduralEnemy.IsMap1DragonIntroActive)
+                return;
+            bool anyModalOpen = WorldNpcHubManager.IsAnyNpcPanelOpen
                 || (MultiClassPlayerController.ActivePlayers.Count > 0
                     && MultiClassPlayerController.ActivePlayers[0] != null
-                    && MultiClassPlayerController.ActivePlayers[0].IsSkillPanelOpen);
-            if (hideHud || anyNpcOrSkillOpen) return;
+                    && (MultiClassPlayerController.ActivePlayers[0].IsWardrobeOpen
+                        || MultiClassPlayerController.ActivePlayers[0].IsSkillPanelOpen
+                        || MultiClassPlayerController.ActivePlayers[0].IsSettingsOpen));
+            if (hideHud || anyModalOpen) return;
+
+            EventType evType = Event.current.type;
+            if (!IsAnyPopupOpen && evType != EventType.Repaint && evType != EventType.MouseDown && evType != EventType.MouseUp)
+                return;
+
             EnsureGuiStyles();
             EnsureHudShapes();
 
-            if (_levelUpBannerTimer > 0f)
+            if (evType == EventType.Repaint && _levelUpBannerTimer > 0f)
                 _levelUpBannerTimer = Mathf.Max(0f, _levelUpBannerTimer - Time.deltaTime);
 
             float sw = Screen.width;
             float sh = Screen.height;
             float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.72f, 1.30f);
 
-            // === 1. GÓC TRÊN TRÁI: AVATAR TRÒN VIỀN VÀNG + TÊN + HP + NỘI NĂNG + EXP (chuẩn ảnh mẫu!) ===
+            GameLanguage curLang = GameSettingsManager.Language;
+            bool langChanged = curLang != _cachedHudLang;
+            if (langChanged)
+            {
+                _cachedHudLang = curLang;
+                _cachedFeatNames[0] = GameSettingsManager.L("Sự Kiện", "Events");
+                _cachedFeatNames[1] = GameSettingsManager.L("Nhiệm Vụ", "Quests");
+                _cachedFeatNames[2] = GameSettingsManager.L("Cửa Hàng", "Shop");
+                _cachedFeatNames[3] = GameSettingsManager.L("Đặc Quyền", "VIP");
+            }
+
+            // === 1. GÓC TRÊN TRÁI: AVATAR TRÒN VIỀN VÀNG + TÊN + HP + NỘI NĂNG + EXP (Zero-GC Cached Strings!) ===
             float avR = 34f * uiScale;
             Vector2 avCenter = new Vector2(18f * uiScale + avR, 14f * uiScale + avR);
-            DrawStylizedAvatarPortrait(avCenter, avR);
-
             float infoX = avCenter.x + avR + 10f * uiScale;
             float barW = 216f * uiScale;
             float nameY = 12f * uiScale;
-
-            // Tên nhân vật + cấp độ
-            GUI.color = Color.white;
-            _miniStatStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(15 * uiScale));
-            GUI.Label(new Rect(infoX + 2f, nameY, barW, 22f * uiScale), playerName, _miniStatStyle);
-
-            // Thanh HP đỏ hồng rực bo tròn + biểu tượng trái tim
             float hpY = nameY + 23f * uiScale;
             float barH = 19f * uiScale;
-            Color hpCol = isSusanooBuffActive ? new Color(0.98f, 0.40f, 0.12f)
-                        : isDragonSpiritBuffActive ? new Color(0.98f, 0.50f, 0.14f)
-                        : new Color(0.92f, 0.22f, 0.28f);
-            string hpTag = $"HP: {Mathf.CeilToInt(currentHp)} / {Mathf.RoundToInt(maxHp)}";
-            DrawBar(infoX, hpY, barW, barH, currentHp / Mathf.Max(1f, maxHp), hpCol, hpTag, "❤", new Color(1.0f, 0.36f, 0.42f));
-
-            // Thanh Nội Năng xanh lam sáng bo tròn + biểu tượng tia sét
             float enY = hpY + barH + 5f * uiScale;
-            string enTag = $"{GameSettingsManager.L("Nội năng", "Energy")}: {Mathf.FloorToInt(currentEnergy)} / {Mathf.RoundToInt(maxEnergy)}";
-            DrawBar(infoX, enY, barW, barH, currentEnergy / Mathf.Max(1f, maxEnergy), new Color(0.16f, 0.64f, 0.98f), enTag, "⚡", new Color(0.45f, 0.92f, 1.0f));
-
-            // Thanh EXP vàng-tím rực rỡ ngay dưới thanh Nội năng!
             float expY = enY + barH + 5f * uiScale;
             float expH = 14f * uiScale;
             long needExp = ExpToNextLevel;
             float expRatio = needExp > 0L ? Mathf.Clamp01((float)((double)currentExp / needExp)) : 1f;
-            string expTag = $"EXP: {currentExp:N0} / {needExp:N0} ({Mathf.FloorToInt(expRatio * 100f)}%)";
-            DrawBar(infoX, expY, barW, expH, expRatio, new Color(0.96f, 0.72f, 0.14f), expTag, "★", new Color(1.0f, 0.88f, 0.30f));
 
-            // Bộ đếm ngược 1 phút trước khi World Boss Rồng xuất hiện — đặt ngay bên dưới thanh EXP!
+            if (evType == EventType.Repaint)
+            {
+                DrawStylizedAvatarPortrait(avCenter, avR);
+
+                GUI.color = Color.white;
+                _miniStatStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(15 * uiScale));
+                GUI.Label(new Rect(infoX + 2f, nameY, barW, 22f * uiScale), playerName, _miniStatStyle);
+
+                int hpCurInt = Mathf.CeilToInt(currentHp);
+                int hpMaxInt = Mathf.RoundToInt(maxHp);
+                if (hpCurInt != _cachedHpCur || hpMaxInt != _cachedHpMax)
+                {
+                    _cachedHpCur = hpCurInt;
+                    _cachedHpMax = hpMaxInt;
+                    _cachedHpTag = $"HP: {hpCurInt} / {hpMaxInt}";
+                }
+
+                Color hpCol = isSusanooBuffActive ? new Color(0.98f, 0.40f, 0.12f)
+                            : isDragonSpiritBuffActive ? new Color(0.98f, 0.50f, 0.14f)
+                            : new Color(0.92f, 0.22f, 0.28f);
+                DrawBar(infoX, hpY, barW, barH, currentHp / Mathf.Max(1f, maxHp), hpCol, _cachedHpTag, "❤", new Color(1.0f, 0.36f, 0.42f));
+
+                int enCurInt = Mathf.FloorToInt(currentEnergy);
+                int enMaxInt = Mathf.RoundToInt(maxEnergy);
+                if (enCurInt != _cachedEnCur || enMaxInt != _cachedEnMax || langChanged)
+                {
+                    _cachedEnCur = enCurInt;
+                    _cachedEnMax = enMaxInt;
+                    _cachedEnTag = $"{GameSettingsManager.L("Nội năng", "Energy")}: {enCurInt} / {enMaxInt}";
+                }
+                DrawBar(infoX, enY, barW, barH, currentEnergy / Mathf.Max(1f, maxEnergy), new Color(0.16f, 0.64f, 0.98f), _cachedEnTag, "⚡", new Color(0.45f, 0.92f, 1.0f));
+
+                if (currentExp != _cachedExpCur || needExp != _cachedExpNeed)
+                {
+                    _cachedExpCur = currentExp;
+                    _cachedExpNeed = needExp;
+                    _cachedExpTag = $"EXP: {currentExp:N0} / {needExp:N0} ({Mathf.FloorToInt(expRatio * 100f)}%)";
+                }
+                DrawBar(infoX, expY, barW, expH, expRatio, new Color(0.96f, 0.72f, 0.14f), _cachedExpTag, "★", new Color(1.0f, 0.88f, 0.30f));
+            }
+
+            // Bộ đếm ngược 1 phút trước khi World Boss Rồng xuất hiện — đặt gọn bên dưới thanh Quick Audio (y = 130 * uiScale)
             float bossSecsLeft = Shaderwing.Procedural.ProceduralSkyIslandMap.CurrentSecondsUntilNightBoss;
             float bossLead = Shaderwing.Procedural.ProceduralSkyIslandMap.BossWarningLeadSeconds;
             if (bossSecsLeft > 0f && bossSecsLeft <= bossLead)
             {
-                float cdY = expY + expH + 6f * uiScale;
+                float cdY = 130f * uiScale;
                 float cdH = 20f * uiScale;
                 int totalSec = Mathf.Clamp(Mathf.CeilToInt(bossSecsLeft), 0, 60);
                 int mm = totalSec / 60;
@@ -1221,7 +1323,7 @@ namespace Shaderwing
                      Shaderwing.Procedural.ProceduralSkyIslandMap.IsCurrentlyNight &&
                      ProceduralEnemy.IsNightDragonAlive)
             {
-                float cdY = expY + expH + 6f * uiScale;
+                float cdY = 130f * uiScale;
                 float cdH = 19f * uiScale;
                 Rect liveRect = new Rect(infoX, cdY, barW, cdH);
                 float pulse = 0.78f + 0.22f * Mathf.Sin(Time.unscaledTime * 5.5f);
@@ -1232,14 +1334,10 @@ namespace Shaderwing
                 GUI.color = Color.white;
             }
 
-            // === 2. GÓC TRÊN PHẢI: 3 THẺ TIỀN TỆ GẦN NHAU + NÚT CÀI ĐẶT ⚙ TRÒN (chuẩn ảnh mẫu!) ===
+            // === 2. GÓC TRÊN PHẢI: 3 THẺ TIỀN TỆ GẦN NHAU + NÚT CÀI ĐẶT ⚙ TRÒN (Zero-GC Cached Widths!) ===
             Texture2D goldIcon = RedLootInventory.GetGoldCoinIcon();
             Texture2D blueGemIcon = RedLootInventory.GetBlueDiamondIcon();
             Texture2D redGemIcon = RedLootInventory.GetIcon(RedItemKind.RedDiamond);
-
-            string goldTxt = $"{goldCoins:N0}";
-            string blueTxt = $"{diamonds:N0}";
-            string redTxt = $"x{RedLootInventory.RedDiamondCount}";
 
             float pillH = 29f * uiScale;
             float pillY = 14f * uiScale;
@@ -1250,9 +1348,29 @@ namespace Shaderwing
             Vector2 cfgCenter = new Vector2(sw - 16f * uiScale - cfgR, pillY + pillH * 0.5f);
 
             _currencyStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13 * uiScale));
-            float redW = Mathf.Max(78f * uiScale, _currencyStyle.CalcSize(new GUIContent(redTxt)).x + iconSize + plusW + 20f * uiScale);
-            float blueW = Mathf.Max(98f * uiScale, _currencyStyle.CalcSize(new GUIContent(blueTxt)).x + iconSize + plusW + 20f * uiScale);
-            float goldW = Mathf.Max(88f * uiScale, _currencyStyle.CalcSize(new GUIContent(goldTxt)).x + iconSize + plusW + 20f * uiScale);
+            int curRedCount = RedLootInventory.RedDiamondCount;
+            bool scaleChanged = Mathf.Abs(uiScale - _cachedPillScale) > 0.005f;
+            if (goldCoins != _cachedGoldVal || diamonds != _cachedBlueVal || curRedCount != _cachedRedVal || scaleChanged)
+            {
+                _cachedPillScale = uiScale;
+                if (goldCoins != _cachedGoldVal) { _cachedGoldVal = goldCoins; _cachedGoldTxt = $"{goldCoins:N0}"; }
+                if (diamonds != _cachedBlueVal) { _cachedBlueVal = diamonds; _cachedBlueTxt = $"{diamonds:N0}"; }
+                if (curRedCount != _cachedRedVal) { _cachedRedVal = curRedCount; _cachedRedTxt = $"x{curRedCount}"; }
+
+                _calcSizeGc.text = _cachedRedTxt;
+                _cachedRedW = Mathf.Max(78f * uiScale, _currencyStyle.CalcSize(_calcSizeGc).x + iconSize + plusW + 20f * uiScale);
+                _calcSizeGc.text = _cachedBlueTxt;
+                _cachedBlueW = Mathf.Max(98f * uiScale, _currencyStyle.CalcSize(_calcSizeGc).x + iconSize + plusW + 20f * uiScale);
+                _calcSizeGc.text = _cachedGoldTxt;
+                _cachedGoldW = Mathf.Max(88f * uiScale, _currencyStyle.CalcSize(_calcSizeGc).x + iconSize + plusW + 20f * uiScale);
+            }
+
+            string goldTxt = _cachedGoldTxt;
+            string blueTxt = _cachedBlueTxt;
+            string redTxt = _cachedRedTxt;
+            float redW = _cachedRedW;
+            float blueW = _cachedBlueW;
+            float goldW = _cachedGoldW;
 
             float redX = cfgCenter.x - cfgR - gap - redW;
             float blueX = redX - gap - blueW;
@@ -1307,26 +1425,14 @@ namespace Shaderwing
                 OnSettingsButtonClicked?.Invoke();
             }
 
-            // === 3. HÀNG 4 NÚT TRÒN VIỀN VÀNG NGAY DƯỚI THANH TIỀN TỆ: Sự Kiện | Nhiệm Vụ | Cửa Hàng | Đặc Quyền ===
-            float featR = 22f * uiScale;
-            float featGap = 62f * uiScale;
-            float featY = pillY + pillH + 28f * uiScale;
-            float featStartX = sw - 22f * uiScale - featR - featGap * 3f;
-            string[] featIcons = { "🎁", "📋", "🏪", "👑" };
-            string[] featNames =
-            {
-                GameSettingsManager.L("Sự Kiện", "Events"),
-                GameSettingsManager.L("Nhiệm Vụ", "Quests"),
-                GameSettingsManager.L("Cửa Hàng", "Shop"),
-                GameSettingsManager.L("Đặc Quyền", "VIP")
-            };
-            Color[] featBgCols =
-            {
-                new Color(0.32f, 0.12f, 0.16f, 0.92f),
-                new Color(0.12f, 0.18f, 0.34f, 0.92f),
-                new Color(0.28f, 0.14f, 0.18f, 0.92f),
-                new Color(0.30f, 0.20f, 0.08f, 0.92f)
-            };
+            // === 3. HÀNG 4 NÚT TRÒN VIỀN VÀNG BÊN TRÁI MINIMAP: Sự Kiện | Nhiệm Vụ | Cửa Hàng | Đặc Quyền ===
+            float featR = 19f * uiScale;
+            float featGap = 52f * uiScale;
+            float featY = 69f * uiScale;
+            float featStartX = sw - 172f * uiScale - featR - featGap * 3f;
+            string[] featIcons = FeatIconsStatic;
+            string[] featNames = _cachedFeatNames;
+            Color[] featBgCols = FeatBgColsStatic;
 
             bool hasQuestDot = HasAnyClaimableQuest();
             for (int f = 0; f < 4; f++)
@@ -1384,14 +1490,14 @@ namespace Shaderwing
                 GUI.color = Color.white;
             }
 
-            // Thông báo ngắn khi vừa nhận đồ mới vào Tủ Đồ
+            // Thông báo ngắn khi vừa nhận đồ mới vào Tủ Đồ (đặt bên dưới bảng Quest Tracker để không đè lên thanh Quick Audio hay Quest)
             if (lastItemToastTimer > 0f && !string.IsNullOrEmpty(lastReceivedWardrobeItem))
             {
                 float alpha = Mathf.Clamp01(lastItemToastTimer);
-                float toastW = Mathf.Min(sw - 48f, 360f);
-                float toastH = 30f;
+                float toastW = Mathf.Min(sw - 48f, 340f * uiScale);
+                float toastH = 28f * uiScale;
                 float toastX = infoX;
-                float toastY = expY + expH + 10f * uiScale;
+                float toastY = (IsNightDragonStatusPillVisible ? 262f : 238f) * uiScale;
                 GUI.color = new Color(0.12f, 0.06f, 0.22f, 0.88f * alpha);
                 GUI.DrawTexture(new Rect(toastX, toastY, toastW, toastH), whiteTex);
                 GUI.color = new Color(1.0f, 0.28f, 0.28f, 0.95f * alpha);
@@ -1537,10 +1643,10 @@ namespace Shaderwing
             }
             else if (activePopup == HudPopupKind.GoldExchange)
             {
-                // 4 Gói Quy Đổi Vàng Bằng Kim Cương Xanh (bảng giá dễ nuốt!)
-                int[] costGems = { 100, 500, 1000, 5000 };
-                int[] gainGold = { 50000, 300000, 700000, 4000000 };
-                string[] tags = { "Gói Cơ Bản", "Ưu đãi +20%", "Ưu đãi +40%", "Siêu Hời +60%" };
+                // 4 Gói Quy Đổi Vàng Bằng Kim Cương Xanh (khớp kinh tế mới, không lạm phát)
+                int[] costGems = { 50, 200, 500, 1500 };
+                int[] gainGold = { 2500, 11000, 30000, 100000 };
+                string[] tags = { "Gói Cơ Bản", "Ưu đãi +10%", "Ưu đãi +20%", "Siêu Hời +33%" };
 
                 float gapX = 14f * uiScale;
                 float gapY = 14f * uiScale;

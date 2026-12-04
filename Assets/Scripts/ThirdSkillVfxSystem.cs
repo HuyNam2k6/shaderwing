@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
@@ -7,40 +8,147 @@ using Shaderwing.Procedural;
 namespace Shaderwing
 {
     /// <summary>
-    /// Hệ thống VFX 3D đa lớp (100% Procedural Mesh + PBR + Additive Shader) cho 3 Chiêu Thứ 3:
-    /// - Kiếm Thánh (1A): THIÊN KIẾM GIÁNG THẾ (Kiếm trận Bát Quái + Cự Kiếm 22m rơi từ trời + 12 Tiểu Kiếm cắm vòng tròn)
-    /// - Long Tộc   (2B): HỎA LONG THIÊN VẪN (Long Ấn Thiên Không + 4 Thiên Thạch Hỏa Long + 1 Đại Long Châu nổ dung nham)
-    /// - Tu La      (3A): TU LA ĐỊA NGỤC TRẢO (Ma Trận Hắc Hỏa + 6 Xiềng Xích trói chân + Song Thủ Quỷ Thần khổng lồ vỗ sập nổ Huyết Lôi)
+    /// Hệ thống VFX 3D Đa Lớp (100% Procedural Mesh + PBR + Controlled HDR + PoolManager + MaterialPropertyBlock, Zero-GC) cho Chiêu Thứ 3:
+    /// - Kiếm Thánh (1B / 1A): NGŨ ẢNH TRẢM TRẬN &amp; THIÊN KIẾM GIÁNG THẾ
+    /// - Long Tộc   (2C / 2A / 2B): LONG TRẢO XÉ ĐẤT, SONG LONG PHÁ THIÊN &amp; HỎA LONG THIÊN VẪN
+    /// - Tu La      (3A): TU LA ĐỊA NGỤC TRẢO (Đại Quỷ Thần Vực Thẳm 10 ngón vuốt bóp nghiến + Huyết Lôi)
     /// </summary>
     public class ThirdSkillVfxSystem : MonoBehaviour
     {
-        private static Mesh _ringMesh;
-        private static Mesh _octagramMesh;
-        private static Mesh _helixMesh;
-        private static Mesh _bladeMesh;
-        private static Mesh _meteorMesh;
-        private static Mesh _shardMesh;
-        private static Mesh _boltMesh;
+        private const string PoolKeyFiveShadow = "TSV_FiveShadow";
+        private const string PoolKeyHeavenlySword = "TSV_HeavenlySword";
+        private const string PoolKeyDragonClawRend = "TSV_DragonClawRend";
+        private const string PoolKeyTwinDragon = "TSV_TwinDragon";
+        private const string PoolKeyMeteorSeal = "TSV_MeteorSeal";
+        private const string PoolKeyMeteorSingle = "TSV_MeteorSingle";
+        private const string PoolKeyMeteorMega = "TSV_MeteorMega";
+        private const string PoolKeyAsuraInfernal = "TSV_AsuraInfernal";
+
+        private const int MaxActiveSkillLights = 2;
+
         private static Mesh _curvedTalonMesh;
+        private static int _activeSkillLights;
 
-        private static Shader _litShader;
-        private static Shader _unlitShader;
+        private static readonly Func<GameObject> _fiveShadowFactory = CreateFiveShadowRig;
+        private static readonly Func<GameObject> _heavenlySwordFactory = CreateHeavenlySwordRig;
+        private static readonly Func<GameObject> _dragonClawRendFactory = CreateDragonClawRendRig;
+        private static readonly Func<GameObject> _twinDragonFactory = CreateTwinDragonRig;
+        private static readonly Func<GameObject> _meteorSealFactory = CreateMeteorSealRig;
+        private static readonly Func<GameObject> _meteorSingleFactory = () => CreateSingleMeteorRig(false);
+        private static readonly Func<GameObject> _meteorMegaFactory = () => CreateSingleMeteorRig(true);
+        private static readonly Func<GameObject> _asuraInfernalFactory = CreateAsuraInfernalRig;
 
-        // Vòng tâm ngắm 3D trên mặt đất khi kéo Joystick Skill 3 hoặc giữ phím ';' + rê chuột
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticThirdSkillState()
+        {
+            _curvedTalonMesh = null;
+            _activeSkillLights = 0;
+        }
+
+        // Vòng tâm ngắm 3D trên mặt đất (0 new Material, cập nhật bằng MaterialPropertyBlock)
         private GameObject _reticleRoot;
         private Transform _reticleOuter;
         private Transform _reticleOcta;
         private Transform _reticleDisc;
-        private Transform _reticlePin;
-        private Material _reticleRingMat;
-        private Material _reticleDiscMat;
+        private Transform _reticleBeacon;
+        private MeshRenderer _reticleOuterMr;
+        private MeshRenderer _reticleOctaMr;
+        private MeshRenderer _reticleDiscMr;
+        private MeshRenderer _reticleBeaconMr;
+        private MaterialPropertyBlock _reticleMpb;
+
+        // Theo dõi các rig đang active để trả sạch về PoolManager nếu nhân vật bị Disable/Destroy giữa chừng
+        private readonly List<(string key, GameObject go)> _rentedRigs = new List<(string key, GameObject go)>(8);
+        private Transform _pendingUntargetableCaster;
+        private Vector3 _pendingCasterStartPos;
+        private GameObject _pendingCasterVisual;
+        private PlayerStats _pendingCasterStats;
+        private Action _pendingFinishCallback;
+
+        private void OnDisable()
+        {
+            CleanupActiveState();
+            if (_reticleRoot != null && _reticleRoot.activeSelf)
+                _reticleRoot.SetActive(false);
+        }
 
         private void OnDestroy()
         {
-            if (_reticleRoot != null) Destroy(_reticleRoot);
-            if (_reticleRingMat != null) Destroy(_reticleRingMat);
-            if (_reticleDiscMat != null) Destroy(_reticleDiscMat);
+            CleanupActiveState();
+            if (_reticleRoot != null)
+            {
+                Destroy(_reticleRoot);
+                _reticleRoot = null;
+            }
         }
+
+        private void CleanupActiveState()
+        {
+            StopAllCoroutines();
+
+            if (_pendingCasterStats != null || _pendingCasterVisual != null || _pendingFinishCallback != null)
+            {
+                if (_pendingUntargetableCaster != null) _pendingUntargetableCaster.position = _pendingCasterStartPos;
+                if (_pendingCasterVisual != null) _pendingCasterVisual.SetActive(true);
+                if (_pendingCasterStats != null) _pendingCasterStats.isUntargetable = false;
+                var cb = _pendingFinishCallback;
+                ClearPendingCasterRestore();
+                cb?.Invoke();
+            }
+
+            for (int i = _rentedRigs.Count - 1; i >= 0; i--)
+            {
+                var item = _rentedRigs[i];
+                if (item.go != null)
+                {
+                    if (PoolManager.HasInstance)
+                        PoolManager.Instance.Despawn(item.key, item.go);
+                    else
+                        item.go.SetActive(false);
+                }
+            }
+            _rentedRigs.Clear();
+        }
+
+        private void ClearPendingCasterRestore()
+        {
+            _pendingUntargetableCaster = null;
+            _pendingCasterVisual = null;
+            _pendingCasterStats = null;
+            _pendingFinishCallback = null;
+        }
+
+        private T RentRig<T>(string poolKey, Vector3 pos, Quaternion rot, Func<GameObject> factory) where T : Component
+        {
+            EnsureAssets();
+            if (PoolManager.Instance == null) return null;
+            GameObject go = PoolManager.Instance.Spawn(poolKey, pos, rot, factory);
+            if (go == null) return null;
+            _rentedRigs.Add((poolKey, go));
+            return go.GetComponent<T>();
+        }
+
+        private void ReturnRig(string poolKey, GameObject go)
+        {
+            if (go == null) return;
+            for (int i = _rentedRigs.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(_rentedRigs[i].go, go))
+                {
+                    int last = _rentedRigs.Count - 1;
+                    _rentedRigs[i] = _rentedRigs[last];
+                    _rentedRigs.RemoveAt(last);
+                    break;
+                }
+            }
+
+            if (PoolManager.HasInstance)
+                PoolManager.Instance.Despawn(poolKey, go);
+            else
+                go.SetActive(false);
+        }
+
+        #region Tâm Ngắm 3D & Tự Khóa Mục Tiêu
 
         public void UpdateTargetReticle(bool active, Vector3 worldPos, Color col, float radius = 8.5f)
         {
@@ -55,194 +163,48 @@ namespace Shaderwing
             if (_reticleRoot == null)
             {
                 _reticleRoot = new GameObject("ThirdSkill_TargetReticle");
-                _reticleRingMat = CreateAdditiveMat(col, 3160);
-                _reticleDiscMat = CreateAlphaMat(new Color(col.r, col.g, col.b, 0.22f), 3080);
 
-                _reticleOuter = SpawnMeshPart("ReticleOuter", _reticleRoot.transform, _ringMesh, _reticleRingMat, new Vector3(0f, 0.20f, 0f), Quaternion.identity, Vector3.one * radius).transform;
-                _reticleOcta = SpawnMeshPart("ReticleOcta", _reticleRoot.transform, _octagramMesh, _reticleRingMat, new Vector3(0f, 0.23f, 0f), Quaternion.identity, Vector3.one * (radius * 0.88f)).transform;
-                _reticleDisc = SpawnPrimitivePart("ReticleDisc", _reticleRoot.transform, PrimitiveType.Cylinder, _reticleDiscMat, new Vector3(0f, 0.14f, 0f), Quaternion.identity, new Vector3(radius * 1.95f, 0.03f, radius * 1.95f)).transform;
-                _reticlePin = SpawnPrimitivePart("ReticlePin", _reticleRoot.transform, PrimitiveType.Cylinder, _reticleRingMat, new Vector3(0f, 2.2f, 0f), Quaternion.identity, new Vector3(0.22f, 2.2f, 0.22f)).transform;
+                _reticleDisc = MultiLayerCombatVfx.CreateChildMesh("ReticleBaseDisc", _reticleRoot.transform,
+                    MultiLayerCombatVfx.FlatRadialDiscMesh, MultiLayerCombatVfx.SharedDarkContrastAlphaMat,
+                    new Vector3(0f, 0.12f, 0f), Quaternion.identity, Vector3.one, out _reticleDiscMr);
+
+                _reticleOuter = MultiLayerCombatVfx.CreateChildMesh("ReticleOuterRing", _reticleRoot.transform,
+                    MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat,
+                    new Vector3(0f, 0.18f, 0f), Quaternion.identity, Vector3.one, out _reticleOuterMr);
+
+                _reticleOcta = MultiLayerCombatVfx.CreateChildMesh("ReticleOctagram", _reticleRoot.transform,
+                    MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat,
+                    new Vector3(0f, 0.22f, 0f), Quaternion.identity, Vector3.one, out _reticleOctaMr);
+
+                _reticleBeacon = MultiLayerCombatVfx.CreateChildMesh("ReticleCenterBeacon", _reticleRoot.transform,
+                    MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedWispyAddMat,
+                    new Vector3(0f, 0.18f, 0f), Quaternion.Euler(180f, 0f, 0f), new Vector3(0.45f, 4.2f, 0.45f), out _reticleBeaconMr);
             }
 
-            if (!_reticleRoot.activeSelf) _reticleRoot.SetActive(true);
+            if (!_reticleRoot.activeSelf)
+                _reticleRoot.SetActive(true);
+
             _reticleRoot.transform.position = worldPos;
-            _reticleOuter.localScale = Vector3.one * radius;
+            _reticleDisc.localScale = new Vector3(radius * 0.98f, 1f, radius * 0.98f);
+            _reticleOuter.localScale = new Vector3(radius, 0.35f, radius);
             _reticleOcta.localScale = Vector3.one * (radius * 0.88f);
-            _reticleDisc.localScale = new Vector3(radius * 1.95f, 0.03f, radius * 1.95f);
+            _reticleBeacon.localPosition = new Vector3(0f, 4.35f, 0f);
 
+            _reticleMpb ??= new MaterialPropertyBlock();
             float pulse = 0.86f + 0.14f * Mathf.Sin(Time.time * 8f);
-            SetMatColor(_reticleRingMat, new Color(col.r, col.g, col.b, 0.94f * pulse));
-            SetMatColor(_reticleDiscMat, new Color(col.r, col.g, col.b, 0.20f * pulse));
+            Color ringHdr = MultiLayerCombatVfx.ClampControlledHdr(col, 1.28f * pulse, 0.92f * pulse, 1.52f);
+            Color beaconHdr = MultiLayerCombatVfx.ClampControlledHdr(Color.Lerp(col, Color.white, 0.3f), 1.32f * pulse, 0.72f * pulse, 1.55f);
+            Color discAlpha = new Color(col.r * 0.35f, col.g * 0.35f, col.b * 0.35f, 0.32f * pulse);
 
-            _reticleOuter.Rotate(0f, 75f * Time.deltaTime, 0f);
-            _reticleOcta.Rotate(0f, -110f * Time.deltaTime, 0f);
-        }
+            MultiLayerCombatVfx.ApplyUnlitBlock(_reticleOuterMr, _reticleMpb, ringHdr);
+            MultiLayerCombatVfx.ApplyUnlitBlock(_reticleOctaMr, _reticleMpb, beaconHdr);
+            MultiLayerCombatVfx.ApplyUnlitBlock(_reticleBeaconMr, _reticleMpb, beaconHdr);
+            MultiLayerCombatVfx.ApplyUnlitBlock(_reticleDiscMr, _reticleMpb, discAlpha);
 
-        private static void EnsureAssets()
-        {
-            if (_litShader == null) _litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
-            if (_unlitShader == null) _unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
-
-            if (_ringMesh == null) _ringMesh = SanitizeMeshForPbr(BuildHollowRingMesh(0.80f, 48));
-            if (_octagramMesh == null) _octagramMesh = SanitizeMeshForPbr(BuildOctagramMesh(1.0f, 0.44f, 0.045f));
-            if (_helixMesh == null) _helixMesh = SanitizeMeshForPbr(BuildHelixRibbonMesh(1.0f, 1.0f, 2.25f, 0.16f, 56));
-            if (_bladeMesh == null) _bladeMesh = SanitizeMeshForPbr(BuildDiamondSwordBladeMesh());
-            if (_meteorMesh == null) _meteorMesh = SanitizeMeshForPbr(BuildCraggyMeteorMesh(16, 12));
-            if (_shardMesh == null) _shardMesh = SanitizeMeshForPbr(BuildCrystalShardMesh());
-            if (_boltMesh == null) _boltMesh = SanitizeMeshForPbr(BuildZigZagBoltMesh(10, 0.32f, 0.14f));
-            if (_curvedTalonMesh == null) _curvedTalonMesh = SanitizeMeshForPbr(BuildCurvedTalonMesh(10, 8));
-        }
-
-        private static Mesh SanitizeMeshForPbr(Mesh mesh)
-        {
-            if (mesh == null) return null;
-            var verts = mesh.vertices;
-            int n = verts.Length;
-            if (mesh.uv == null || mesh.uv.Length != n)
-            {
-                var uvs = new Vector2[n];
-                for (int i = 0; i < n; i++)
-                {
-                    Vector3 v = verts[i];
-                    uvs[i] = new Vector2(v.x + v.z * 0.5f, v.y + v.z * 0.5f);
-                }
-                mesh.uv = uvs;
-            }
-            var norms = mesh.normals;
-            if (norms == null || norms.Length != n) { mesh.RecalculateNormals(); norms = mesh.normals; }
-            for (int i = 0; i < n; i++)
-            {
-                Vector3 nm = norms[i];
-                norms[i] = (float.IsNaN(nm.x) || float.IsNaN(nm.y) || float.IsNaN(nm.z) || nm.sqrMagnitude < 0.0001f)
-                    ? Vector3.up : nm.normalized;
-            }
-            mesh.normals = norms;
-
-            mesh.RecalculateTangents();
-            var tangs = mesh.tangents;
-            if (tangs == null || tangs.Length != n) tangs = new Vector4[n];
-            for (int i = 0; i < n; i++)
-            {
-                Vector4 tg = tangs[i];
-                float lenSq = tg.x * tg.x + tg.y * tg.y + tg.z * tg.z;
-                if (float.IsNaN(lenSq) || float.IsInfinity(lenSq) || lenSq < 0.0001f)
-                {
-                    Vector3 nm = norms[i];
-                    Vector3 refAxis = Mathf.Abs(nm.y) < 0.9f ? Vector3.up : Vector3.right;
-                    Vector3 ortho = Vector3.Cross(refAxis, nm).normalized;
-                    tangs[i] = new Vector4(ortho.x, ortho.y, ortho.z, 1f);
-                }
-                else
-                {
-                    float inv = 1f / Mathf.Sqrt(lenSq);
-                    tangs[i] = new Vector4(tg.x * inv, tg.y * inv, tg.z * inv, tg.w < 0f ? -1f : 1f);
-                }
-            }
-            mesh.tangents = tangs;
-            mesh.RecalculateBounds();
-            return mesh;
-        }
-
-        private static Material CreateAdditiveMat(Color col, int queue = 3100)
-        {
-            var mat = new Material(_unlitShader);
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
-            if (mat.HasProperty("_Color")) mat.SetColor("_Color", col);
-            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
-            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 2f); // Additive
-            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
-            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", (float)BlendMode.One);
-            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
-            if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", (float)CullMode.Off);
-            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            mat.renderQueue = queue;
-            return mat;
-        }
-
-        private static Material CreateAlphaMat(Color col, int queue = 3050)
-        {
-            var mat = new Material(_unlitShader);
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
-            if (mat.HasProperty("_Color")) mat.SetColor("_Color", col);
-            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
-            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
-            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
-            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
-            if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", (float)CullMode.Off);
-            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            mat.renderQueue = queue;
-            return mat;
-        }
-
-        private static Material CreatePbrMat(Color baseCol, Color emissionCol, PbrSurfaceKind kind, float metallic, float smoothness, float tile = 2f)
-        {
-            var mat = new Material(_litShader);
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseCol);
-            if (mat.HasProperty("_Color")) mat.SetColor("_Color", baseCol);
-            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
-            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
-            if (emissionCol.maxColorComponent > 0.01f)
-            {
-                mat.EnableKeyword("_EMISSION");
-                mat.SetColor("_EmissionColor", emissionCol);
-            }
-            ProceduralPbrTextures.ApplySmartPbr(mat, kind, metallic, smoothness, emissionCol.maxColorComponent > 0.5f, 0.75f, tile);
-            return mat;
-        }
-
-        private static GameObject SpawnMeshPart(string name, Transform parent, Mesh mesh, Material mat, Vector3 localPos, Quaternion localRot, Vector3 localScale)
-        {
-            var go = new GameObject(name);
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = localPos;
-            go.transform.localRotation = localRot;
-            go.transform.localScale = localScale;
-            var mf = go.AddComponent<MeshFilter>();
-            mf.sharedMesh = mesh;
-            var mr = go.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = mat;
-            mr.shadowCastingMode = ShadowCastingMode.Off;
-            mr.receiveShadows = false;
-            return go;
-        }
-
-        private static GameObject SpawnPrimitivePart(string name, Transform parent, PrimitiveType type, Material mat, Vector3 localPos, Quaternion localRot, Vector3 localScale, bool castShadow = false)
-        {
-            var go = GameObject.CreatePrimitive(type);
-            go.name = name;
-            Destroy(go.GetComponent<Collider>());
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = localPos;
-            go.transform.localRotation = localRot;
-            go.transform.localScale = localScale;
-            var mr = go.GetComponent<Renderer>();
-            if (mr != null)
-            {
-                mr.sharedMaterial = mat;
-                mr.shadowCastingMode = castShadow ? ShadowCastingMode.On : ShadowCastingMode.Off;
-            }
-            return go;
-        }
-
-        private static Light SpawnTempLight(Transform parent, Vector3 localPos, Color col, float intensity, float range)
-        {
-            var go = new GameObject("VfxLight");
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = localPos;
-            var l = go.AddComponent<Light>();
-            l.type = LightType.Point;
-            l.color = col;
-            l.intensity = intensity;
-            l.range = range;
-            l.shadows = LightShadows.None;
-            return l;
-        }
-
-        private static void SetMatColor(Material mat, Color c)
-        {
-            if (mat == null) return;
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", c);
-            if (mat.HasProperty("_Color")) mat.SetColor("_Color", c);
+            float dt = Time.deltaTime;
+            _reticleOuter.Rotate(0f, 75f * dt, 0f, Space.Self);
+            _reticleOcta.Rotate(0f, -110f * dt, 0f, Space.Self);
+            _reticleBeacon.Rotate(0f, 140f * dt, 0f, Space.Self);
         }
 
         private static Vector3 SnapToGround(Vector3 pos, float fallbackY)
@@ -262,8 +224,10 @@ namespace Shaderwing
             Vector3 desired = origin + flatDir * defaultRange;
             ProceduralEnemy best = null;
             float bestScore = float.MaxValue;
-            foreach (var e in ProceduralEnemy.ActiveEnemies)
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = 0; i < enemies.Count; i++)
             {
+                var e = enemies[i];
                 if (e == null || e.IsDead) continue;
                 Vector3 toE = Vector3.ProjectOnPlane(e.transform.position - origin, Vector3.up);
                 float dist = toE.magnitude;
@@ -282,18 +246,17 @@ namespace Shaderwing
             return SnapToGround(target, origin.y);
         }
 
-        // =================================================================================================
-        // 1B (NÂNG CẤP). HỆ KIẾM THÁNH: NGŨ ẢNH TRẢM TRẬN
-        // Từ chỗ đang đứng tách ra 5 Ảo Ảnh chạy chém quanh 5 đỉnh ngôi sao 5 cánh,
-        // rơi vào trạng thái MIỄN CHỌN LÀM MỤC TIÊU (Untargetable), xong trở về đúng vị trí bắt đầu!
-        // =================================================================================================
+        #endregion
+
+        #region 1B. HỆ KIẾM THÁNH: NGŨ ẢNH TRẢM TRẬN (Pooled + MPB)
+
         public Coroutine CastFiveShadowUntargetableSlash(
             Transform casterRoot,
             GameObject casterVisualRoot,
             PlayerStats stats,
             Vector3 exactCenter,
             float dmgMult,
-            System.Action onFinished)
+            Action onFinished)
         {
             EnsureAssets();
             Vector3 startPos = casterRoot != null ? casterRoot.position : exactCenter;
@@ -308,138 +271,104 @@ namespace Shaderwing
             Vector3 startPos,
             Vector3 center,
             float dmgMult,
-            System.Action onFinished)
+            Action onFinished)
         {
-            // Bật trạng thái Miễn Chọn Làm Mục Tiêu & ẩn thân nhân vật thật
+            _pendingUntargetableCaster = casterRoot;
+            _pendingCasterStartPos = startPos;
+            _pendingCasterVisual = casterVisualRoot;
+            _pendingCasterStats = stats;
+            _pendingFinishCallback = onFinished;
+
             if (stats != null) stats.isUntargetable = true;
             if (casterVisualRoot != null) casterVisualRoot.SetActive(false);
 
-            var root = new GameObject("VFX_NguAnhTramTran");
-            root.transform.position = center;
-            var mats = new List<Material>();
+            var rig = RentRig<FiveShadowRig>(PoolKeyFiveShadow, center, Quaternion.identity, _fiveShadowFactory);
+            if (rig == null)
+            {
+                if (casterRoot != null) casterRoot.position = startPos;
+                if (casterVisualRoot != null) casterVisualRoot.SetActive(true);
+                if (stats != null) stats.isUntargetable = false;
+                ClearPendingCasterRestore();
+                onFinished?.Invoke();
+                yield break;
+            }
 
             bool isRedBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
-            Color cyanGlow = isRedBlade ? new Color(0.98f, 0.14f, 0.08f, 0.96f) : new Color(0.26f, 0.86f, 1.0f, 0.95f);
-            Color iceWhite = isRedBlade ? new Color(1.0f, 0.84f, 0.24f, 0.98f) : new Color(0.92f, 0.99f, 1.0f, 0.98f);
-            Color royalBlue = isRedBlade ? new Color(0.82f, 0.06f, 0.10f, 0.94f) : new Color(0.24f, 0.48f, 1.0f, 0.92f);
+            Color cyanGlow = isRedBlade ? new Color(0.96f, 0.16f, 0.08f) : new Color(0.24f, 0.84f, 1.0f);
+            Color iceWhite = isRedBlade ? new Color(1.0f, 0.84f, 0.28f) : new Color(0.88f, 0.98f, 1.0f);
+            Color royalBlue = isRedBlade ? new Color(0.82f, 0.08f, 0.12f) : new Color(0.26f, 0.48f, 0.98f);
+            Color returnCol = isRedBlade ? new Color(1.0f, 0.36f, 0.12f) : new Color(0.40f, 0.92f, 1.0f);
 
-            var matRing = CreateAdditiveMat(cyanGlow, 3100); mats.Add(matRing);
-            var matOcta = CreateAdditiveMat(iceWhite, 3108); mats.Add(matOcta);
-            var matReturnMark = CreateAdditiveMat(isRedBlade ? new Color(1.0f, 0.34f, 0.10f, 0.92f) : new Color(0.42f, 0.94f, 1.0f, 0.90f), 3112); mats.Add(matReturnMark);
-            var matSlashLine = CreateAdditiveMat(isRedBlade ? new Color(1.0f, 0.22f, 0.08f, 0.96f) : new Color(0.55f, 0.95f, 1.0f, 0.96f), 3125); mats.Add(matSlashLine);
-            var matSlashCore = CreateAdditiveMat(iceWhite, 3132); mats.Add(matSlashCore);
-            var matShadowBody = CreateAdditiveMat(isRedBlade ? new Color(0.92f, 0.12f, 0.08f, 0.88f) : new Color(0.32f, 0.82f, 1.0f, 0.86f), 3118); mats.Add(matShadowBody);
-            var matShadowSword = CreateAdditiveMat(iceWhite, 3122); mats.Add(matShadowSword);
-            var matWave1 = CreateAdditiveMat(iceWhite, 3136); mats.Add(matWave1);
-            var matWave2 = CreateAdditiveMat(royalBlue, 3138); mats.Add(matWave2);
-
-            // Ấn Ký Trở Về tại đúng vị trí bắt đầu của nhân vật
+            const float radius = 8.4f;
             Vector3 localStart = startPos - center;
-            var returnRing = SpawnMeshPart("ReturnMarkRing", root.transform, _ringMesh, matReturnMark, localStart + new Vector3(0f, 0.18f, 0f), Quaternion.identity, Vector3.one * 1.9f);
-            var returnOcta = SpawnMeshPart("ReturnMarkOcta", root.transform, _octagramMesh, matReturnMark, localStart + new Vector3(0f, 0.22f, 0f), Quaternion.identity, Vector3.one * 1.6f);
+            rig.Prepare(localStart, radius, cyanGlow, iceWhite, royalBlue, returnCol);
 
-            float radius = 8.4f;
-            var outerRing = SpawnMeshPart("StarOuterRing", root.transform, _ringMesh, matRing, new Vector3(0f, 0.16f, 0f), Quaternion.identity, Vector3.one * 0.5f);
-            var innerOcta = SpawnMeshPart("StarInnerOcta", root.transform, _octagramMesh, matOcta, new Vector3(0f, 0.20f, 0f), Quaternion.identity, Vector3.one * 0.4f);
-            var light = SpawnTempLight(root.transform, new Vector3(0f, 2.8f, 0f), isRedBlade ? new Color(1.0f, 0.24f, 0.08f) : new Color(0.32f, 0.86f, 1.0f), 18f, 28f);
-
-            // 5 đỉnh ngôi sao 5 cánh quanh tâm
-            Vector3[] starPts = new Vector3[5];
-            for (int i = 0; i < 5; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 5f - Mathf.PI * 0.5f;
-                starPts[i] = new Vector3(Mathf.Cos(ang) * radius, 0f, Mathf.Sin(ang) * radius);
-            }
-
-            // Tách 5 Ảo Ảnh Kiếm Khách 3D xuất phát từ chính chỗ nhân vật đang đứng!
-            var clones = new List<Transform>(5);
-            for (int i = 0; i < 5; i++)
-            {
-                var clone = BuildSwordShadowClone($"SwordClone_{i}", root.transform, matShadowBody, matShadowSword);
-                clone.transform.localPosition = localStart;
-                Vector3 outDir = starPts[i] - localStart;
-                if (outDir.sqrMagnitude > 0.01f)
-                    clone.transform.localRotation = Quaternion.LookRotation(outDir.normalized, Vector3.up);
-                clones.Add(clone.transform);
-            }
-
-            // === GIAI ĐOẠN 1: TÁCH 5 ẢO ẢNH TỪ CHỖ ĐỨNG BUNG TỎA RA 5 ĐỈNH NGÔI SAO (0.24s) ===
-            float splitDur = 0.24f;
+            // === GIAI ĐOẠN 1: TÁCH 5 ẢO ẢNH BUNG TỎA RA 5 ĐỈNH NGÔI SAO (0.24s) ===
+            const float splitDur = 0.24f;
             for (float t = 0f; t < splitDur; t += Time.deltaTime)
             {
+                float dt = Time.deltaTime;
                 float u = Mathf.Clamp01(t / splitDur);
                 float ease = 1f - Mathf.Pow(1f - u, 3f);
-                outerRing.transform.localScale = Vector3.one * Mathf.Lerp(0.8f, radius + 0.8f, ease);
-                innerOcta.transform.localScale = Vector3.one * Mathf.Lerp(0.6f, radius * 0.85f, ease);
-                outerRing.transform.Rotate(0f, 140f * Time.deltaTime, 0f);
-                innerOcta.transform.Rotate(0f, -170f * Time.deltaTime, 0f);
-                returnRing.transform.Rotate(0f, -160f * Time.deltaTime, 0f);
-                returnOcta.transform.Rotate(0f, 200f * Time.deltaTime, 0f);
+
+                rig.OuterRing.localScale = new Vector3(Mathf.Lerp(0.8f, radius + 0.8f, ease), 0.45f, Mathf.Lerp(0.8f, radius + 0.8f, ease));
+                rig.InnerOcta.localScale = Vector3.one * Mathf.Lerp(0.6f, radius * 0.86f, ease);
+                rig.OuterRing.Rotate(0f, 140f * dt, 0f, Space.Self);
+                rig.InnerOcta.Rotate(0f, -170f * dt, 0f, Space.Self);
+                rig.ReturnRing.Rotate(0f, -160f * dt, 0f, Space.Self);
+                rig.ReturnOcta.Rotate(0f, 200f * dt, 0f, Space.Self);
 
                 for (int i = 0; i < 5; i++)
-                {
-                    clones[i].localPosition = Vector3.Lerp(localStart, starPts[i], ease);
-                }
+                    rig.Clones[i].localPosition = Vector3.Lerp(localStart, rig.StarPts[i], ease);
 
-                // Khóa chậm & gom nhẹ quái vào vùng sao 5 cánh
-                foreach (var e in ProceduralEnemy.ActiveEnemies)
+                var enemies = ProceduralEnemy.ActiveEnemies;
+                for (int i = enemies.Count - 1; i >= 0; i--)
                 {
+                    var e = enemies[i];
                     if (e == null || e.IsDead) continue;
                     Vector3 delta = Vector3.ProjectOnPlane(center - e.transform.position, Vector3.up);
-                    if (delta.magnitude <= radius + 1.5f)
+                    float mag = delta.magnitude;
+                    if (mag <= radius + 1.5f)
                     {
-                        if (delta.magnitude > 1.5f) e.transform.position += delta.normalized * (6.5f * Time.deltaTime);
+                        if (mag > 1.5f) e.transform.position += delta.normalized * (6.5f * dt);
                         e.ApplyStun(0.40f);
                     }
                 }
                 yield return null;
             }
 
-            // === GIAI ĐOẠN 2: CẢ 5 ẢO ẢNH ĐỒNG LOẠT CHẠY QUANH 5 ĐỈNH NGÔI SAO 5 CÁNH & CHÉM LIÊN HOÀN (0.72s) ===
-            int[] starOrder = { 0, 2, 4, 1, 3, 0 };
+            // === GIAI ĐOẠN 2: 5 ẢO ẢNH CHẠY VẼ NGÔI SAO 5 CÁNH & CHÉM LIÊN HOÀN ===
             for (int step = 0; step < 5; step++)
             {
-                Vector3 a = starPts[starOrder[step]] + Vector3.up * 1.15f;
-                Vector3 b = starPts[starOrder[step + 1]] + Vector3.up * 1.15f;
-                Vector3 segDir = b - a;
-                float segLen = segDir.magnitude;
-                Quaternion segRot = Quaternion.LookRotation(segDir.normalized, Vector3.up);
+                rig.ActivateStarEdgeBeam(step, cyanGlow, iceWhite);
 
-                // Vệt kiếm khí 2 lớp sắc nét vẽ cạnh Ngôi Sao 5 Cánh
-                var beamHolder = new GameObject($"StarSlash_{step}");
-                beamHolder.transform.SetParent(root.transform, false);
-                beamHolder.transform.localPosition = (a + b) * 0.5f;
-                beamHolder.transform.localRotation = segRot;
-                SpawnPrimitivePart("SlashOuter", beamHolder.transform, PrimitiveType.Cube, matSlashLine, Vector3.zero, Quaternion.identity, new Vector3(0.42f, 0.14f, segLen));
-                SpawnPrimitivePart("SlashCore", beamHolder.transform, PrimitiveType.Cube, matSlashCore, Vector3.zero, Quaternion.identity, new Vector3(0.16f, 0.22f, segLen));
-                SpawnMeshPart("SlashArc", beamHolder.transform, _bladeMesh, matSlashLine, new Vector3(0f, 0f, -segLen * 0.5f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.85f, segLen, 0.28f));
-
-                // Cả 5 ảo ảnh cùng xoay chạy sang đỉnh kế tiếp trên quỹ đạo ngôi sao!
-                float dashTime = 0.13f;
-                for (float dt = 0f; dt < dashTime; dt += Time.deltaTime)
+                const float dashTime = 0.13f;
+                for (float dtAcc = 0f; dtAcc < dashTime; dtAcc += Time.deltaTime)
                 {
-                    float u = Mathf.Clamp01(dt / dashTime);
+                    float dt = Time.deltaTime;
+                    float u = Mathf.Clamp01(dtAcc / dashTime);
                     for (int c = 0; c < 5; c++)
                     {
                         int fromIdx = (c + step * 2) % 5;
                         int toIdx = (fromIdx + 2) % 5;
-                        Vector3 pFrom = starPts[fromIdx];
-                        Vector3 pTo = starPts[toIdx];
-                        clones[c].localPosition = Vector3.Lerp(pFrom, pTo, u);
+                        Vector3 pFrom = rig.StarPts[fromIdx];
+                        Vector3 pTo = rig.StarPts[toIdx];
+                        rig.Clones[c].localPosition = Vector3.Lerp(pFrom, pTo, u);
                         Vector3 dRun = pTo - pFrom;
                         if (dRun.sqrMagnitude > 0.01f)
-                            clones[c].localRotation = Quaternion.LookRotation(dRun.normalized, Vector3.up);
+                            rig.Clones[c].localRotation = Quaternion.LookRotation(dRun.normalized, Vector3.up);
                     }
-                    outerRing.transform.Rotate(0f, 165f * Time.deltaTime, 0f);
-                    innerOcta.transform.Rotate(0f, -210f * Time.deltaTime, 0f);
-                    returnRing.transform.Rotate(0f, -160f * Time.deltaTime, 0f);
+                    rig.OuterRing.Rotate(0f, 165f * dt, 0f, Space.Self);
+                    rig.InnerOcta.Rotate(0f, -210f * dt, 0f, Space.Self);
+                    rig.ReturnRing.Rotate(0f, -160f * dt, 0f, Space.Self);
                     yield return null;
                 }
 
-                // Mỗi nhịp chém mồi gây sát thương + khắc Kiếm Ấn (nhường sát thương tối thượng cho nhát chém cuối của Bóng Kiếm Thánh!)
-                light.intensity = 44f;
-                foreach (var e in ProceduralEnemy.ActiveEnemies)
+                rig.SetLightIntensity(18f);
+                var enemies = ProceduralEnemy.ActiveEnemies;
+                for (int i = enemies.Count - 1; i >= 0; i--)
                 {
+                    var e = enemies[i];
                     if (e == null || e.IsDead) continue;
                     if (Vector3.Distance(e.transform.position, center) <= radius + 1.3f)
                     {
@@ -450,153 +379,107 @@ namespace Shaderwing
                 }
             }
 
-            // === GIAI ĐOẠN 3: 5 ẢO ẢNH HỘI TỤ -> HỢP THỂ THÀNH 1 BÓNG KIẾM THÁNH KHỔNG LỒ CHÉM PHÁT KẾT LIỄU! ===
-            Vector3[] convergeFrom = new Vector3[5];
-            for (int i = 0; i < 5; i++) convergeFrom[i] = clones[i].localPosition;
-
-            float convDur = 0.14f;
+            // === GIAI ĐOẠN 3: HỘI TỤ 5 ẢO ẢNH -> BÓNG ĐẠI KIẾM THÁNH CHÉM CHÉO KẾT LIỄU ===
+            for (int i = 0; i < 5; i++) rig.ConvergeFrom[i] = rig.Clones[i].localPosition;
+            const float convDur = 0.14f;
             for (float t = 0f; t < convDur; t += Time.deltaTime)
             {
                 float u = Mathf.Clamp01(t / convDur);
                 float ease = u * u;
                 for (int i = 0; i < 5; i++)
                 {
-                    clones[i].localPosition = Vector3.Lerp(convergeFrom[i], Vector3.zero, ease);
-                    Vector3 toC = Vector3.zero - convergeFrom[i];
-                    if (toC.sqrMagnitude > 0.01f) clones[i].localRotation = Quaternion.LookRotation(toC.normalized, Vector3.up);
+                    rig.Clones[i].localPosition = Vector3.Lerp(rig.ConvergeFrom[i], Vector3.zero, ease);
+                    Vector3 toC = -rig.ConvergeFrom[i];
+                    if (toC.sqrMagnitude > 0.01f) rig.Clones[i].localRotation = Quaternion.LookRotation(toC.normalized, Vector3.up);
                 }
                 yield return null;
             }
-            for (int i = 0; i < 5; i++) clones[i].gameObject.SetActive(false);
+            for (int i = 0; i < 5; i++) rig.Clones[i].gameObject.SetActive(false);
 
-            // Hiện Bóng Kiếm Thánh Khổng Lồ (scale 4.6x, cầm Đại Kiếm ánh sáng 11m!) đứng sừng sững sau tâm ngắm hướng về mục tiêu
             Vector3 finDir = Vector3.ProjectOnPlane(center - startPos, Vector3.up);
             if (finDir.sqrMagnitude < 0.01f) finDir = Vector3.forward;
             finDir.Normalize();
             Quaternion finRot = Quaternion.LookRotation(finDir, Vector3.up);
 
-            var giantShadow = BuildGiantFinisherShadow("GiantSwordSaintShadow", root.transform, matShadowBody, matShadowSword, out Transform giantArmPivot);
-            giantShadow.transform.localPosition = -finDir * 4.2f;
-            giantShadow.transform.localRotation = finRot;
-            giantShadow.transform.localScale = Vector3.one * 0.2f;
+            rig.GiantShadow.gameObject.SetActive(true);
+            rig.GiantShadow.localPosition = -finDir * 4.2f;
+            rig.GiantShadow.localRotation = finRot;
+            rig.GiantShadow.localScale = Vector3.one * 0.2f;
 
-            // Nhịp 2 tay giơ Đại Kiếm chếch lên vai phải lấy đà chém chéo (0.20s)
-            float raiseDur = 0.20f;
             Quaternion poseReady = Quaternion.Euler(-46f, 66f, -38f);
             Quaternion poseFinish = Quaternion.Euler(26f, -72f, -38f);
+            const float raiseDur = 0.20f;
             for (float t = 0f; t < raiseDur; t += Time.deltaTime)
             {
                 float u = Mathf.Clamp01(t / raiseDur);
                 float ease = 1f - Mathf.Pow(1f - u, 3f);
-                giantShadow.transform.localScale = Vector3.one * Mathf.Lerp(0.4f, 4.6f, ease);
-                giantArmPivot.localRotation = Quaternion.Slerp(Quaternion.Euler(-15f, 20f, -20f), poseReady, ease);
-                light.intensity = Mathf.Lerp(44f, 75f, ease);
+                rig.GiantShadow.localScale = Vector3.one * Mathf.Lerp(0.4f, 4.6f, ease);
+                rig.GiantArmPivot.localRotation = Quaternion.Slerp(Quaternion.Euler(-15f, 20f, -20f), poseReady, ease);
+                rig.SetLightIntensity(Mathf.Lerp(18f, 24f, ease));
                 yield return null;
             }
 
-            // Nhịp 2 TAY VUNG CHÉM CHÉO 1 PHÁT DUY NHẤT XÉ TOẠC NGÔI SAO 5 CÁNH! (0.13s)
-            float slashDownDur = 0.13f;
             Quaternion diagSlashRot = finRot * Quaternion.Euler(0f, 34f, -36f);
-            var slashArcCore = SpawnPrimitivePart("FinisherDiagSlashCore", root.transform, PrimitiveType.Cube, matSlashCore,
-                new Vector3(0f, 3.2f, 0f), diagSlashRot, new Vector3(0.4f, 0.35f, 1.5f));
-            var slashArcOuter = SpawnMeshPart("FinisherDiagSlashOuter", root.transform, _bladeMesh, matSlashLine,
-                new Vector3(0f, 3.2f, 0f), diagSlashRot * Quaternion.Euler(90f, 0f, 0f), new Vector3(1.6f, 1.0f, 0.45f));
+            rig.SlashArcCore.gameObject.SetActive(true);
+            rig.SlashArcOuter.gameObject.SetActive(true);
+            rig.SlashArcCore.localRotation = diagSlashRot * Quaternion.Euler(-90f, 0f, 0f);
+            rig.SlashArcOuter.localRotation = diagSlashRot * Quaternion.Euler(90f, 0f, 0f);
 
+            const float slashDownDur = 0.13f;
             for (float t = 0f; t < slashDownDur; t += Time.deltaTime)
             {
                 float u = Mathf.Clamp01(t / slashDownDur);
                 float slam = u * u * u;
-                giantArmPivot.localRotation = Quaternion.Slerp(poseReady, poseFinish, slam);
+                rig.GiantArmPivot.localRotation = Quaternion.Slerp(poseReady, poseFinish, slam);
                 float curLen = Mathf.Lerp(2f, 22.5f, slam);
-                slashArcCore.transform.localScale = new Vector3(Mathf.Lerp(0.5f, 1.45f, slam), 0.35f, curLen);
-                slashArcOuter.transform.localPosition = new Vector3(0f, 3.2f, 0f) - (diagSlashRot * Vector3.forward) * (curLen * 0.5f);
-                slashArcOuter.transform.localScale = new Vector3(Mathf.Lerp(1.2f, 3.8f, slam), curLen, 0.55f);
+                rig.SlashArcCore.localPosition = new Vector3(0f, 3.2f, 0f) + (diagSlashRot * Vector3.forward) * (curLen * 0.5f);
+                rig.SlashArcCore.localScale = new Vector3(Mathf.Lerp(0.5f, 1.45f, slam), curLen, 0.35f);
+                rig.SlashArcOuter.localPosition = new Vector3(0f, 3.2f, 0f) - (diagSlashRot * Vector3.forward) * (curLen * 0.5f);
+                rig.SlashArcOuter.localScale = new Vector3(Mathf.Lerp(1.2f, 3.8f, slam), curLen, 0.55f);
                 yield return null;
             }
 
-            // Vụ nổ kiếm khí từ nhát chém chéo KẾT LIỄU — PHÁT DAME TO NHẤT của toàn bộ chiêu Ngũ Ảnh Trảm!
-            light.intensity = 92f;
-            light.range = 38f;
-            foreach (var e in ProceduralEnemy.ActiveEnemies)
+            // Vụ nổ kiếm khí kết liễu
+            rig.TriggerFinisherDetonation(finRot, cyanGlow, iceWhite, royalBlue);
+            var hitList = ProceduralEnemy.ActiveEnemies;
+            for (int i = hitList.Count - 1; i >= 0; i--)
             {
+                var e = hitList[i];
                 if (e == null || e.IsDead) continue;
                 if (Vector3.Distance(e.transform.position, center) <= radius + 2.6f)
                 {
-                    e.TakeDamage(215f * dmgMult, false, true);
+                    e.TakeDamage(185f * dmgMult, false, true);
                     e.ApplyStun(1.85f);
                     e.ApplySwordMark(5.5f, 20f * dmgMult, 2);
                 }
             }
 
-            Quaternion groundDiagRot = finRot * Quaternion.Euler(0f, 34f, 0f);
-            var groundCleaver = SpawnPrimitivePart("GroundSwordCleave", root.transform, PrimitiveType.Cube, matSlashCore,
-                new Vector3(0f, 0.26f, 0f), groundDiagRot, new Vector3(1.45f, 0.22f, 20.5f));
-            var groundCleaverGlow = SpawnPrimitivePart("GroundSwordCleaveGlow", root.transform, PrimitiveType.Cube, matSlashLine,
-                new Vector3(0f, 0.20f, 0f), groundDiagRot, new Vector3(3.30f, 0.16f, 21.5f));
-            var wave1 = SpawnMeshPart("StarWave1", root.transform, _ringMesh, matWave1, new Vector3(0f, 0.50f, 0f), Quaternion.identity, Vector3.one * 1.5f);
-            var wave2 = SpawnMeshPart("StarWave2", root.transform, _ringMesh, matWave2, new Vector3(0f, 1.15f, 0f), Quaternion.identity, Vector3.one * 1.2f);
-
-            var shards = new List<(Transform tr, Vector3 vel)>(16);
-            for (int i = 0; i < 16; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 16f;
-                Vector3 v = new Vector3(Mathf.Cos(ang), Random.Range(0.75f, 1.65f), Mathf.Sin(ang)).normalized * Random.Range(11f, 19f);
-                var sh = SpawnMeshPart($"StarShard_{i}", root.transform, _shardMesh, matSlashLine, Vector3.up * 1.0f, Quaternion.LookRotation(v), new Vector3(0.34f, 0.34f, 1.95f));
-                shards.Add((sh.transform, v));
-            }
-
-            // === GIAI ĐOẠN 4: BÓNG KHỔNG LỒ TAN THÀNH TIA SÁNG -> HIỆN HÌNH NHÂN VẬT VỀ CHỖ CŨ & THOÁT MIỄN CHỌN ===
-            float returnDur = 0.24f;
+            // === GIAI ĐOẠN 4: HIỆN HÌNH NHÂN VẬT VỀ CHỖ CŨ & TIÊU BIẾN ĐA LỚP ===
+            const float returnDur = 0.24f;
+            const float p3Dur = 0.78f;
             bool restoredCaster = false;
-            float p3Dur = 0.78f;
             for (float t = 0f; t < p3Dur; t += Time.deltaTime)
             {
+                float dt = Time.deltaTime;
                 float u = Mathf.Clamp01(t / p3Dur);
-                float ease = 1f - Mathf.Pow(1f - u, 3f);
-                float a = 1f - u;
-
                 if (t < returnDur)
                 {
                     float ru = Mathf.Clamp01(t / returnDur);
-                    giantShadow.transform.localScale = Vector3.one * Mathf.Lerp(4.6f, 0.2f, ru * ru);
-                    giantShadow.transform.localPosition = Vector3.Lerp(-finDir * 4.2f, localStart, ru * ru);
+                    rig.GiantShadow.localScale = Vector3.one * Mathf.Lerp(4.6f, 0.2f, ru * ru);
+                    rig.GiantShadow.localPosition = Vector3.Lerp(-finDir * 4.2f, localStart, ru * ru);
                 }
                 else if (!restoredCaster)
                 {
                     restoredCaster = true;
-                    giantShadow.SetActive(false);
+                    rig.GiantShadow.gameObject.SetActive(false);
                     if (casterRoot != null) casterRoot.position = startPos;
                     if (casterVisualRoot != null) casterVisualRoot.SetActive(true);
                     if (stats != null) stats.isUntargetable = false;
+                    ClearPendingCasterRestore();
                     onFinished?.Invoke();
                 }
 
-                wave1.transform.localScale = Vector3.one * Mathf.Lerp(1.5f, 16.5f, ease);
-                wave2.transform.localScale = Vector3.one * Mathf.Lerp(1.2f, 13.5f, ease);
-                slashArcCore.transform.localScale = new Vector3(Mathf.Lerp(1.45f, 0.08f, u), 0.35f * a, 22.5f);
-                slashArcOuter.transform.localScale = new Vector3(Mathf.Lerp(3.8f, 0.15f, u), 22.5f, 0.55f * a);
-                groundCleaver.transform.localScale = new Vector3(Mathf.Lerp(1.45f, 0.1f, u), 0.22f, 20.5f);
-                groundCleaverGlow.transform.localScale = new Vector3(Mathf.Lerp(3.30f, 0.2f, u), 0.16f, 21.5f);
-
-                for (int i = 0; i < shards.Count; i++)
-                {
-                    var s = shards[i];
-                    s.vel += Vector3.down * 25f * Time.deltaTime;
-                    s.tr.localPosition += s.vel * Time.deltaTime;
-                    s.tr.localScale = Vector3.Lerp(new Vector3(0.34f, 0.34f, 1.95f), Vector3.zero, u);
-                    shards[i] = s;
-                }
-
-                SetMatColor(matWave1, new Color(iceWhite.r, iceWhite.g, iceWhite.b, 0.98f * a));
-                SetMatColor(matWave2, new Color(royalBlue.r, royalBlue.g, royalBlue.b, 0.92f * a));
-                SetMatColor(matSlashLine, new Color(0.55f, 0.95f, 1f, 0.96f * a));
-                SetMatColor(matSlashCore, new Color(iceWhite.r, iceWhite.g, iceWhite.b, 0.98f * a));
-                SetMatColor(matRing, new Color(cyanGlow.r, cyanGlow.g, cyanGlow.b, 0.95f * a));
-                SetMatColor(matOcta, new Color(iceWhite.r, iceWhite.g, iceWhite.b, 0.98f * a));
-                SetMatColor(matReturnMark, new Color(0.42f, 0.94f, 1f, 0.90f * a));
-                SetMatColor(matShadowBody, new Color(0.32f, 0.82f, 1f, 0.86f * a));
-                light.intensity = 92f * a * a;
-                outerRing.transform.Rotate(0f, 90f * Time.deltaTime, 0f);
+                rig.TickFinisherDissipation(u, dt, cyanGlow, iceWhite, royalBlue, returnCol);
                 yield return null;
             }
 
@@ -605,61 +488,17 @@ namespace Shaderwing
                 if (casterRoot != null) casterRoot.position = startPos;
                 if (casterVisualRoot != null) casterVisualRoot.SetActive(true);
                 if (stats != null) stats.isUntargetable = false;
+                ClearPendingCasterRestore();
                 onFinished?.Invoke();
             }
 
-            CleanupVfx(root, mats);
+            ReturnRig(PoolKeyFiveShadow, rig.gameObject);
         }
 
-        private GameObject BuildGiantFinisherShadow(string name, Transform parent, Material bodyMat, Material swordMat, out Transform armPivot)
-        {
-            var giant = new GameObject(name);
-            giant.transform.SetParent(parent, false);
+        #endregion
 
-            // Thân hình Bóng Kiếm Thánh oai vệ (khi scale 4.6x sẽ cao ~9.5m sừng sững!)
-            SpawnPrimitivePart("Torso", giant.transform, PrimitiveType.Cube, bodyMat, new Vector3(0f, 1.32f, 0f), Quaternion.identity, new Vector3(0.68f, 0.92f, 0.38f));
-            SpawnPrimitivePart("ShoulderL", giant.transform, PrimitiveType.Cube, swordMat, new Vector3(-0.46f, 1.72f, 0f), Quaternion.Euler(0f, 0f, 16f), new Vector3(0.32f, 0.22f, 0.42f));
-            SpawnPrimitivePart("ShoulderR", giant.transform, PrimitiveType.Cube, swordMat, new Vector3(0.46f, 1.72f, 0f), Quaternion.Euler(0f, 0f, -16f), new Vector3(0.32f, 0.22f, 0.42f));
-            SpawnPrimitivePart("Head", giant.transform, PrimitiveType.Cube, bodyMat, new Vector3(0f, 2.02f, 0f), Quaternion.identity, new Vector3(0.46f, 0.46f, 0.46f));
-            SpawnPrimitivePart("Cape", giant.transform, PrimitiveType.Cube, bodyMat, new Vector3(0f, 1.15f, -0.26f), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.86f, 1.35f, 0.10f));
-            SpawnPrimitivePart("LegL", giant.transform, PrimitiveType.Cube, bodyMat, new Vector3(-0.22f, 0.48f, -0.10f), Quaternion.Euler(-14f, 0f, 0f), new Vector3(0.26f, 0.90f, 0.28f));
-            SpawnPrimitivePart("LegR", giant.transform, PrimitiveType.Cube, bodyMat, new Vector3(0.22f, 0.48f, 0.14f), Quaternion.Euler(18f, 0f, 0f), new Vector3(0.26f, 0.90f, 0.28f));
+        #region 1A. HỆ KIẾM THÁNH: THIÊN KIẾM GIÁNG THẾ (Pooled + PBR + MPB)
 
-            // Trục trung tâm ngực cho CẢ 2 TAY cùng nắm chặt chuôi thanh Đại Kiếm Ánh Sáng vung chém chéo!
-            var pivotObj = new GameObject("GiantTwoHandSwordPivot");
-            pivotObj.transform.SetParent(giant.transform, false);
-            pivotObj.transform.localPosition = new Vector3(0f, 1.56f, 0.14f);
-            armPivot = pivotObj.transform;
-
-            // 2 cánh tay vươn chụm về phía trước cùng giữ chuôi kiếm
-            SpawnPrimitivePart("ArmR", armPivot, PrimitiveType.Cube, bodyMat, new Vector3(0.24f, -0.06f, 0.42f), Quaternion.Euler(74f, -24f, 0f), new Vector3(0.20f, 0.82f, 0.20f));
-            SpawnPrimitivePart("ArmL", armPivot, PrimitiveType.Cube, bodyMat, new Vector3(-0.24f, -0.06f, 0.42f), Quaternion.Euler(74f, 24f, 0f), new Vector3(0.20f, 0.82f, 0.20f));
-            // Chuôi kiếm + Chắn tay + Lưỡi Đại Kiếm Ánh Sáng dài ~13m khi scale 4.6x
-            SpawnPrimitivePart("GiantHilt", armPivot, PrimitiveType.Cylinder, bodyMat, new Vector3(0f, -0.08f, 0.72f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.11f, 0.34f, 0.11f));
-            SpawnPrimitivePart("GiantGuard", armPivot, PrimitiveType.Cube, swordMat, new Vector3(0f, -0.08f, 0.96f), Quaternion.identity, new Vector3(0.76f, 0.14f, 0.18f));
-            SpawnMeshPart("GiantFinisherBlade", armPivot, _bladeMesh, swordMat, new Vector3(0f, -0.08f, 3.85f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(0.42f, 2.90f, 0.18f));
-
-            return giant;
-        }
-
-        private GameObject BuildSwordShadowClone(string name, Transform parent, Material bodyMat, Material swordMat)
-        {
-            var clone = new GameObject(name);
-            clone.transform.SetParent(parent, false);
-            // Dáng kiếm khách ánh sáng 3D (đầu + thân + 2 chân bước tấn công + tay vung kiếm phát sáng)
-            SpawnPrimitivePart("Torso", clone.transform, PrimitiveType.Cube, bodyMat, new Vector3(0f, 1.25f, 0f), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.56f, 0.78f, 0.32f));
-            SpawnPrimitivePart("Head", clone.transform, PrimitiveType.Cube, bodyMat, new Vector3(0f, 1.85f, 0.08f), Quaternion.identity, new Vector3(0.42f, 0.42f, 0.42f));
-            SpawnPrimitivePart("LegL", clone.transform, PrimitiveType.Cube, bodyMat, new Vector3(-0.18f, 0.48f, -0.15f), Quaternion.Euler(-22f, 0f, 0f), new Vector3(0.22f, 0.78f, 0.24f));
-            SpawnPrimitivePart("LegR", clone.transform, PrimitiveType.Cube, bodyMat, new Vector3(0.18f, 0.48f, 0.18f), Quaternion.Euler(24f, 0f, 0f), new Vector3(0.22f, 0.78f, 0.24f));
-            SpawnPrimitivePart("ArmR", clone.transform, PrimitiveType.Cube, bodyMat, new Vector3(0.42f, 1.35f, 0.22f), Quaternion.Euler(-55f, 0f, -15f), new Vector3(0.18f, 0.68f, 0.18f));
-            // Lưỡi kiếm ánh sáng vươn ra trước
-            SpawnMeshPart("CloneSword", clone.transform, _bladeMesh, swordMat, new Vector3(0.45f, 1.25f, 2.35f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(0.26f, 2.25f, 0.12f));
-            return clone;
-        }
-
-        // =================================================================================================
-        // 1A. HỆ KIẾM THÁNH: THIÊN KIẾM GIÁNG THẾ (VẪN GIỮ SẴN ĐỂ CHUYỂN ĐỔI NHANH KHI CẦN)
-        // =================================================================================================
         public Coroutine CastHeavenlySwordDescent(Vector3 exactCenter, float dmgMult)
         {
             EnsureAssets();
@@ -669,128 +508,52 @@ namespace Shaderwing
 
         private IEnumerator HeavenlySwordRoutine(Vector3 center, float dmgMult)
         {
-            var root = new GameObject("VFX_ThienKiemGiangThe");
-            root.transform.position = center;
-            var createdMats = new List<Material>();
+            var rig = RentRig<HeavenlySwordRig>(PoolKeyHeavenlySword, center, Quaternion.identity, _heavenlySwordFactory);
+            if (rig == null) yield break;
 
-            // --- Vật liệu sắc nét nhiều lớp ---
-            Color cyanGlow = new Color(0.28f, 0.85f, 1.0f, 0.92f);
-            Color iceWhite = new Color(0.88f, 0.98f, 1.0f, 0.95f);
-            Color goldTrim = new Color(1.0f, 0.84f, 0.30f, 1.0f);
+            bool redBlade = RedLootInventory.HasEquippedRedWeapon(HeroClass.KiemThanh);
+            Color cyanGlow = redBlade ? new Color(0.96f, 0.16f, 0.08f) : new Color(0.26f, 0.85f, 1.0f);
+            Color iceWhite = redBlade ? new Color(1.0f, 0.86f, 0.34f) : new Color(0.88f, 0.98f, 1.0f);
+            rig.Prepare(cyanGlow, iceWhite);
 
-            var matOuterRing = CreateAdditiveMat(cyanGlow, 3100); createdMats.Add(matOuterRing);
-            var matOcta = CreateAdditiveMat(iceWhite, 3110); createdMats.Add(matOcta);
-            var matInnerRing = CreateAdditiveMat(new Color(0.45f, 0.92f, 1.0f, 0.90f), 3115); createdMats.Add(matInnerRing);
-            var matSkyPortal = CreateAdditiveMat(new Color(0.38f, 0.88f, 1.0f, 0.85f), 3120); createdMats.Add(matSkyPortal);
-            var matBeam = CreateAdditiveMat(new Color(0.55f, 0.92f, 1.0f, 0.42f), 3105); createdMats.Add(matBeam);
-            var matHelix1 = CreateAdditiveMat(new Color(0.32f, 0.88f, 1.0f, 0.85f), 3125); createdMats.Add(matHelix1);
-            var matHelix2 = CreateAdditiveMat(new Color(0.92f, 0.99f, 1.0f, 0.88f), 3128); createdMats.Add(matHelix2);
-            var matWave1 = CreateAdditiveMat(iceWhite, 3130); createdMats.Add(matWave1);
-            var matWave2 = CreateAdditiveMat(cyanGlow, 3132); createdMats.Add(matWave2);
-
-            var matBladePbr = CreatePbrMat(new Color(0.78f, 0.94f, 1.0f), new Color(0.35f, 0.82f, 1.0f) * 1.9f, PbrSurfaceKind.ForgedMetal, 0.85f, 0.92f, 2f); createdMats.Add(matBladePbr);
-            var matBladeCore = CreateAdditiveMat(new Color(0.95f, 1.0f, 1.0f, 0.96f), 3140); createdMats.Add(matBladeCore);
-            var matGuardPbr = CreatePbrMat(goldTrim, goldTrim * 1.1f, PbrSurfaceKind.ForgedMetal, 0.9f, 0.88f, 1.5f); createdMats.Add(matGuardPbr);
-            var matHandlePbr = CreatePbrMat(new Color(0.10f, 0.16f, 0.34f), new Color(0.12f, 0.35f, 0.85f) * 0.6f, PbrSurfaceKind.WovenCloth, 0.2f, 0.45f, 2f); createdMats.Add(matHandlePbr);
-
-            // 1. Kiếm Trận Bát Quái trên mặt đất + Cổng Thiên Kiếm trên trời
-            var outerRing = SpawnMeshPart("OuterRing", root.transform, _ringMesh, matOuterRing, new Vector3(0f, 0.14f, 0f), Quaternion.identity, Vector3.one * 0.1f);
-            var octagram = SpawnMeshPart("Octagram", root.transform, _octagramMesh, matOcta, new Vector3(0f, 0.18f, 0f), Quaternion.identity, Vector3.one * 0.1f);
-            var innerRing = SpawnMeshPart("InnerRing", root.transform, _ringMesh, matInnerRing, new Vector3(0f, 0.22f, 0f), Quaternion.identity, Vector3.one * 0.1f);
-            var skyPortal = SpawnMeshPart("SkyPortal", root.transform, _ringMesh, matSkyPortal, new Vector3(0f, 27f, 0f), Quaternion.identity, Vector3.one * 0.1f);
-            var skyOcta = SpawnMeshPart("SkyOcta", root.transform, _octagramMesh, matOcta, new Vector3(0f, 26.8f, 0f), Quaternion.identity, Vector3.one * 0.1f);
-            var lightBeam = SpawnPrimitivePart("SkyBeam", root.transform, PrimitiveType.Cylinder, matBeam, new Vector3(0f, 13.5f, 0f), Quaternion.identity, new Vector3(0.4f, 13.5f, 0.4f));
-
-            var light = SpawnTempLight(root.transform, new Vector3(0f, 3.2f, 0f), new Color(0.35f, 0.88f, 1.0f), 12f, 24f);
-
-            // === GIAI ĐOẠN 1: KHAI KIẾM TRẬN & HÚT QUÁI VÀO TÂM (0.42s) ===
-            float p1Dur = 0.42f;
+            // GIAI ĐOẠN 1: KHAI KIẾM TRẬN & HÚT QUÁI (0.42s)
+            const float p1Dur = 0.42f;
             for (float t = 0f; t < p1Dur; t += Time.deltaTime)
             {
+                float dt = Time.deltaTime;
                 float u = Mathf.Clamp01(t / p1Dur);
-                float ease = 1f - Mathf.Pow(1f - u, 3f);
-                outerRing.transform.localScale = Vector3.one * Mathf.Lerp(0.5f, 8.8f, ease);
-                octagram.transform.localScale = Vector3.one * Mathf.Lerp(0.4f, 7.8f, ease);
-                innerRing.transform.localScale = Vector3.one * Mathf.Lerp(0.3f, 4.4f, ease);
-                skyPortal.transform.localScale = Vector3.one * Mathf.Lerp(0.5f, 9.5f, ease);
-                skyOcta.transform.localScale = Vector3.one * Mathf.Lerp(0.4f, 8.2f, ease);
-                lightBeam.transform.localScale = new Vector3(Mathf.Lerp(0.5f, 2.4f, ease), 13.5f, Mathf.Lerp(0.5f, 2.4f, ease));
+                rig.TickPhase1(u, dt);
 
-                outerRing.transform.Rotate(0f, 95f * Time.deltaTime, 0f);
-                octagram.transform.Rotate(0f, -140f * Time.deltaTime, 0f);
-                innerRing.transform.Rotate(0f, 180f * Time.deltaTime, 0f);
-                skyPortal.transform.Rotate(0f, -120f * Time.deltaTime, 0f);
-                skyOcta.transform.Rotate(0f, 160f * Time.deltaTime, 0f);
-                light.intensity = Mathf.Lerp(8f, 28f, ease);
-
-                // Hút nhẹ quái trong vùng về tâm Kiếm Trận
-                foreach (var e in ProceduralEnemy.ActiveEnemies)
+                var enemies = ProceduralEnemy.ActiveEnemies;
+                for (int i = enemies.Count - 1; i >= 0; i--)
                 {
+                    var e = enemies[i];
                     if (e == null || e.IsDead) continue;
                     Vector3 delta = Vector3.ProjectOnPlane(center - e.transform.position, Vector3.up);
                     float d = delta.magnitude;
                     if (d > 1.2f && d <= 10.5f)
-                        e.transform.position += delta.normalized * (8.5f * Time.deltaTime);
+                        e.transform.position += delta.normalized * (8.5f * dt);
                 }
                 yield return null;
             }
 
-            // === GIAI ĐOẠN 2: DỰNG THANH CỰ KIẾM 22M & GIÁNG THẲNG TỪ TRỜI XUỐNG (0.20s) ===
-            var giantSword = BuildProceduralSword("GiantHeavenlySword", root.transform, matBladePbr, matBladeCore, matGuardPbr, matHandlePbr, 22.0f, 2.35f);
-            // Xoay ngược mũi kiếm cắm thẳng xuống đất (y=0 ở mũi kiếm)
-            giantSword.transform.localRotation = Quaternion.Euler(180f, 0f, 0f);
-            giantSword.transform.localPosition = new Vector3(0f, 36f, 0f);
-
-            var helix1 = SpawnMeshPart("SwordHelix1", giantSword.transform, _helixMesh, matHelix1, new Vector3(0f, 1.5f, 0f), Quaternion.identity, new Vector3(2.4f, 17f, 2.4f));
-            var helix2 = SpawnMeshPart("SwordHelix2", giantSword.transform, _helixMesh, matHelix2, new Vector3(0f, 1.5f, 0f), Quaternion.Euler(0f, 180f, 0f), new Vector3(1.85f, 17f, 1.85f));
-
-            float p2Dur = 0.20f;
+            // GIAI ĐOẠN 2: CỰ KIẾM 22M GIÁNG THẲNG TỪ TRỜI XUỐNG (0.20s)
+            rig.BeginSwordDrop();
+            const float p2Dur = 0.20f;
             for (float t = 0f; t < p2Dur; t += Time.deltaTime)
             {
+                float dt = Time.deltaTime;
                 float u = Mathf.Clamp01(t / p2Dur);
-                float fallEase = u * u * u; // Lao tăng tốc cực mạnh
-                giantSword.transform.localPosition = new Vector3(0f, Mathf.Lerp(36f, -1.6f, fallEase), 0f);
-                helix1.transform.Rotate(0f, 540f * Time.deltaTime, 0f);
-                helix2.transform.Rotate(0f, -540f * Time.deltaTime, 0f);
-                octagram.transform.Rotate(0f, -260f * Time.deltaTime, 0f);
+                rig.TickPhase2(u * u * u, dt);
                 yield return null;
             }
-            giantSword.transform.localPosition = new Vector3(0f, -1.6f, 0f);
-            lightBeam.SetActive(false);
 
-            // === GIAI ĐOẠN 3: BÙNG NỔ SÓNG KIẾM KHÍ 3 TẦNG + 12 TIỂU KIẾM CẮM VÒNG TRÒN ===
-            var wave1 = SpawnMeshPart("ImpactWave1", root.transform, _ringMesh, matWave1, new Vector3(0f, 0.45f, 0f), Quaternion.identity, Vector3.one * 1.5f);
-            var wave2 = SpawnMeshPart("ImpactWave2", root.transform, _ringMesh, matWave2, new Vector3(0f, 1.15f, 0f), Quaternion.identity, Vector3.one * 1.2f);
-            var impactPillar = SpawnPrimitivePart("ImpactPillar", root.transform, PrimitiveType.Cylinder, matWave1, new Vector3(0f, 9f, 0f), Quaternion.identity, new Vector3(3.4f, 9f, 3.4f));
-
-            // 12 Thanh Tiểu Kiếm cắm vòng tròn bán kính 6.8m quanh Cự Kiếm
-            var miniSwords = new List<Transform>(12);
-            for (int i = 0; i < 12; i++)
+            // GIAI ĐOẠN 3: BÙNG NỔ SÓNG KIẾM KHÍ + 12 TIỂU KIẾM CẮM VÒNG TRÒN
+            rig.BeginImpactBurst(cyanGlow, iceWhite);
+            var hitEnemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = hitEnemies.Count - 1; i >= 0; i--)
             {
-                float ang = i * Mathf.PI * 2f / 12f;
-                Vector3 dirOut = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
-                var ms = BuildProceduralSword($"MiniSword_{i}", root.transform, matBladePbr, matBladeCore, matGuardPbr, matHandlePbr, 4.6f, 0.56f);
-                ms.transform.localPosition = dirOut * 6.8f + Vector3.up * 5.2f;
-                Quaternion lookOut = Quaternion.LookRotation(dirOut, Vector3.up);
-                ms.transform.localRotation = lookOut * Quaternion.Euler(198f, 0f, 0f);
-                miniSwords.Add(ms.transform);
-            }
-
-            // 16 mảnh pha lê kiếm khí bắn tóe quanh tâm
-            var shards = new List<(Transform tr, Vector3 vel)>(16);
-            for (int i = 0; i < 16; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 16f + Random.Range(-0.12f, 0.12f);
-                Vector3 v = new Vector3(Mathf.Cos(ang), Random.Range(0.75f, 1.55f), Mathf.Sin(ang)).normalized * Random.Range(10f, 17f);
-                var sh = SpawnMeshPart($"Shard_{i}", root.transform, _shardMesh, matWave2, Vector3.up * 0.8f, Quaternion.LookRotation(v), new Vector3(0.32f, 0.32f, 1.75f));
-                shards.Add((sh.transform, v));
-            }
-
-            // Gây sát thương chính + Choáng + Khắc Kiếm Ấn
-            light.intensity = 68f;
-            light.range = 34f;
-            foreach (var e in ProceduralEnemy.ActiveEnemies)
-            {
+                var e = hitEnemies[i];
                 if (e == null || e.IsDead) continue;
                 if (Vector3.Distance(e.transform.position, center) <= 10.8f)
                 {
@@ -800,113 +563,36 @@ namespace Shaderwing
                 }
             }
 
-            float p3Dur = 1.45f;
+            const float p3Dur = 1.45f;
             bool secondPulseDone = false;
             for (float t = 0f; t < p3Dur; t += Time.deltaTime)
             {
+                float dt = Time.deltaTime;
                 float u = Mathf.Clamp01(t / p3Dur);
+                rig.TickPhase3(t, u, dt, cyanGlow, iceWhite);
 
-                // Sóng kiếm khí bung rộng 16.5m rồi tan
-                float waveU = Mathf.Clamp01(t / 0.55f);
-                float waveEase = 1f - Mathf.Pow(1f - waveU, 3f);
-                wave1.transform.localScale = Vector3.one * Mathf.Lerp(1.5f, 16.5f, waveEase);
-                wave2.transform.localScale = Vector3.one * Mathf.Lerp(1.2f, 13.5f, waveEase);
-                SetMatColor(matWave1, new Color(iceWhite.r, iceWhite.g, iceWhite.b, (1f - waveU) * 0.95f));
-                SetMatColor(matWave2, new Color(cyanGlow.r, cyanGlow.g, cyanGlow.b, (1f - waveU) * 0.85f));
-
-                float pillarU = Mathf.Clamp01(t / 0.35f);
-                impactPillar.transform.localScale = new Vector3(Mathf.Lerp(3.6f, 0.2f, pillarU), 9.5f, Mathf.Lerp(3.6f, 0.2f, pillarU));
-                if (pillarU >= 1f && impactPillar.activeSelf) impactPillar.SetActive(false);
-
-                // 12 Tiểu Kiếm cắm phập xuống đất trong 0.14s đầu
-                float msU = Mathf.Clamp01(t / 0.14f);
-                for (int i = 0; i < miniSwords.Count; i++)
-                {
-                    Vector3 lp = miniSwords[i].localPosition;
-                    lp.y = Mathf.Lerp(5.2f, -0.35f, msU * msU);
-                    miniSwords[i].localPosition = lp;
-                }
-
-                // Mảnh pha lê bay & chịu trọng lực
-                for (int i = 0; i < shards.Count; i++)
-                {
-                    var item = shards[i];
-                    item.vel += Vector3.down * 24f * Time.deltaTime;
-                    item.tr.localPosition += item.vel * Time.deltaTime;
-                    if (item.vel.sqrMagnitude > 0.1f)
-                        item.tr.localRotation = Quaternion.LookRotation(item.vel);
-                    item.tr.localScale = Vector3.Lerp(new Vector3(0.32f, 0.32f, 1.75f), Vector3.zero, u);
-                    shards[i] = item;
-                }
-
-                // Quay pháp trận + dải xoắn
-                outerRing.transform.Rotate(0f, 65f * Time.deltaTime, 0f);
-                octagram.transform.Rotate(0f, -90f * Time.deltaTime, 0f);
-                helix1.transform.Rotate(0f, 260f * Time.deltaTime, 0f);
-                helix2.transform.Rotate(0f, -260f * Time.deltaTime, 0f);
-
-                // Dư chấn bùng vỡ kiếm khí ở giây 1.05s
                 if (!secondPulseDone && t >= 1.05f)
                 {
                     secondPulseDone = true;
-                    foreach (var e in ProceduralEnemy.ActiveEnemies)
+                    var list = ProceduralEnemy.ActiveEnemies;
+                    for (int i = list.Count - 1; i >= 0; i--)
                     {
+                        var e = list[i];
                         if (e == null || e.IsDead) continue;
                         if (Vector3.Distance(e.transform.position, center) <= 9.2f)
                             e.TakeDamage(68f * dmgMult);
                     }
                 }
-
-                // Mờ dần cuối chiêu
-                float fade = u > 0.72f ? Mathf.InverseLerp(1f, 0.72f, u) : 1f;
-                SetMatColor(matOuterRing, new Color(cyanGlow.r, cyanGlow.g, cyanGlow.b, 0.92f * fade));
-                SetMatColor(matOcta, new Color(iceWhite.r, iceWhite.g, iceWhite.b, 0.95f * fade));
-                SetMatColor(matInnerRing, new Color(0.45f, 0.92f, 1f, 0.90f * fade));
-                SetMatColor(matSkyPortal, new Color(0.38f, 0.88f, 1f, 0.85f * (1f - u)));
-                SetMatColor(matHelix1, new Color(0.32f, 0.88f, 1f, 0.85f * fade));
-                SetMatColor(matHelix2, new Color(0.92f, 0.99f, 1f, 0.88f * fade));
-                light.intensity = Mathf.Lerp(68f, 0f, u);
-                if (u > 0.78f)
-                {
-                    float shrink = Mathf.InverseLerp(1f, 0.78f, u);
-                    giantSword.transform.localScale = new Vector3(shrink, 1f, shrink);
-                }
-
                 yield return null;
             }
 
-            CleanupVfx(root, createdMats);
+            ReturnRig(PoolKeyHeavenlySword, rig.gameObject);
         }
 
-        private GameObject BuildProceduralSword(string name, Transform parent, Material bladeMat, Material coreMat, Material guardMat, Material handleMat, float totalHeight, float bladeWidth)
-        {
-            var sword = new GameObject(name);
-            sword.transform.SetParent(parent, false);
+        #endregion
 
-            float bladeH = totalHeight * 0.76f;
-            float guardY = bladeH;
-            float handleH = totalHeight * 0.19f;
+        #region 2C. HỆ LONG TỘC: LONG TRẢO XÉ ĐẤT (Pooled + PBR + MPB)
 
-            // Lưỡi kiếm 3D hình kim cương vát sắc (mũi tại y=0, gốc tại y=bladeH)
-            SpawnMeshPart("BladeMesh", sword.transform, _bladeMesh, bladeMat, Vector3.zero, Quaternion.identity, new Vector3(bladeWidth, bladeH, bladeWidth * 0.34f));
-            // Lõi kiếm khí phát sáng dọc sống kiếm
-            SpawnMeshPart("BladeCore", sword.transform, _bladeMesh, coreMat, Vector3.zero, Quaternion.identity, new Vector3(bladeWidth * 0.42f, bladeH * 0.96f, bladeWidth * 0.46f));
-
-            // Chắn tay cánh hạc 3 khối góc cạnh mạ vàng
-            SpawnPrimitivePart("GuardCenter", sword.transform, PrimitiveType.Cube, guardMat, new Vector3(0f, guardY, 0f), Quaternion.identity, new Vector3(bladeWidth * 2.35f, totalHeight * 0.036f, bladeWidth * 0.62f));
-            SpawnPrimitivePart("GuardWingL", sword.transform, PrimitiveType.Cube, guardMat, new Vector3(-bladeWidth * 1.15f, guardY - totalHeight * 0.018f, 0f), Quaternion.Euler(0f, 0f, 24f), new Vector3(bladeWidth * 0.95f, totalHeight * 0.025f, bladeWidth * 0.45f));
-            SpawnPrimitivePart("GuardWingR", sword.transform, PrimitiveType.Cube, guardMat, new Vector3(bladeWidth * 1.15f, guardY - totalHeight * 0.018f, 0f), Quaternion.Euler(0f, 0f, -24f), new Vector3(bladeWidth * 0.95f, totalHeight * 0.025f, bladeWidth * 0.45f));
-
-            // Chuôi kiếm + đầu chuôi ngọc sáng
-            SpawnPrimitivePart("Handle", sword.transform, PrimitiveType.Cylinder, handleMat, new Vector3(0f, guardY + handleH * 0.5f, 0f), Quaternion.identity, new Vector3(bladeWidth * 0.36f, handleH * 0.5f, bladeWidth * 0.36f));
-            SpawnPrimitivePart("Pommel", sword.transform, PrimitiveType.Sphere, coreMat, new Vector3(0f, guardY + handleH + totalHeight * 0.025f, 0f), Quaternion.identity, Vector3.one * (bladeWidth * 0.58f));
-
-            return sword;
-        }
-
-        // =================================================================================================
-        // 2C. HỆ LONG TỘC: LONG TRẢO XÉ ĐẤT (VUỐT RỒNG KHỔNG LỒ CÀO 3 VẾT NỨT DUNG NHAM 16M + PHUN TRÀO CỘT LỬA)
-        // =================================================================================================
         public Coroutine CastDragonClawGroundRend(Vector3 exactTargetPos, Vector3 dir, float dmgMult)
         {
             EnsureAssets();
@@ -918,402 +604,59 @@ namespace Shaderwing
 
         private IEnumerator DragonClawGroundRendRoutine(Vector3 center, Vector3 forwardDir, float dmgMult)
         {
-            var root = new GameObject("VFX_LongTraoXeDat");
-            root.transform.position = center;
-            root.transform.rotation = Quaternion.LookRotation(forwardDir, Vector3.up);
-            var mats = new List<Material>();
+            Quaternion rot = Quaternion.LookRotation(forwardDir, Vector3.up);
+            var rig = RentRig<DragonClawRendRig>(PoolKeyDragonClawRend, center, rot, _dragonClawRendFactory);
+            if (rig == null) yield break;
 
-            Color lavaRed = new Color(1.0f, 0.24f, 0.06f, 0.96f);
-            Color solarGold = new Color(1.0f, 0.84f, 0.22f, 0.96f);
-            Color hotWhite = new Color(1.0f, 0.96f, 0.72f, 0.98f);
+            rig.Prepare();
 
-            var matScalePbr = CreatePbrMat(new Color(0.75f, 0.12f, 0.06f), new Color(1.0f, 0.25f, 0.05f) * 1.6f, PbrSurfaceKind.DragonScale, 0.35f, 0.65f, 2f); mats.Add(matScalePbr);
-            var matGoldPbr = CreatePbrMat(new Color(0.95f, 0.74f, 0.16f), new Color(1.0f, 0.76f, 0.18f) * 1.3f, PbrSurfaceKind.ForgedMetal, 0.85f, 0.85f, 1.5f); mats.Add(matGoldPbr);
-            var matClawFire = CreateAdditiveMat(solarGold, 3130); mats.Add(matClawFire);
-            var matCrackChar = CreateAlphaMat(new Color(0.06f, 0.02f, 0.02f, 0.92f), 3050); mats.Add(matCrackChar);
-            var matCrackLava = CreateAdditiveMat(lavaRed, 3115); mats.Add(matCrackLava);
-            var matCrackCore = CreateAdditiveMat(hotWhite, 3122); mats.Add(matCrackCore);
-            var matEruptFire = CreateAdditiveMat(new Color(1.0f, 0.42f, 0.08f, 0.92f), 3128); mats.Add(matEruptFire);
-            var matEruptGold = CreateAdditiveMat(solarGold, 3134); mats.Add(matEruptGold);
-            var matSmoke = CreateAlphaMat(new Color(0.08f, 0.03f, 0.03f, 0.76f), 3060); mats.Add(matSmoke);
-
-            float rendLen = 16.0f;
-            float[] laneX = { -2.4f, 0f, 2.4f };
-
-            // Dựng 2 Chân Rồng Đông Phương 3D cào chéo chữ X (-24° và +24°) tạo 6 vết nứt dung nham giao nhau rực cháy!
-            var slashGroupR = new GameObject("DragonSlashRight");
-            slashGroupR.transform.SetParent(root.transform, false);
-            slashGroupR.transform.localRotation = Quaternion.Euler(0f, -24f, 0f);
-
-            var slashGroupL = new GameObject("DragonSlashLeft");
-            slashGroupL.transform.SetParent(root.transform, false);
-            slashGroupL.transform.localRotation = Quaternion.Euler(0f, 24f, 0f);
-
-            var clawLegR = BuildGiantDragonClaw("GiantDragonLeg_Right", slashGroupR.transform, matScalePbr, matGoldPbr, matClawFire, matEruptFire);
-            var clawLegL = BuildGiantDragonClaw("GiantDragonLeg_Left", slashGroupL.transform, matScalePbr, matGoldPbr, matClawFire, matEruptFire);
-            clawLegR.transform.localPosition = new Vector3(0.6f, 11.5f, -rendLen * 0.5f - 4.0f);
-            clawLegR.transform.localRotation = Quaternion.Euler(-30f, 0f, -8f);
-            clawLegL.transform.localPosition = new Vector3(-0.6f, 11.5f, -rendLen * 0.5f - 4.0f);
-            clawLegL.transform.localRotation = Quaternion.Euler(-30f, 0f, 8f);
-            clawLegL.SetActive(false);
-
-            // 6 Rãnh nứt dung nham (3 rãnh của Chân Phải + 3 rãnh của Chân Trái tạo chữ X khổng lồ)
-            var crackChars = new Transform[6];
-            var crackLavas = new Transform[6];
-            var crackCores = new Transform[6];
-            for (int g = 0; g < 2; g++)
-            {
-                Transform parentG = g == 0 ? slashGroupR.transform : slashGroupL.transform;
-                float yBoost = g * 0.02f;
-                for (int i = 0; i < 3; i++)
-                {
-                    int idx = g * 3 + i;
-                    float zStart = -rendLen * 0.5f;
-                    crackChars[idx] = SpawnPrimitivePart($"CrackChar_{idx}", parentG, PrimitiveType.Cube, matCrackChar, new Vector3(laneX[i], 0.08f + yBoost, zStart), Quaternion.identity, new Vector3(1.50f, 0.08f, 0.01f)).transform;
-                    crackLavas[idx] = SpawnPrimitivePart($"CrackLava_{idx}", parentG, PrimitiveType.Cube, matCrackLava, new Vector3(laneX[i], 0.14f + yBoost, zStart), Quaternion.identity, new Vector3(0.86f, 0.10f, 0.01f)).transform;
-                    crackCores[idx] = SpawnPrimitivePart($"CrackCore_{idx}", parentG, PrimitiveType.Cube, matCrackCore, new Vector3(laneX[i], 0.19f + yBoost, zStart), Quaternion.identity, new Vector3(0.32f, 0.10f, 0.01f)).transform;
-                }
-            }
-
-            var light = SpawnTempLight(root.transform, new Vector3(0f, 3.2f, 0f), new Color(1f, 0.48f, 0.12f), 28f, 32f);
-
-            // === GIAI ĐOẠN 1: 2 CHÂN RỒNG LẦN LƯỢT BỔ CÀO CHÉO CHỮ X (Chân Phải trước, Chân Trái nối tiếp sau 0.16s!) ===
-            var hitR = new HashSet<ProceduralEnemy>();
-            var hitL = new HashSet<ProceduralEnemy>();
-            float totalSwipeDur = 0.56f;
-            float leftStartDelay = 0.16f;
-            float legDur = 0.38f;
-
-            void AnimateLegSwipe(Transform legTr, Transform groupTr, int crackOffset, float localT, float rollSign, HashSet<ProceduralEnemy> hitSet)
-            {
-                if (localT < 0f) return;
-                if (!legTr.gameObject.activeSelf && localT < legDur) legTr.gameObject.SetActive(true);
-                if (localT >= legDur)
-                {
-                    if (legTr.gameObject.activeSelf) legTr.gameObject.SetActive(false);
-                    return;
-                }
-
-                float windupT = 0.11f;
-                if (localT < windupT)
-                {
-                    float wu = Mathf.Clamp01(localT / windupT);
-                    float ease = 1f - Mathf.Pow(1f - wu, 2f);
-                    legTr.localPosition = new Vector3(rollSign * 0.4f, Mathf.Lerp(11.5f, 5.8f, ease), Mathf.Lerp(-rendLen * 0.5f - 4.0f, -rendLen * 0.5f - 1.0f, ease));
-                    legTr.localRotation = Quaternion.Euler(Mathf.Lerp(-30f, 18f, ease), 0f, rollSign * -10f);
-                }
-                else
-                {
-                    float su = Mathf.Clamp01((localT - windupT) / (legDur - windupT));
-                    float ease = 1f - Mathf.Pow(1f - su, 2.2f);
-                    float curZ = Mathf.Lerp(-rendLen * 0.5f, rendLen * 0.5f, ease);
-                    float curLen = Mathf.Max(0.2f, curZ + rendLen * 0.5f);
-
-                    float clawY = su < 0.72f ? Mathf.Lerp(2.5f, 1.85f, su / 0.72f) : Mathf.Lerp(1.85f, 5.6f, (su - 0.72f) / 0.28f);
-                    float pitch = su < 0.72f ? Mathf.Lerp(22f, 6f, su / 0.72f) : Mathf.Lerp(6f, -34f, (su - 0.72f) / 0.28f);
-                    legTr.localPosition = new Vector3(0f, clawY, curZ);
-                    legTr.localRotation = Quaternion.Euler(pitch, 0f, rollSign * -8f);
-
-                    float yBoost = (crackOffset > 0 ? 0.02f : 0f);
-                    for (int i = 0; i < 3; i++)
-                    {
-                        int idx = crackOffset + i;
-                        float midZ = -rendLen * 0.5f + curLen * 0.5f;
-                        crackChars[idx].localPosition = new Vector3(laneX[i], 0.08f + yBoost, midZ);
-                        crackChars[idx].localScale = new Vector3(1.58f, 0.08f, curLen);
-                        crackLavas[idx].localPosition = new Vector3(laneX[i], 0.14f + yBoost, midZ);
-                        crackLavas[idx].localScale = new Vector3(0.90f, 0.10f, curLen);
-                        crackCores[idx].localPosition = new Vector3(laneX[i], 0.19f + yBoost, midZ);
-                        crackCores[idx].localScale = new Vector3(0.35f, 0.10f, curLen);
-                    }
-
-                    Vector3 worldClaw = groupTr.TransformPoint(new Vector3(0f, 0f, curZ));
-                    foreach (var e in ProceduralEnemy.ActiveEnemies)
-                    {
-                        if (e == null || e.IsDead || hitSet.Contains(e)) continue;
-                        if (Vector3.Distance(e.transform.position, worldClaw) <= 5.4f)
-                        {
-                            hitSet.Add(e);
-                            e.TakeDamage(62f * dmgMult);
-                            e.ApplyStun(0.55f);
-                            e.ApplyBurn(3.5f, 10f * dmgMult);
-                        }
-                    }
-                }
-            }
-
+            const float totalSwipeDur = 0.56f;
+            const float leftStartDelay = 0.16f;
             for (float t = 0f; t < totalSwipeDur; t += Time.deltaTime)
             {
-                AnimateLegSwipe(clawLegR.transform, slashGroupR.transform, 0, t, 1f, hitR);
-                AnimateLegSwipe(clawLegL.transform, slashGroupL.transform, 3, t - leftStartDelay, -1f, hitL);
+                rig.AnimateLegSwipe(rig.ClawLegR, rig.SlashGroupR, 0, t, 1f, rig.HitR, dmgMult);
+                rig.AnimateLegSwipe(rig.ClawLegL, rig.SlashGroupL, 3, t - leftStartDelay, -1f, rig.HitL, dmgMult);
                 yield return null;
             }
+            rig.ClawLegR.gameObject.SetActive(false);
+            rig.ClawLegL.gameObject.SetActive(false);
 
-            clawLegR.SetActive(false);
-            clawLegL.SetActive(false);
-
-            // Tích tụ năng lượng trên cả 6 vết nứt chữ X (0.26s)
-            float chargeDur = 0.26f;
+            const float chargeDur = 0.26f;
             for (float t = 0f; t < chargeDur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / chargeDur);
-                float pulse = 1.0f + Mathf.Sin(u * Mathf.PI * 5f) * 0.22f;
-                for (int i = 0; i < 6; i++)
-                {
-                    crackLavas[i].localScale = new Vector3(0.92f * pulse, 0.12f, rendLen);
-                    crackCores[i].localScale = new Vector3(0.42f * pulse, 0.14f, rendLen);
-                }
-                SetMatColor(matCrackLava, Color.Lerp(lavaRed, solarGold, u));
-                light.intensity = Mathf.Lerp(28f, 70f, u);
+                rig.TickCharge(Mathf.Clamp01(t / chargeDur));
                 yield return null;
             }
 
-            // === GIAI ĐOẠN 3: 6 VẾT NỨT CHỮ X PHUN TRÀO GAI NHAM THẠCH TRỒI ĐẤT + LƯỠI LỬA PHỤT THẲNG + ĐÁ DUNG NHAM VĂNG (KHÔNG XOÁY TRÒN!) ===
-            var matVolcanicRock = CreatePbrMat(new Color(0.10f, 0.04f, 0.04f), new Color(1.0f, 0.28f, 0.04f) * 1.9f, PbrSurfaceKind.RoughStone, 0.2f, 0.35f, 2f); mats.Add(matVolcanicRock);
-
-            var rockSpikes = new List<(Transform tr, float delay, Vector3 targetScale)>(20);
-            var flameBlades = new List<(Transform tr, float delay, Vector3 targetScale)>(18);
-            var magmaBolts = new List<Transform>(8);
-            var rockChunks = new List<(Transform tr, Vector3 vel, Vector3 spin)>(18);
-
-            for (int g = 0; g < 2; g++)
+            // Phun trào gai đá nham thạch PBR + lưỡi lửa + đá văng có trọng lực
+            rig.BeginEruption();
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = enemies.Count - 1; i >= 0; i--)
             {
-                Transform parentG = g == 0 ? slashGroupR.transform : slashGroupL.transform;
-                for (int step = 0; step < 5; step++)
-                {
-                    float zPos = Mathf.Lerp(-rendLen * 0.44f, rendLen * 0.44f, step / 4f);
-                    float delay = step * 0.045f + g * 0.04f;
-
-                    // Gai đá nham thạch đen rực lửa đâm vọt xéo từ kẽ nứt đất lên (2 bên rãnh)
-                    for (int side = -1; side <= 1; side += 2)
-                    {
-                        float xOff = side * 2.35f;
-                        float spikeH = Random.Range(4.2f, 7.6f);
-                        Quaternion tilt = Quaternion.Euler(Random.Range(-18f, 18f), Random.Range(0f, 360f), side * Random.Range(-22f, -8f));
-                        var sp = SpawnMeshPart($"MagmaSpike_{g}_{step}_{side}", parentG, _shardMesh, matVolcanicRock,
-                            new Vector3(xOff, -0.3f, zPos), tilt * Quaternion.Euler(-90f, 0f, 0f), new Vector3(1.1f, 1.1f, 0.1f));
-                        rockSpikes.Add((sp.transform, delay, new Vector3(Random.Range(0.95f, 1.45f), Random.Range(0.95f, 1.45f), spikeH)));
-                    }
-
-                    // Lưỡi lửa dung nham sắc nhọn phụt thẳng đứng lên trời dọc theo vết nứt (không xoay tròn!)
-                    float fH = Random.Range(8.5f, 12.8f);
-                    var fb = SpawnMeshPart($"FlameJet_{g}_{step}", parentG, _bladeMesh, ((step + g) % 2 == 0 ? matEruptGold : matEruptFire),
-                        new Vector3(Random.Range(-0.9f, 0.9f), 0.1f, zPos), Quaternion.Euler(180f, Random.Range(0f, 180f), 0f), new Vector3(2.2f, 0.1f, 0.8f));
-                    flameBlades.Add((fb.transform, delay, new Vector3(Random.Range(1.8f, 2.8f), fH, Random.Range(0.8f, 1.4f))));
-                }
-            }
-
-            // Tâm giao nhau chữ X: Cụm đại gai nham thạch + lưỡi lửa lõi trắng-vàng bùng cao 15m!
-            for (int c = 0; c < 4; c++)
-            {
-                float ang = c * 90f + 45f;
-                var cf = SpawnMeshPart($"CenterFlameBlade_{c}", root.transform, _bladeMesh, c % 2 == 0 ? matCrackCore : matEruptGold,
-                    new Vector3(0f, 0.15f, 0f), Quaternion.Euler(180f, ang, 0f), new Vector3(3.4f, 0.2f, 1.2f));
-                flameBlades.Add((cf.transform, 0.02f, new Vector3(3.6f, 14.8f, 1.3f)));
-            }
-
-            // 8 tia lửa nứt zic-zac giật thẳng từ kẽ nứt chữ X lên trời
-            for (int i = 0; i < 8; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 8f;
-                var b = SpawnMeshPart($"MagmaCrackBolt_{i}", root.transform, _boltMesh, (i & 1) == 0 ? matEruptGold : matCrackLava,
-                    new Vector3(Mathf.Cos(ang) * 2.4f, 0.2f, Mathf.Sin(ang) * 2.4f),
-                    Quaternion.Euler(Random.Range(-18f, 18f), ang * Mathf.Rad2Deg, Random.Range(-18f, 18f)),
-                    new Vector3(0.85f, Random.Range(9f, 13.5f), 0.85f));
-                magmaBolts.Add(b.transform);
-            }
-
-            // 18 tảng đá dung nham & mảnh lửa vỡ đất văng tung tóe theo quỹ đạo parabol
-            for (int i = 0; i < 18; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 18f + Random.Range(-0.15f, 0.15f);
-                Vector3 v = new Vector3(Mathf.Cos(ang) * Random.Range(4.5f, 10.5f), Random.Range(11f, 19f), Mathf.Sin(ang) * Random.Range(4.5f, 10.5f));
-                bool isRock = (i % 3 != 0);
-                var chunk = SpawnMeshPart($"LavaDebris_{i}", root.transform, isRock ? _meteorMesh : _shardMesh,
-                    isRock ? matVolcanicRock : matEruptGold,
-                    new Vector3(Random.Range(-3.5f, 3.5f), 0.5f, Random.Range(-4.5f, 4.5f)),
-                    Random.rotation,
-                    Vector3.one * (isRock ? Random.Range(0.42f, 0.88f) : 0.48f));
-                rockChunks.Add((chunk.transform, v, new Vector3(Random.Range(-260f, 260f), Random.Range(-260f, 260f), Random.Range(-260f, 260f))));
-            }
-
-            // Chỉ 1 làn sóng chấn động mặt đất nhẹ gọn ở tâm giao nhau + khói tro đen bốc thẳng
-            var centerShock = SpawnMeshPart("CenterGroundShock", root.transform, _ringMesh, matEruptGold, new Vector3(0f, 0.35f, 0f), Quaternion.identity, Vector3.one * 1.2f);
-            var smokes = new List<(Transform tr, Vector3 vel)>(8);
-            for (int i = 0; i < 8; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 8f;
-                var sm = SpawnMeshPart($"RendSmoke_{i}", root.transform, _meteorMesh, matSmoke, new Vector3(Mathf.Cos(ang) * 2.8f, 1.2f, Mathf.Sin(ang) * 3.2f), Random.rotation, Vector3.one * 1.5f);
-                smokes.Add((sm.transform, new Vector3(Mathf.Cos(ang) * 1.8f, Random.Range(5.0f, 8.2f), Mathf.Sin(ang) * 1.8f)));
-            }
-
-            // Sát thương phun trào chí mạng toàn bộ vùng chữ X!
-            light.intensity = 88f;
-            light.range = 38f;
-            foreach (var e in ProceduralEnemy.ActiveEnemies)
-            {
+                var e = enemies[i];
                 if (e == null || e.IsDead) continue;
                 if (Vector3.Distance(e.transform.position, center) <= 10.2f)
                 {
-                    e.TakeDamage(275f * dmgMult, false, true);
+                    e.TakeDamage(205f * dmgMult, false, true);
                     e.ApplyBurn(4.5f, 18f * dmgMult);
                     e.ApplyStun(1.50f);
                 }
             }
 
-            float eruptDur = 1.05f;
+            const float eruptDur = 1.05f;
             for (float t = 0f; t < eruptDur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / eruptDur);
-                float a = 1f - u;
-                float easeAll = 1f - Mathf.Pow(1f - u, 3f);
-
-                // Gai đá nham thạch đâm trồi lên cực gắt rồi chìm dần ở cuối
-                for (int i = 0; i < rockSpikes.Count; i++)
-                {
-                    var sp = rockSpikes[i];
-                    float lt = Mathf.Max(0f, t - sp.delay);
-                    float lu = Mathf.Clamp01(lt / 0.16f);
-                    float pop = 1f - Mathf.Pow(1f - lu, 3f);
-                    float sink = u > 0.68f ? Mathf.InverseLerp(1f, 0.68f, u) : 1f;
-                    sp.tr.localScale = new Vector3(sp.targetScale.x * sink, sp.targetScale.y * sink, sp.targetScale.z * pop * sink);
-                }
-
-                // Lưỡi lửa phụt vọt thẳng đứng lên cao rồi thu hẹp tắt dần (không xoay tròn!)
-                for (int i = 0; i < flameBlades.Count; i++)
-                {
-                    var fb = flameBlades[i];
-                    float lt = Mathf.Max(0f, t - fb.delay);
-                    float lu = Mathf.Clamp01(lt / 0.20f);
-                    float burst = 1f - Mathf.Pow(1f - lu, 3f);
-                    float fadeOut = u > 0.45f ? Mathf.InverseLerp(1f, 0.45f, u) : 1f;
-                    float curH = fb.targetScale.y * burst;
-                    fb.tr.localPosition = new Vector3(fb.tr.localPosition.x, curH, fb.tr.localPosition.z);
-                    fb.tr.localScale = new Vector3(fb.targetScale.x * fadeOut, curH, fb.targetScale.z * fadeOut);
-                }
-
-                // Tia lửa nứt chớp tắt nhanh trong 0.42s đầu
-                float boltScale = Mathf.Clamp01(1f - t / 0.42f);
-                for (int i = 0; i < magmaBolts.Count; i++)
-                    magmaBolts[i].localScale = new Vector3(0.85f * boltScale, magmaBolts[i].localScale.y, 0.85f * boltScale);
-
-                // Tảng đá nham thạch văng lên rơi xuống tự nhiên
-                for (int i = 0; i < rockChunks.Count; i++)
-                {
-                    var d = rockChunks[i];
-                    d.vel += Vector3.down * 30f * Time.deltaTime;
-                    d.tr.localPosition += d.vel * Time.deltaTime;
-                    d.tr.Rotate(d.spin * Time.deltaTime);
-                    if (u > 0.65f) d.tr.localScale *= Mathf.Max(0.85f, 1f - 3f * Time.deltaTime);
-                    rockChunks[i] = d;
-                }
-
-                centerShock.transform.localScale = Vector3.one * Mathf.Lerp(1.2f, 13.5f, easeAll);
-
-                for (int i = 0; i < smokes.Count; i++)
-                {
-                    var sm = smokes[i];
-                    sm.tr.localPosition += sm.vel * (1f - u * 0.5f) * Time.deltaTime;
-                    sm.tr.localScale = Vector3.one * Mathf.Lerp(1.5f, 4.4f, u);
-                }
-
-                SetMatColor(matEruptFire, new Color(1.0f, 0.42f, 0.08f, 0.92f * a));
-                SetMatColor(matEruptGold, new Color(solarGold.r, solarGold.g, solarGold.b, 0.96f * a));
-                SetMatColor(matCrackChar, new Color(0.06f, 0.02f, 0.02f, 0.92f * a));
-                SetMatColor(matCrackLava, new Color(solarGold.r, solarGold.g, solarGold.b, 0.95f * a));
-                SetMatColor(matCrackCore, new Color(hotWhite.r, hotWhite.g, hotWhite.b, 0.98f * a));
-                SetMatColor(matSmoke, new Color(0.08f, 0.03f, 0.03f, 0.72f * a));
-                light.intensity = 88f * a * a;
+                rig.TickEruption(t, Mathf.Clamp01(t / eruptDur), Time.deltaTime);
                 yield return null;
             }
 
-            CleanupVfx(root, mats);
+            ReturnRig(PoolKeyDragonClawRend, rig.gameObject);
         }
 
-        private GameObject BuildGiantDragonClaw(string name, Transform parent, Material scaleMat, Material goldMat, Material fireClawMat, Material maneFireMat)
-        {
-            var leg = new GameObject(name);
-            leg.transform.SetParent(parent, false);
+        #endregion
 
-            // 1. ĐÙI / BẮP CHÂN RỒNG TRÊN (Vạm vỡ nghiêng về phía sau trên cao)
-            var upperLeg = new GameObject("DragonUpperLeg");
-            upperLeg.transform.SetParent(leg.transform, false);
-            upperLeg.transform.localPosition = new Vector3(0f, 7.6f, -5.8f);
-            upperLeg.transform.localRotation = Quaternion.Euler(34f, 0f, 0f);
-            SpawnPrimitivePart("ThighMuscle", upperLeg.transform, PrimitiveType.Capsule, scaleMat, Vector3.zero, Quaternion.identity, new Vector3(3.1f, 3.8f, 3.3f), true);
-            SpawnPrimitivePart("ThighScaleRidge", upperLeg.transform, PrimitiveType.Cube, goldMat, new Vector3(0f, 0.2f, -1.55f), Quaternion.identity, new Vector3(1.1f, 5.2f, 0.65f), true);
-            // 3 Gai sống chân rồng dọc bắp đùi
-            for (int s = 0; s < 3; s++)
-                SpawnMeshPart($"ThighSpike_{s}", upperLeg.transform, _curvedTalonMesh, goldMat, new Vector3(0f, 1.8f - s * 1.7f, -1.65f), Quaternion.Euler(-135f, 0f, 0f), new Vector3(0.42f, 0.42f, 1.35f));
+        #region 2A. HỆ LONG TỘC: SONG LONG PHÁ THIÊN (Pooled + PBR + MPB)
 
-            // 2. KHỚP KHUỶU CHÂN RỒNG + GAI KHUỶU CONG NGƯỢC & BỜM LỬA RỒNG
-            Vector3 elbowPos = new Vector3(0f, 5.0f, -3.7f);
-            SpawnPrimitivePart("ElbowJoint", leg.transform, PrimitiveType.Sphere, scaleMat, elbowPos, Quaternion.identity, new Vector3(3.05f, 2.85f, 3.15f), true);
-            SpawnPrimitivePart("ElbowArmorPlate", leg.transform, PrimitiveType.Sphere, goldMat, elbowPos + new Vector3(0f, 0.2f, -1.1f), Quaternion.identity, new Vector3(2.2f, 2.1f, 1.3f), true);
-            // Gai khuỷu rồng cong ngược uy lực + 3 chùm bờm lửa phất phía sau
-            SpawnMeshPart("ElbowSpur", leg.transform, _curvedTalonMesh, fireClawMat, elbowPos + new Vector3(0f, 0.1f, -1.5f), Quaternion.Euler(-145f, 0f, 0f), new Vector3(0.75f, 0.75f, 2.65f));
-            SpawnMeshPart("ElbowManeL", leg.transform, _shardMesh, maneFireMat, elbowPos + new Vector3(-1.1f, 0.4f, -1.8f), Quaternion.Euler(-28f, -18f, 0f), new Vector3(0.55f, 0.55f, 3.2f));
-            SpawnMeshPart("ElbowManeC", leg.transform, _shardMesh, fireClawMat, elbowPos + new Vector3(0f, 0.7f, -2.1f), Quaternion.Euler(-20f, 0f, 0f), new Vector3(0.65f, 0.65f, 3.8f));
-            SpawnMeshPart("ElbowManeR", leg.transform, _shardMesh, maneFireMat, elbowPos + new Vector3(1.1f, 0.4f, -1.8f), Quaternion.Euler(-28f, 18f, 0f), new Vector3(0.55f, 0.55f, 3.2f));
-
-            // 3. CẲNG CHÂN RỒNG (Cơ bắp thuôn vươn tới bàn chân + vòng vảy vàng cổ chân + dải lửa xoắn)
-            var forearm = new GameObject("DragonForearm");
-            forearm.transform.SetParent(leg.transform, false);
-            forearm.transform.localPosition = new Vector3(0f, 2.95f, -2.05f);
-            forearm.transform.localRotation = Quaternion.Euler(42f, 0f, 0f);
-            SpawnPrimitivePart("ForearmCore", forearm.transform, PrimitiveType.Capsule, scaleMat, Vector3.zero, Quaternion.identity, new Vector3(2.55f, 3.2f, 2.65f), true);
-            SpawnPrimitivePart("ForearmBelt1", forearm.transform, PrimitiveType.Cylinder, goldMat, new Vector3(0f, -1.35f, 0f), Quaternion.identity, new Vector3(2.85f, 0.36f, 2.95f), true);
-            SpawnPrimitivePart("ForearmBelt2", forearm.transform, PrimitiveType.Cylinder, goldMat, new Vector3(0f, 0.55f, 0f), Quaternion.identity, new Vector3(2.75f, 0.28f, 2.85f), true);
-            SpawnMeshPart("ForearmFlameHelix", forearm.transform, _helixMesh, maneFireMat, new Vector3(0f, -2.2f, 0f), Quaternion.identity, new Vector3(1.95f, 4.6f, 1.95f));
-
-            // 4. BÀN CHÂN RỒNG (Mu bàn chân cơ bắp tròn rộng + 3 lớp giáp vảy vàng)
-            SpawnPrimitivePart("PawPalm", leg.transform, PrimitiveType.Sphere, scaleMat, new Vector3(0f, 1.15f, -0.35f), Quaternion.identity, new Vector3(4.85f, 2.15f, 3.35f), true);
-            SpawnPrimitivePart("PawArmorTop", leg.transform, PrimitiveType.Cube, goldMat, new Vector3(0f, 2.02f, -0.55f), Quaternion.Euler(14f, 0f, 0f), new Vector3(3.8f, 0.45f, 2.4f), true);
-            SpawnPrimitivePart("PawPadUnder", leg.transform, PrimitiveType.Sphere, maneFireMat, new Vector3(0f, 0.35f, -0.35f), Quaternion.identity, new Vector3(3.6f, 0.65f, 2.4f));
-
-            // 5. BA NGÓN CHÂN RỒNG TRƯỚC (Mỗi ngón 3 đốt gồ ghề khớp vảy vàng + Móng Vuốt Cong Lưỡi Liềm dài 3.9m!)
-            float[] toeX = { -2.25f, 0f, 2.25f };
-            float[] toeYaw = { -14f, 0f, 14f };
-            float[] toeScale = { 0.94f, 1.12f, 0.94f };
-            for (int i = 0; i < 3; i++)
-            {
-                float sc = toeScale[i];
-                var toe = new GameObject($"DragonToe_{i}");
-                toe.transform.SetParent(leg.transform, false);
-                toe.transform.localPosition = new Vector3(toeX[i], 1.10f, 0.75f);
-                toe.transform.localRotation = Quaternion.Euler(12f, toeYaw[i], 0f);
-
-                // Đốt 1 (gốc ngón to khỏe)
-                SpawnPrimitivePart("Phalanx1", toe.transform, PrimitiveType.Capsule, scaleMat, new Vector3(0f, -0.05f, 0.75f * sc), Quaternion.Euler(90f, 0f, 0f), new Vector3(1.12f * sc, 1.05f * sc, 1.08f * sc), true);
-                SpawnPrimitivePart("Knuckle1", toe.transform, PrimitiveType.Sphere, goldMat, new Vector3(0f, 0.15f, 1.45f * sc), Quaternion.identity, new Vector3(1.25f * sc, 1.05f * sc, 1.15f * sc), true);
-
-                // Đốt 2 (uốn chúi xuống mặt đất)
-                var midJoint = new GameObject("MidJoint");
-                midJoint.transform.SetParent(toe.transform, false);
-                midJoint.transform.localPosition = new Vector3(0f, 0.05f, 1.48f * sc);
-                midJoint.transform.localRotation = Quaternion.Euler(26f, 0f, 0f);
-                SpawnPrimitivePart("Phalanx2", midJoint.transform, PrimitiveType.Capsule, scaleMat, new Vector3(0f, 0f, 0.72f * sc), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.92f * sc, 0.92f * sc, 0.92f * sc), true);
-                SpawnPrimitivePart("Knuckle2", midJoint.transform, PrimitiveType.Sphere, goldMat, new Vector3(0f, 0.10f, 1.38f * sc), Quaternion.identity, new Vector3(1.02f * sc, 0.92f * sc, 0.98f * sc), true);
-
-                // Móng Vuốt Rồng Cong Lưỡi Liềm 2 lớp (Lõi vàng kim PBR + Viền lửa rồng phát sáng sắc nhọn!)
-                SpawnMeshPart("TalonCore", midJoint.transform, _curvedTalonMesh, goldMat, new Vector3(0f, 0.02f, 1.38f * sc), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.76f * sc, 0.85f * sc, 3.65f * sc));
-                SpawnMeshPart("TalonFireEdge", midJoint.transform, _curvedTalonMesh, fireClawMat, new Vector3(0f, -0.04f, 1.42f * sc), Quaternion.Euler(16f, 0f, 0f), new Vector3(0.94f * sc, 1.02f * sc, 3.95f * sc));
-            }
-
-            // 6. NGÓN CỰA SAU (Dewclaw đặc trưng chân rồng, mọc ngược phía sau cổ chân)
-            var dewclaw = new GameObject("DragonDewclaw");
-            dewclaw.transform.SetParent(leg.transform, false);
-            dewclaw.transform.localPosition = new Vector3(0f, 1.15f, -1.75f);
-            dewclaw.transform.localRotation = Quaternion.Euler(24f, 180f, 0f);
-            SpawnPrimitivePart("DewSeg", dewclaw.transform, PrimitiveType.Capsule, scaleMat, new Vector3(0f, 0f, 0.55f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.85f, 0.78f, 0.85f), true);
-            SpawnMeshPart("DewTalon", dewclaw.transform, _curvedTalonMesh, fireClawMat, new Vector3(0f, 0f, 1.05f), Quaternion.Euler(18f, 0f, 0f), new Vector3(0.58f, 0.65f, 2.25f));
-
-            return leg;
-        }
-
-        // =================================================================================================
-        // 2A. HỆ LONG TỘC: SONG LONG PHÁ THIÊN (VẪN GIỮ SẴN ĐỂ CHUYỂN ĐỔI NHANH KHI CẦN)
-        // =================================================================================================
         public Coroutine CastTwinDragonBreakSky(Vector3 startPos, Vector3 exactTargetPos, float dmgMult)
         {
             EnsureAssets();
@@ -1323,9 +666,8 @@ namespace Shaderwing
 
         private IEnumerator TwinDragonBreakSkyRoutine(Vector3 startPos, Vector3 endPos, float dmgMult)
         {
-            var root = new GameObject("VFX_SongLongPhaThien");
-            root.transform.position = startPos;
-            var mats = new List<Material>();
+            var rig = RentRig<TwinDragonRig>(PoolKeyTwinDragon, startPos, Quaternion.identity, _twinDragonFactory);
+            if (rig == null) yield break;
 
             Vector3 travel = endPos - startPos;
             float dist = Mathf.Clamp(travel.magnitude, 11f, 25f);
@@ -1335,68 +677,23 @@ namespace Shaderwing
             Vector3 up = Vector3.Cross(fwd, right).normalized;
             Vector3 actualEnd = startPos + fwd * dist;
 
-            Color redCol = new Color(1.0f, 0.20f, 0.08f, 0.96f);
-            Color goldCol = new Color(1.0f, 0.82f, 0.18f, 0.96f);
-
-            var matRedScale = CreatePbrMat(new Color(0.85f, 0.14f, 0.06f), redCol * 2.2f, PbrSurfaceKind.DragonScale, 0.35f, 0.65f, 2f); mats.Add(matRedScale);
-            var matGoldScale = CreatePbrMat(new Color(0.95f, 0.72f, 0.14f), goldCol * 2.1f, PbrSurfaceKind.DragonScale, 0.65f, 0.80f, 2f); mats.Add(matGoldScale);
-            var matRedGlow = CreateAdditiveMat(redCol, 3125); mats.Add(matRedGlow);
-            var matGoldGlow = CreateAdditiveMat(goldCol, 3128); mats.Add(matGoldGlow);
-            var matWhiteCore = CreateAdditiveMat(new Color(1.0f, 0.96f, 0.80f, 0.98f), 3135); mats.Add(matWhiteCore);
-
-            // Cổng Long Ấn sau lưng nhân vật lúc xuất chiêu
-            var launchRing = SpawnMeshPart("LaunchRing", root.transform, _ringMesh, matRedGlow, Vector3.zero, Quaternion.LookRotation(fwd) * Quaternion.Euler(90f, 0f, 0f), Vector3.one * 3.8f);
-            var launchOcta = SpawnMeshPart("LaunchOcta", root.transform, _octagramMesh, matGoldGlow, fwd * 0.2f, Quaternion.LookRotation(fwd) * Quaternion.Euler(90f, 0f, 0f), Vector3.one * 3.4f);
-
-            // Dựng 2 con Rồng Đông Phương 12 đốt (Hỏa Long Đỏ + Hoàng Kim Long)
-            const int segCount = 12;
-            Transform[] redSegs = BuildEnergyDragonSegments("RedDragon", root.transform, matRedScale, matGoldGlow, segCount);
-            Transform[] goldSegs = BuildEnergyDragonSegments("GoldDragon", root.transform, matGoldScale, matRedGlow, segCount);
-            var flightLight = SpawnTempLight(root.transform, Vector3.zero, new Color(1f, 0.52f, 0.14f), 34f, 22f);
-
-            var hitAlongPath = new HashSet<ProceduralEnemy>();
+            rig.PrepareFlight(fwd);
             float flightDur = Mathf.Clamp(dist / 28f, 0.42f, 0.82f);
 
-            // === GIAI ĐOẠN 1: SONG LONG XOẮN KÉP DNA LAO VÚT XUYÊN TỚI TÂM NGẮM ===
             for (float t = 0f; t < flightDur; t += Time.deltaTime)
             {
+                float dt = Time.deltaTime;
                 float u = Mathf.Clamp01(t / flightDur);
-                float headDist = u * dist;
-                float helixR = Mathf.Sin(u * Mathf.PI) * 2.25f + 0.45f; // Phình rộng ở giữa, chụm đầu ở đích!
+                Vector3 headCenter = rig.TickFlight(startPos, fwd, right, up, dist, t, u, dt);
 
-                for (int i = 0; i < segCount; i++)
+                var enemies = ProceduralEnemy.ActiveEnemies;
+                for (int i = enemies.Count - 1; i >= 0; i--)
                 {
-                    float segDist = Mathf.Max(0f, headDist - i * 0.88f);
-                    float phase = segDist * 0.55f - t * 9.5f;
-                    float rLocal = helixR * Mathf.Lerp(1.0f, 0.55f, i / (float)segCount);
-
-                    Vector3 basePos = startPos + fwd * segDist;
-                    Vector3 offset1 = (right * Mathf.Cos(phase) + up * Mathf.Sin(phase)) * rLocal;
-                    Vector3 offset2 = -offset1;
-
-                    Vector3 p1 = basePos + offset1;
-                    Vector3 p2 = basePos + offset2;
-                    redSegs[i].position = p1;
-                    goldSegs[i].position = p2;
-
-                    Vector3 tangent1 = fwd + (-right * Mathf.Sin(phase) + up * Mathf.Cos(phase)) * (rLocal * 0.55f);
-                    Vector3 tangent2 = fwd - (-right * Mathf.Sin(phase) + up * Mathf.Cos(phase)) * (rLocal * 0.55f);
-                    redSegs[i].rotation = Quaternion.LookRotation(tangent1.normalized, Vector3.up);
-                    goldSegs[i].rotation = Quaternion.LookRotation(tangent2.normalized, Vector3.up);
-                }
-
-                Vector3 headCenter = startPos + fwd * headDist;
-                flightLight.transform.position = headCenter;
-                launchRing.transform.Rotate(0f, 0f, 220f * Time.deltaTime);
-                launchOcta.transform.Rotate(0f, 0f, -260f * Time.deltaTime);
-
-                // Cuốn đẩy & thiêu đốt quái dọc đường bay Song Long
-                foreach (var e in ProceduralEnemy.ActiveEnemies)
-                {
-                    if (e == null || e.IsDead || hitAlongPath.Contains(e)) continue;
+                    var e = enemies[i];
+                    if (e == null || e.IsDead || rig.HitAlongPath.Contains(e)) continue;
                     if (Vector3.Distance(e.transform.position, headCenter) <= 4.8f)
                     {
-                        hitAlongPath.Add(e);
+                        rig.HitAlongPath.Add(e);
                         e.TakeDamage(95f * dmgMult);
                         e.ApplyBurn(4.0f, 12f * dmgMult);
                         e.transform.position += fwd * 2.2f;
@@ -1405,18 +702,11 @@ namespace Shaderwing
                 yield return null;
             }
 
-            for (int i = 0; i < segCount; i++)
-            {
-                redSegs[i].gameObject.SetActive(false);
-                goldSegs[i].gameObject.SetActive(false);
-            }
-            launchRing.SetActive(false);
-            launchOcta.SetActive(false);
-
-            // === GIAI ĐOẠN 2: SONG LONG CHỤM ĐẦU NỔ BÙNG QUẢ CẦU LONG HỎA SONG SẮC ĐỎ–VÀNG ===
             Vector3 impactCenter = SnapToGround(actualEnd, endPos.y);
-            foreach (var e in ProceduralEnemy.ActiveEnemies)
+            var hitList = ProceduralEnemy.ActiveEnemies;
+            for (int i = hitList.Count - 1; i >= 0; i--)
             {
+                var e = hitList[i];
                 if (e == null || e.IsDead) continue;
                 if (Vector3.Distance(e.transform.position, impactCenter) <= 10.5f)
                 {
@@ -1428,93 +718,21 @@ namespace Shaderwing
                 }
             }
 
-            Vector3 localImpact = impactCenter - startPos;
-            var orbCore = SpawnPrimitivePart("TwinDragonCore", root.transform, PrimitiveType.Sphere, matWhiteCore, localImpact + Vector3.up * 1.6f, Quaternion.identity, Vector3.one * 2.0f);
-            var orbOuter = SpawnPrimitivePart("TwinDragonFireOrb", root.transform, PrimitiveType.Sphere, matRedGlow, localImpact + Vector3.up * 1.6f, Quaternion.identity, Vector3.one * 3.0f);
-            var waveRed = SpawnMeshPart("TwinWaveRed", root.transform, _ringMesh, matRedGlow, localImpact + Vector3.up * 0.45f, Quaternion.identity, Vector3.one * 1.5f);
-            var waveGold = SpawnMeshPart("TwinWaveGold", root.transform, _ringMesh, matGoldGlow, localImpact + Vector3.up * 1.35f, Quaternion.identity, Vector3.one * 1.2f);
-            var helixFire = SpawnMeshPart("TwinHelixPillar", root.transform, _helixMesh, matGoldGlow, localImpact + Vector3.up * 0.2f, Quaternion.identity, new Vector3(3.0f, 12f, 3.0f));
-
-            var sparks = new List<(Transform tr, Vector3 vel)>(16);
-            for (int i = 0; i < 16; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 16f;
-                Vector3 v = new Vector3(Mathf.Cos(ang), Random.Range(0.7f, 1.6f), Mathf.Sin(ang)).normalized * Random.Range(12f, 20f);
-                var sh = SpawnMeshPart($"DragonSpark_{i}", root.transform, _shardMesh, (i & 1) == 0 ? matRedGlow : matGoldGlow, localImpact + Vector3.up * 1.5f, Quaternion.LookRotation(v), new Vector3(0.42f, 0.42f, 2.0f));
-                sparks.Add((sh.transform, v));
-            }
-
-            flightLight.transform.position = impactCenter + Vector3.up * 2.5f;
-            flightLight.intensity = 82f;
-            flightLight.range = 36f;
-
-            float expDur = 0.88f;
+            rig.BeginDetonation(impactCenter - startPos, impactCenter);
+            const float expDur = 0.88f;
             for (float t = 0f; t < expDur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / expDur);
-                float ease = 1f - Mathf.Pow(1f - u, 3f);
-                float a = 1f - u;
-
-                orbCore.transform.localScale = Vector3.one * Mathf.Lerp(2.5f, 8.8f, ease);
-                orbOuter.transform.localScale = Vector3.one * Mathf.Lerp(3.5f, 12.2f, ease);
-                waveRed.transform.localScale = Vector3.one * Mathf.Lerp(1.5f, 17.5f, ease);
-                waveGold.transform.localScale = Vector3.one * Mathf.Lerp(1.2f, 14.2f, ease);
-                helixFire.transform.Rotate(0f, 440f * Time.deltaTime, 0f);
-                helixFire.transform.localScale = new Vector3(Mathf.Lerp(3.0f, 6.2f, ease), Mathf.Lerp(10f, 16.5f, ease), Mathf.Lerp(3.0f, 6.2f, ease));
-
-                for (int i = 0; i < sparks.Count; i++)
-                {
-                    var s = sparks[i];
-                    s.vel += Vector3.down * 25f * Time.deltaTime;
-                    s.tr.localPosition += s.vel * Time.deltaTime;
-                    s.tr.localScale = Vector3.Lerp(new Vector3(0.42f, 0.42f, 2.0f), Vector3.zero, u);
-                    sparks[i] = s;
-                }
-
-                SetMatColor(matWhiteCore, new Color(1f, 0.96f, 0.80f, 0.98f * a * a));
-                SetMatColor(matRedGlow, new Color(redCol.r, redCol.g, redCol.b, 0.96f * a));
-                SetMatColor(matGoldGlow, new Color(goldCol.r, goldCol.g, goldCol.b, 0.96f * a));
-                flightLight.intensity = 82f * a * a;
+                rig.TickDetonation(Mathf.Clamp01(t / expDur), Time.deltaTime);
                 yield return null;
             }
 
-            CleanupVfx(root, mats);
+            ReturnRig(PoolKeyTwinDragon, rig.gameObject);
         }
 
-        private Transform[] BuildEnergyDragonSegments(string prefix, Transform parent, Material scaleMat, Material accentMat, int count)
-        {
-            var segs = new Transform[count];
-            for (int i = 0; i < count; i++)
-            {
-                var seg = new GameObject($"{prefix}_Seg{i}");
-                seg.transform.SetParent(parent, false);
-                float t = i / (float)(count - 1);
-                float r = Mathf.Lerp(1.05f, 0.24f, t);
+        #endregion
 
-                if (i == 0)
-                {
-                    // Đầu rồng 3D có mõm, 2 sừng & 2 mắt phát sáng
-                    SpawnPrimitivePart("Skull", seg.transform, PrimitiveType.Cube, scaleMat, Vector3.zero, Quaternion.identity, new Vector3(1.15f, 0.95f, 1.55f));
-                    SpawnPrimitivePart("Snout", seg.transform, PrimitiveType.Cube, scaleMat, new Vector3(0f, -0.10f, 1.05f), Quaternion.identity, new Vector3(0.76f, 0.56f, 0.95f));
-                    SpawnMeshPart("HornL", seg.transform, _shardMesh, accentMat, new Vector3(-0.42f, 0.52f, -0.25f), Quaternion.Euler(-38f, -15f, 0f), new Vector3(0.24f, 0.24f, 1.35f));
-                    SpawnMeshPart("HornR", seg.transform, _shardMesh, accentMat, new Vector3(0.42f, 0.52f, -0.25f), Quaternion.Euler(-38f, 15f, 0f), new Vector3(0.24f, 0.24f, 1.35f));
-                    SpawnPrimitivePart("EyeL", seg.transform, PrimitiveType.Sphere, accentMat, new Vector3(-0.48f, 0.16f, 0.45f), Quaternion.identity, Vector3.one * 0.26f);
-                    SpawnPrimitivePart("EyeR", seg.transform, PrimitiveType.Sphere, accentMat, new Vector3(0.48f, 0.16f, 0.45f), Quaternion.identity, Vector3.one * 0.26f);
-                }
-                else
-                {
-                    SpawnPrimitivePart("Body", seg.transform, PrimitiveType.Sphere, scaleMat, Vector3.zero, Quaternion.identity, new Vector3(r * 1.15f, r * 1.05f, r * 1.45f));
-                    if ((i & 1) == 1)
-                        SpawnMeshPart("SpineFin", seg.transform, _shardMesh, accentMat, new Vector3(0f, r * 0.55f, 0f), Quaternion.Euler(-70f, 0f, 0f), new Vector3(0.18f, 0.18f, r * 1.05f));
-                }
-                segs[i] = seg.transform;
-            }
-            return segs;
-        }
+        #region 2B. HỆ LONG TỘC: HỎA LONG THIÊN VẪN (Pooled + PBR + MPB)
 
-        // =================================================================================================
-        // 2B. HỆ LONG TỘC: HỎA LONG THIÊN VẪN (VẪN GIỮ SẴN ĐỂ CHUYỂN ĐỔI NHANH KHI CẦN)
-        // =================================================================================================
         public Coroutine CastFireDragonMeteorShower(Vector3 exactCenter, float dmgMult)
         {
             EnsureAssets();
@@ -1522,137 +740,75 @@ namespace Shaderwing
             return StartCoroutine(FireDragonMeteorRoutine(center, dmgMult));
         }
 
+        private static readonly Vector3[] MeteorOffsets =
+        {
+            new Vector3(-4.2f, 0f, -2.8f),
+            new Vector3(4.4f, 0f, -2.2f),
+            new Vector3(-3.4f, 0f, 3.8f),
+            new Vector3(3.8f, 0f, 3.5f),
+            Vector3.zero
+        };
+
         private IEnumerator FireDragonMeteorRoutine(Vector3 center, float dmgMult)
         {
-            var root = new GameObject("VFX_HoaLongThienVan");
-            root.transform.position = center;
-            var createdMats = new List<Material>();
+            var sealRig = RentRig<MeteorSealRig>(PoolKeyMeteorSeal, center, Quaternion.identity, _meteorSealFactory);
+            if (sealRig == null) yield break;
+            sealRig.Prepare();
 
-            Color lavaRed = new Color(1.0f, 0.24f, 0.06f, 0.95f);
-            Color solarGold = new Color(1.0f, 0.80f, 0.20f, 0.94f);
-
-            var matSkyRing = CreateAdditiveMat(lavaRed, 3100); createdMats.Add(matSkyRing);
-            var matSkyOcta = CreateAdditiveMat(solarGold, 3110); createdMats.Add(matSkyOcta);
-            var matGroundWarn = CreateAdditiveMat(new Color(1.0f, 0.32f, 0.08f, 0.78f), 3105); createdMats.Add(matGroundWarn);
-            var matGroundInner = CreateAdditiveMat(new Color(1.0f, 0.72f, 0.16f, 0.70f), 3108); createdMats.Add(matGroundInner);
-
-            // Long Ấn Thiên Không rực cháy ở độ cao +26m + Vòng Dung Nham dưới đất
-            var skyRing = SpawnMeshPart("DragonSkyRing", root.transform, _ringMesh, matSkyRing, new Vector3(0f, 26f, 0f), Quaternion.identity, Vector3.one * 0.5f);
-            var skyOcta = SpawnMeshPart("DragonSkyOcta", root.transform, _octagramMesh, matSkyOcta, new Vector3(0f, 25.7f, 0f), Quaternion.identity, Vector3.one * 0.4f);
-            var groundRing = SpawnMeshPart("LavaTargetRing", root.transform, _ringMesh, matGroundWarn, new Vector3(0f, 0.16f, 0f), Quaternion.identity, Vector3.one * 0.5f);
-            var groundOcta = SpawnMeshPart("LavaTargetOcta", root.transform, _octagramMesh, matGroundInner, new Vector3(0f, 0.20f, 0f), Quaternion.identity, Vector3.one * 0.4f);
-            var ambientLight = SpawnTempLight(root.transform, new Vector3(0f, 5f, 0f), new Color(1f, 0.45f, 0.12f), 14f, 26f);
-
-            // Mở Long Ấn (0.28s)
-            float openDur = 0.28f;
+            const float openDur = 0.28f;
             for (float t = 0f; t < openDur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / openDur);
-                float ease = 1f - Mathf.Pow(1f - u, 3f);
-                skyRing.transform.localScale = Vector3.one * Mathf.Lerp(1f, 13.5f, ease);
-                skyOcta.transform.localScale = Vector3.one * Mathf.Lerp(0.8f, 12.0f, ease);
-                groundRing.transform.localScale = Vector3.one * Mathf.Lerp(0.8f, 9.5f, ease);
-                groundOcta.transform.localScale = Vector3.one * Mathf.Lerp(0.6f, 8.2f, ease);
-                skyRing.transform.Rotate(0f, 110f * Time.deltaTime, 0f);
-                skyOcta.transform.Rotate(0f, -150f * Time.deltaTime, 0f);
-                groundRing.transform.Rotate(0f, -80f * Time.deltaTime, 0f);
+                sealRig.TickOpen(Mathf.Clamp01(t / openDur), Time.deltaTime);
                 yield return null;
             }
 
-            // Phóng 4 Thiên Thạch Hỏa Long vòng quanh + 1 Đại Thiên Thạch Long Châu chính tâm
-            Vector3[] offsets =
+            for (int i = 0; i < MeteorOffsets.Length; i++)
             {
-                new Vector3(-4.2f, 0f, -2.8f),
-                new Vector3(4.4f, 0f, -2.2f),
-                new Vector3(-3.4f, 0f, 3.8f),
-                new Vector3(3.8f, 0f, 3.5f),
-                Vector3.zero
-            };
-
-            for (int i = 0; i < offsets.Length; i++)
-            {
-                bool isMega = (i == offsets.Length - 1);
-                Vector3 dropGround = SnapToGround(center + offsets[i], center.y);
+                bool isMega = (i == MeteorOffsets.Length - 1);
+                Vector3 dropGround = SnapToGround(center + MeteorOffsets[i], center.y);
                 StartCoroutine(SingleMeteorStrikeRoutine(dropGround, isMega, dmgMult));
 
                 float wait = isMega ? 0.95f : 0.23f;
                 for (float w = 0f; w < wait; w += Time.deltaTime)
                 {
-                    skyRing.transform.Rotate(0f, 90f * Time.deltaTime, 0f);
-                    skyOcta.transform.Rotate(0f, -135f * Time.deltaTime, 0f);
-                    groundRing.transform.Rotate(0f, -65f * Time.deltaTime, 0f);
-                    groundOcta.transform.Rotate(0f, 85f * Time.deltaTime, 0f);
+                    sealRig.TickSpin(Time.deltaTime);
                     yield return null;
                 }
             }
 
-            // Tan dần Long Ấn Thiên Không
-            float fadeDur = 0.55f;
+            const float fadeDur = 0.55f;
             for (float t = 0f; t < fadeDur; t += Time.deltaTime)
             {
-                float a = 1f - Mathf.Clamp01(t / fadeDur);
-                SetMatColor(matSkyRing, new Color(lavaRed.r, lavaRed.g, lavaRed.b, 0.95f * a));
-                SetMatColor(matSkyOcta, new Color(solarGold.r, solarGold.g, solarGold.b, 0.94f * a));
-                SetMatColor(matGroundWarn, new Color(1f, 0.32f, 0.08f, 0.78f * a));
-                SetMatColor(matGroundInner, new Color(1f, 0.72f, 0.16f, 0.70f * a));
-                ambientLight.intensity = 14f * a;
-                skyRing.transform.Rotate(0f, 80f * Time.deltaTime, 0f);
-                skyOcta.transform.Rotate(0f, -110f * Time.deltaTime, 0f);
+                sealRig.TickFade(1f - Mathf.Clamp01(t / fadeDur), Time.deltaTime);
                 yield return null;
             }
 
-            CleanupVfx(root, createdMats);
+            ReturnRig(PoolKeyMeteorSeal, sealRig.gameObject);
         }
 
         private IEnumerator SingleMeteorStrikeRoutine(Vector3 impactPos, bool isMega, float dmgMult)
         {
-            var mRoot = new GameObject(isMega ? "VFX_MegaDragonMeteor" : "VFX_DragonMeteor");
-            mRoot.transform.position = impactPos;
-            var mats = new List<Material>();
+            string poolKey = isMega ? PoolKeyMeteorMega : PoolKeyMeteorSingle;
+            Func<GameObject> fac = isMega ? _meteorMegaFactory : _meteorSingleFactory;
+            var mRig = RentRig<SingleMeteorRig>(poolKey, impactPos, Quaternion.identity, fac);
+            if (mRig == null) yield break;
 
-            float scale = isMega ? 2.65f : 1.25f;
-            Vector3 startOffset = new Vector3(Random.Range(-5.5f, 5.5f), isMega ? 31f : 27f, Random.Range(-5.5f, 5.5f));
-            Vector3 startPos = impactPos + startOffset;
-            Vector3 fallDir = (impactPos - startPos).normalized;
-
-            var matRock = CreatePbrMat(new Color(0.14f, 0.06f, 0.04f), new Color(1.0f, 0.30f, 0.04f) * (isMega ? 2.6f : 1.8f), PbrSurfaceKind.RoughStone, 0.25f, 0.35f, 2f); mats.Add(matRock);
-            var matAura = CreateAdditiveMat(new Color(1.0f, 0.44f, 0.08f, 0.82f), 3120); mats.Add(matAura);
-            var matTail = CreateAdditiveMat(new Color(1.0f, 0.72f, 0.16f, 0.85f), 3125); mats.Add(matTail);
-            var matWave = CreateAdditiveMat(new Color(1.0f, 0.32f, 0.06f, 0.95f), 3130); mats.Add(matWave);
-            var matCore = CreateAdditiveMat(new Color(1.0f, 0.92f, 0.55f, 0.95f), 3135); mats.Add(matCore);
-            var matSmoke = CreateAlphaMat(new Color(0.08f, 0.04f, 0.04f, 0.75f), 3055); mats.Add(matSmoke);
-
-            var meteorObj = new GameObject("MeteorBody");
-            meteorObj.transform.SetParent(mRoot.transform, false);
-            meteorObj.transform.position = startPos;
-            meteorObj.transform.rotation = Quaternion.LookRotation(fallDir);
-
-            // Lõi thiên thạch lồi lõm + vỏ cầu lửa + đuôi lửa xoắn ốc dài
-            var rockPart = SpawnMeshPart("RockCore", meteorObj.transform, _meteorMesh, matRock, Vector3.zero, Quaternion.identity, Vector3.one * scale);
-            SpawnPrimitivePart("FireShell", meteorObj.transform, PrimitiveType.Sphere, matAura, Vector3.zero, Quaternion.identity, Vector3.one * (scale * 2.35f));
-            var tail1 = SpawnMeshPart("FireTailHelix", meteorObj.transform, _helixMesh, matTail, new Vector3(0f, 0f, -scale * 0.4f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(scale * 1.15f, scale * 5.2f, scale * 1.15f));
-
-            // Giai đoạn lao xuống
+            mRig.Prepare(impactPos, isMega);
             float fallDur = isMega ? 0.38f : 0.28f;
             for (float t = 0f; t < fallDur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / fallDur);
-                meteorObj.transform.position = Vector3.Lerp(startPos, impactPos + Vector3.up * (scale * 0.4f), u * u);
-                rockPart.transform.Rotate(240f * Time.deltaTime, 320f * Time.deltaTime, 180f * Time.deltaTime);
-                tail1.transform.Rotate(0f, 480f * Time.deltaTime, 0f);
+                mRig.TickFall(Mathf.Clamp01(t / fallDur), Time.deltaTime);
                 yield return null;
             }
 
-            meteorObj.SetActive(false);
-
-            // === BÙNG NỔ DUNG NHAM & CỘT LỬA ===
             float blastR = isMega ? 11.2f : 6.2f;
             float dmg = (isMega ? 142f : 58f) * dmgMult;
-            foreach (var e in ProceduralEnemy.ActiveEnemies)
+            var enemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = enemies.Count - 1; i >= 0; i--)
             {
+                var e = enemies[i];
                 if (e == null || e.IsDead) continue;
-                float d = Vector3.Distance(e.transform.position, impactPos);
-                if (d <= blastR)
+                if (Vector3.Distance(e.transform.position, impactPos) <= blastR)
                 {
                     e.TakeDamage(dmg, false, isMega);
                     e.ApplyBurn(4.2f, (isMega ? 18f : 10f) * dmgMult);
@@ -1665,59 +821,21 @@ namespace Shaderwing
                 }
             }
 
-            var blastLight = SpawnTempLight(mRoot.transform, Vector3.up * 2.5f, new Color(1f, 0.42f, 0.08f), isMega ? 75f : 34f, isMega ? 32f : 18f);
-            var waveRing = SpawnMeshPart("LavaWave", mRoot.transform, _ringMesh, matWave, new Vector3(0f, 0.35f, 0f), Quaternion.identity, Vector3.one * scale);
-            var fireCore = SpawnPrimitivePart("BlastCore", mRoot.transform, PrimitiveType.Sphere, matCore, new Vector3(0f, scale * 0.7f, 0f), Quaternion.identity, Vector3.one * scale);
-            var firePillar = SpawnMeshPart("FireHelixPillar", mRoot.transform, _helixMesh, matTail, new Vector3(0f, 0.2f, 0f), Quaternion.identity, new Vector3(scale * 1.4f, scale * 4.5f, scale * 1.4f));
-            var smokeCloud = SpawnMeshPart("SmokeDome", mRoot.transform, _meteorMesh, matSmoke, new Vector3(0f, scale * 1.1f, 0f), Quaternion.identity, Vector3.one * (scale * 1.6f));
-
-            int shardCount = isMega ? 16 : 8;
-            var debris = new List<(Transform tr, Vector3 vel)>(shardCount);
-            for (int i = 0; i < shardCount; i++)
-            {
-                float ang = i * Mathf.PI * 2f / shardCount + Random.Range(-0.18f, 0.18f);
-                Vector3 v = new Vector3(Mathf.Cos(ang), Random.Range(0.9f, 1.8f), Mathf.Sin(ang)).normalized * Random.Range(isMega ? 12f : 7f, isMega ? 20f : 12f);
-                var sh = SpawnMeshPart($"LavaShard_{i}", mRoot.transform, _shardMesh, matWave, Vector3.up * 0.6f, Quaternion.LookRotation(v), Vector3.one * (isMega ? 0.65f : 0.38f));
-                debris.Add((sh.transform, v));
-            }
-
+            mRig.BeginBlast();
             float expDur = isMega ? 0.95f : 0.62f;
             for (float t = 0f; t < expDur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / expDur);
-                float ease = 1f - Mathf.Pow(1f - u, 3f);
-
-                waveRing.transform.localScale = Vector3.one * Mathf.Lerp(scale, isMega ? 17.5f : 8.5f, ease);
-                fireCore.transform.localScale = Vector3.one * Mathf.Lerp(scale * 2.2f, isMega ? 9.5f : 4.8f, ease);
-                firePillar.transform.localScale = new Vector3(Mathf.Lerp(scale * 1.5f, scale * 3.1f, ease), Mathf.Lerp(scale * 3.5f, isMega ? 15.5f : 8.5f, ease), Mathf.Lerp(scale * 1.5f, scale * 3.1f, ease));
-                firePillar.transform.Rotate(0f, 320f * Time.deltaTime, 0f);
-                smokeCloud.transform.localPosition = new Vector3(0f, Mathf.Lerp(scale * 0.9f, isMega ? 7.5f : 4.2f, ease), 0f);
-                smokeCloud.transform.localScale = Vector3.one * Mathf.Lerp(scale * 1.4f, isMega ? 6.5f : 3.2f, ease);
-
-                for (int i = 0; i < debris.Count; i++)
-                {
-                    var d = debris[i];
-                    d.vel += Vector3.down * 28f * Time.deltaTime;
-                    d.tr.localPosition += d.vel * Time.deltaTime;
-                    d.tr.localScale = Vector3.one * ((isMega ? 0.65f : 0.38f) * (1f - u));
-                    debris[i] = d;
-                }
-
-                float a = 1f - u;
-                SetMatColor(matWave, new Color(1f, 0.32f, 0.06f, 0.95f * a));
-                SetMatColor(matCore, new Color(1f, 0.92f, 0.55f, 0.95f * a * a));
-                SetMatColor(matTail, new Color(1f, 0.72f, 0.16f, 0.85f * a));
-                SetMatColor(matSmoke, new Color(0.08f, 0.04f, 0.04f, 0.72f * a));
-                blastLight.intensity = (isMega ? 75f : 34f) * a * a;
+                mRig.TickBlast(Mathf.Clamp01(t / expDur), Time.deltaTime);
                 yield return null;
             }
 
-            CleanupVfx(mRoot, mats);
+            ReturnRig(poolKey, mRig.gameObject);
         }
 
-        // =================================================================================================
-        // 3A. HỆ TU LA: TU LA ĐỊA NGỤC TRẢO (MA TRẬN HẮC HỎA + XIỀNG XÍCH + SONG THỦ QUỶ THẦN VỖ SẬP)
-        // =================================================================================================
+        #endregion
+
+        #region 3A. HỆ TU LA: TU LA ĐỊA NGỤC TRẢO (Pooled + PBR + MPB)
+
         public Coroutine CastAsuraInfernalClaws(Vector3 exactCenter, Vector3 dir, float dmgMult)
         {
             EnsureAssets();
@@ -1729,694 +847,121 @@ namespace Shaderwing
 
         private IEnumerator AsuraInfernalClawsRoutine(Vector3 center, Vector3 forwardDir, float dmgMult)
         {
-            var root = new GameObject("VFX_TuLaDiaNgucTrao");
-            root.transform.position = center;
-            root.transform.rotation = Quaternion.LookRotation(forwardDir, Vector3.up);
-            var mats = new List<Material>();
+            Quaternion rot = Quaternion.LookRotation(forwardDir, Vector3.up);
+            var rig = RentRig<AsuraInfernalRig>(PoolKeyAsuraInfernal, center, rot, _asuraInfernalFactory);
+            if (rig == null) yield break;
 
-            Color bloodRed = new Color(0.95f, 0.12f, 0.18f, 0.95f);
-            Color abyssPurple = new Color(0.68f, 0.16f, 1.0f, 0.92f);
+            rig.Prepare();
 
-            var matPitCore = CreateAlphaMat(new Color(0.04f, 0.01f, 0.06f, 0.90f), 3040); mats.Add(matPitCore);
-            var matOuterRing = CreateAdditiveMat(bloodRed, 3105); mats.Add(matOuterRing);
-            var matOcta = CreateAdditiveMat(abyssPurple, 3110); mats.Add(matOcta);
-            var matChain = CreateAdditiveMat(new Color(1.0f, 0.24f, 0.30f, 0.92f), 3115); mats.Add(matChain);
-            var matLightning = CreateAdditiveMat(new Color(1.0f, 0.30f, 0.45f, 0.98f), 3130); mats.Add(matLightning);
-            var matShockWave = CreateAdditiveMat(bloodRed, 3125); mats.Add(matShockWave);
-            var matShockWave2 = CreateAdditiveMat(abyssPurple, 3128); mats.Add(matShockWave2);
-            var matGoldWave = CreateAdditiveMat(new Color(1.0f, 0.84f, 0.22f, 0.98f), 3134); mats.Add(matGoldWave);
-            var matGoldSpark = CreateAdditiveMat(new Color(1.0f, 0.90f, 0.34f, 0.98f), 3136); mats.Add(matGoldSpark);
-            var matSmoke = CreateAlphaMat(new Color(0.06f, 0.02f, 0.09f, 0.80f), 3060); mats.Add(matSmoke);
-
-            var matHandSkin = CreatePbrMat(new Color(0.09f, 0.04f, 0.12f), new Color(0.55f, 0.06f, 0.25f) * 1.15f, PbrSurfaceKind.RoughStone, 0.35f, 0.48f, 2.5f); mats.Add(matHandSkin);
-            var matHandArmor = CreatePbrMat(new Color(0.24f, 0.04f, 0.08f), new Color(1.0f, 0.14f, 0.18f) * 1.75f, PbrSurfaceKind.ForgedMetal, 0.82f, 0.78f, 2f); mats.Add(matHandArmor);
-            var matClawGlow = CreateAdditiveMat(new Color(1.0f, 0.28f, 0.22f, 0.96f), 3140); mats.Add(matClawGlow);
-
-            // 1. Ma Trận Hắc Hỏa + 6 Xiềng Xích Năng Lượng trói chân
-            var pitDisc = SpawnPrimitivePart("AbyssPit", root.transform, PrimitiveType.Cylinder, matPitCore, new Vector3(0f, 0.08f, 0f), Quaternion.identity, new Vector3(0.5f, 0.04f, 0.5f));
-            var outerRing = SpawnMeshPart("AsuraOuterRing", root.transform, _ringMesh, matOuterRing, new Vector3(0f, 0.16f, 0f), Quaternion.identity, Vector3.one * 0.5f);
-            var octagram = SpawnMeshPart("AsuraOcta", root.transform, _octagramMesh, matOcta, new Vector3(0f, 0.20f, 0f), Quaternion.identity, Vector3.one * 0.4f);
-
-            var chains = new List<Transform>(6);
-            for (int i = 0; i < 6; i++)
+            // GIAI ĐOẠN 1: MA TRẬN MỞ & XIỀNG XÍCH TRÓI CHÂN (0.34s) + CHẤN ĐỘNG HÚT MÁU ĐẦU
+            var initPullEnemies = ProceduralEnemy.ActiveEnemies;
+            for (int i = initPullEnemies.Count - 1; i >= 0; i--)
             {
-                float ang = i * Mathf.PI * 2f / 6f;
-                Vector3 dirOut = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
-                var ch = SpawnMeshPart($"Chain_{i}", root.transform, _boltMesh, matChain, dirOut * 4.2f + Vector3.up * 0.85f, Quaternion.LookRotation(-dirOut) * Quaternion.Euler(90f, 0f, 0f), new Vector3(0.55f, 0.1f, 0.55f));
-                chains.Add(ch.transform);
+                var e = initPullEnemies[i];
+                if (e == null || e.IsDead) continue;
+                if (Vector3.Distance(e.transform.position, center) <= 9.6f)
+                    e.TakeDamage(60f * dmgMult);
             }
 
-            var light = SpawnTempLight(root.transform, new Vector3(0f, 3.5f, 0f), new Color(0.95f, 0.16f, 0.35f), 16f, 26f);
-
-            // === GIAI ĐOẠN 1: MA TRẬN MỞ & XIỀNG XÍCH TRÓI CHÂN (0.34s) ===
-            float p1Dur = 0.34f;
+            const float p1Dur = 0.34f;
             for (float t = 0f; t < p1Dur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / p1Dur);
-                float ease = 1f - Mathf.Pow(1f - u, 3f);
-                pitDisc.transform.localScale = new Vector3(Mathf.Lerp(0.5f, 15.5f, ease), 0.04f, Mathf.Lerp(0.5f, 15.5f, ease));
-                outerRing.transform.localScale = Vector3.one * Mathf.Lerp(0.5f, 8.8f, ease);
-                octagram.transform.localScale = Vector3.one * Mathf.Lerp(0.4f, 7.9f, ease);
-                outerRing.transform.Rotate(0f, -120f * Time.deltaTime, 0f);
-                octagram.transform.Rotate(0f, 175f * Time.deltaTime, 0f);
+                float dt = Time.deltaTime;
+                rig.TickPhase1(Mathf.Clamp01(t / p1Dur), dt);
 
-                for (int i = 0; i < chains.Count; i++)
-                    chains[i].localScale = new Vector3(0.55f, Mathf.Lerp(0.2f, 5.2f, ease), 0.55f);
-
-                // Gom nhẹ & giữ chân quái vào giữa 2 bàn tay
-                foreach (var e in ProceduralEnemy.ActiveEnemies)
+                var enemies = ProceduralEnemy.ActiveEnemies;
+                for (int i = enemies.Count - 1; i >= 0; i--)
                 {
+                    var e = enemies[i];
                     if (e == null || e.IsDead) continue;
                     Vector3 delta = Vector3.ProjectOnPlane(center - e.transform.position, Vector3.up);
                     float d = delta.magnitude;
                     if (d <= 9.6f)
                     {
-                        if (d > 1.4f) e.transform.position += delta.normalized * (9.5f * Time.deltaTime);
+                        if (d > 1.4f) e.transform.position += delta.normalized * (9.5f * dt);
                         e.ApplyStun(0.45f);
                     }
                 }
                 yield return null;
             }
 
-            // === GIAI ĐOẠN 2: ĐẠI QUỶ THẦN ĐỊA NGỤC KHỔNG LỒ TRỒI LÊN TỪ VỰC THẲM & BÓP NGHIẾN MỤC TIÊU! ===
-            var matDemonEye = CreateAdditiveMat(new Color(1.0f, 0.88f, 0.24f, 1.0f), 3145); mats.Add(matDemonEye);
-            var demonRig = BuildColossalAbyssDemon(
-                "ColossalAbyssDemon", root.transform,
-                matHandSkin, matHandArmor, matClawGlow, matDemonEye, matOuterRing,
-                out Transform torsoPivot, out Transform headPivot, out Transform jawPivot,
-                out Transform leftShoulder, out Transform rightShoulder,
-                out Transform leftElbow, out Transform rightElbow,
-                out List<Transform> leftFingerJoints, out List<Transform> rightFingerJoints);
-
-            void SetHandCurl(List<Transform> joints, float sideSign, float curl01)
-            {
-                // curl01: 0 = xòe rộng bàn tay dọa nạt, 1 = bóp quặp nghiến chặt!
-                float inward = -sideSign;
-                float angBase = Mathf.Lerp(18f, -68f, curl01) * inward;
-                float angTip = Mathf.Lerp(10f, -78f, curl01) * inward;
-                for (int i = 0; i < joints.Count; i++)
-                {
-                    bool isTip = (i % 2 == 1);
-                    joints[i].localRotation = Quaternion.Euler(0f, 0f, isTip ? angTip : angBase);
-                }
-            }
-
-            // Quỷ Thần phá vực trồi lên phía sau tâm trận, dang rộng 2 cánh tay khổng lồ & há miệng gầm vang (0.30s)
-            float riseDur = 0.30f;
+            // GIAI ĐOẠN 2: ĐẠI QUỶ THẦN VỰC THẲM TRỒI LÊN & BÓP NGHIẾN
+            rig.DemonRoot.gameObject.SetActive(true);
+            const float riseDur = 0.30f;
             for (float t = 0f; t < riseDur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / riseDur);
-                float ease = 1f - Mathf.Pow(1f - u, 3f);
-
-                demonRig.transform.localPosition = new Vector3(0f, Mathf.Lerp(-10.5f, 0.2f, ease), -4.9f);
-                torsoPivot.localRotation = Quaternion.Euler(Mathf.Lerp(18f, -12f, ease), 0f, 0f);
-                headPivot.localRotation = Quaternion.Euler(Mathf.Lerp(10f, -16f, ease), 0f, 0f);
-                jawPivot.localRotation = Quaternion.Euler(Mathf.Lerp(4f, 34f, ease), 0f, 0f); // Há rộng hàm nanh gầm!
-
-                // Dang rộng 2 cánh tay khổng lồ ôm lấy toàn bộ Ma Trận
-                leftShoulder.localRotation = Quaternion.Euler(-18f, Mathf.Lerp(-15f, -52f, ease), Mathf.Lerp(-10f, -26f, ease));
-                rightShoulder.localRotation = Quaternion.Euler(-18f, Mathf.Lerp(15f, 52f, ease), Mathf.Lerp(10f, 26f, ease));
-                leftElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(15f, 34f, ease), 0f);
-                rightElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(-15f, -34f, ease), 0f);
-                SetHandCurl(leftFingerJoints, -1f, 0f);
-                SetHandCurl(rightFingerJoints, 1f, 0f);
-
-                outerRing.transform.Rotate(0f, -110f * Time.deltaTime, 0f);
-                octagram.transform.Rotate(0f, 160f * Time.deltaTime, 0f);
+                rig.TickDemonRise(Mathf.Clamp01(t / riseDur), Time.deltaTime);
                 yield return null;
             }
 
-            // Nhịp gồng uy áp (0.10s) rồi CHỒM TỚI BÓP NGHIẾN CHẶT MỤC TIÊU BẰNG CẢ 2 BÀN TAY QUỶ! (0.15s)
-            yield return new WaitForSeconds(0.10f);
+            const float holdDur = 0.10f;
+            for (float t = 0f; t < holdDur; t += Time.deltaTime)
+                yield return null;
 
-            float crushDur = 0.15f;
+            const float crushDur = 0.15f;
             for (float t = 0f; t < crushDur; t += Time.deltaTime)
             {
                 float u = Mathf.Clamp01(t / crushDur);
-                float slam = u * u * u;
-
-                torsoPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-12f, 22f, slam), 0f, 0f);
-                headPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-16f, 14f, slam), 0f, 0f);
-                jawPivot.localRotation = Quaternion.Euler(Mathf.Lerp(34f, 6f, slam), 0f, 0f);
-
-                // Hai cánh tay quặp mạnh về chính giữa tâm Ma Trận (0, 2.0, 0) & 10 ngón vuốt bóp nghiến chặt!
-                leftShoulder.localRotation = Quaternion.Euler(Mathf.Lerp(-18f, 8f, slam), Mathf.Lerp(-52f, 26f, slam), Mathf.Lerp(-26f, 8f, slam));
-                rightShoulder.localRotation = Quaternion.Euler(Mathf.Lerp(-18f, 8f, slam), Mathf.Lerp(52f, -26f, slam), Mathf.Lerp(26f, -8f, slam));
-                leftElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(34f, 44f, slam), 0f);
-                rightElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(-34f, -44f, slam), 0f);
-                SetHandCurl(leftFingerJoints, -1f, slam);
-                SetHandCurl(rightFingerJoints, 1f, slam);
+                rig.TickDemonCrush(u * u * u);
                 yield return null;
             }
 
-            // === GIAI ĐOẠN 3: NỔ VÒNG TRÒN VÀNG + HUYẾT LÔI + 6 TIA SÉT ZIC-ZAC + KHÓI ĐEN CUỘN BỐC ===
-            light.intensity = 84f;
-            light.range = 36f;
-            foreach (var e in ProceduralEnemy.ActiveEnemies)
+            // GIAI ĐOẠN 3: NỔ VÒNG VÀNG + HUYẾT LÔI + TIA SÉT + THIÊU ĐỐT TU LA
+            var hitList = ProceduralEnemy.ActiveEnemies;
+            for (int i = hitList.Count - 1; i >= 0; i--)
             {
+                var e = hitList[i];
                 if (e == null || e.IsDead) continue;
                 if (Vector3.Distance(e.transform.position, center) <= 10.2f)
                 {
-                    e.TakeDamage(175f * dmgMult, false, true);
-                    e.ApplyStun(1.85f);
+                    e.TakeDamage(215f * dmgMult, false, true);
+                    if (!e.IsDead)
+                    {
+                        e.ApplyBurn(4.0f, 18f * dmgMult);
+                        e.ApplyStun(1.85f);
+                    }
                 }
             }
 
-            var shock1 = SpawnMeshPart("BloodShock1", root.transform, _ringMesh, matShockWave, new Vector3(0f, 1.8f, 0f), Quaternion.identity, Vector3.one * 1.5f);
-            var shock2 = SpawnMeshPart("AbyssShock2", root.transform, _ringMesh, matShockWave2, new Vector3(0f, 3.2f, 0f), Quaternion.identity, Vector3.one * 1.2f);
-            // Vòng tròn xung kích màu vàng kim bung tròn sắc nét ngay tâm bóp nghiến!
-            var goldCircleGround = SpawnMeshPart("GoldClapRingGround", root.transform, _ringMesh, matGoldWave, new Vector3(0f, 0.65f, 0f), Quaternion.identity, Vector3.one * 1.1f);
-            var goldCircleVert = SpawnMeshPart("GoldClapRingVertical", root.transform, _ringMesh, matGoldWave, new Vector3(0f, 2.5f, 0f), Quaternion.Euler(0f, 0f, 90f), Vector3.one * 1.0f);
-
-            // 18 tia sáng & mảnh năng lượng màu vàng văng tỏa 360° lúc Đại Quỷ bóp nát!
-            var goldSparks = new List<(Transform tr, Vector3 vel)>(18);
-            for (int i = 0; i < 18; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 18f + Random.Range(-0.10f, 0.10f);
-                Vector3 v = new Vector3(Mathf.Cos(ang), Random.Range(0.45f, 1.45f), Mathf.Sin(ang)).normalized * Random.Range(11f, 19f);
-                var sp = SpawnMeshPart($"GoldClapSpark_{i}", root.transform, _shardMesh, matGoldSpark, new Vector3(0f, 2.4f, 0f), Quaternion.LookRotation(v), new Vector3(0.28f, 0.28f, 1.75f));
-                goldSparks.Add((sp.transform, v));
-            }
-
-            var bolts = new List<Transform>(6);
-            for (int i = 0; i < 6; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 6f + 0.25f;
-                var b = SpawnMeshPart($"BloodBolt_{i}", root.transform, _boltMesh, matLightning,
-                    new Vector3(Mathf.Cos(ang) * 1.6f, 0.5f, Mathf.Sin(ang) * 1.6f),
-                    Quaternion.Euler(Random.Range(-24f, 24f), ang * Mathf.Rad2Deg, Random.Range(-24f, 24f)),
-                    new Vector3(1.1f, 12.5f, 1.1f));
-                bolts.Add(b.transform);
-            }
-
-            var smokes = new List<(Transform tr, Vector3 vel)>(10);
-            for (int i = 0; i < 10; i++)
-            {
-                float ang = i * Mathf.PI * 2f / 10f;
-                Vector3 v = new Vector3(Mathf.Cos(ang) * 4.5f, Random.Range(3.5f, 7.5f), Mathf.Sin(ang) * 4.5f);
-                var sm = SpawnMeshPart($"AbyssSmoke_{i}", root.transform, _meteorMesh, matSmoke,
-                    new Vector3(Mathf.Cos(ang) * 1.4f, 2.2f, Mathf.Sin(ang) * 1.4f), Random.rotation, Vector3.one * 1.4f);
-                smokes.Add((sm.transform, v));
-            }
-
-            float p3Dur = 1.08f;
+            rig.BeginCrushBurst();
+            const float p3Dur = 1.08f;
             for (float t = 0f; t < p3Dur; t += Time.deltaTime)
             {
-                float u = Mathf.Clamp01(t / p3Dur);
-                float ease = 1f - Mathf.Pow(1f - u, 3f);
-
-                shock1.transform.localScale = Vector3.one * Mathf.Lerp(1.5f, 16.5f, ease);
-                shock2.transform.localScale = Vector3.one * Mathf.Lerp(1.2f, 13.8f, ease);
-                goldCircleGround.transform.localScale = Vector3.one * Mathf.Lerp(1.1f, 14.8f, ease);
-                goldCircleVert.transform.localScale = Vector3.one * Mathf.Lerp(1.0f, 11.5f, ease);
-                SetMatColor(matShockWave, new Color(bloodRed.r, bloodRed.g, bloodRed.b, (1f - u) * 0.95f));
-                SetMatColor(matShockWave2, new Color(abyssPurple.r, abyssPurple.g, abyssPurple.b, (1f - u) * 0.90f));
-                SetMatColor(matGoldWave, new Color(1.0f, 0.84f, 0.22f, (1f - u) * 0.98f));
-                SetMatColor(matGoldSpark, new Color(1.0f, 0.90f, 0.34f, (1f - u) * 0.98f));
-
-                for (int i = 0; i < goldSparks.Count; i++)
-                {
-                    var gs = goldSparks[i];
-                    gs.vel += Vector3.down * 24f * Time.deltaTime;
-                    gs.tr.localPosition += gs.vel * Time.deltaTime;
-                    if (gs.vel.sqrMagnitude > 0.1f)
-                        gs.tr.localRotation = Quaternion.LookRotation(gs.vel);
-                    gs.tr.localScale = Vector3.Lerp(new Vector3(0.28f, 0.28f, 1.75f), Vector3.zero, u);
-                    goldSparks[i] = gs;
-                }
-
-                // Rung siết nhẹ bàn tay quỷ khi đang bóp chặt rồi lặn chìm xuống vực thẳm ở nửa sau!
-                if (u <= 0.42f)
-                {
-                    float squeeze = 0.92f + 0.08f * Mathf.Sin(t * 48f);
-                    SetHandCurl(leftFingerJoints, -1f, squeeze);
-                    SetHandCurl(rightFingerJoints, 1f, squeeze);
-                }
-                else
-                {
-                    float sinkU = Mathf.InverseLerp(0.42f, 1f, u);
-                    demonRig.transform.localPosition = new Vector3(0f, Mathf.Lerp(0.2f, -12.5f, sinkU * sinkU), -4.9f);
-                }
-
-                float boltA = Mathf.Clamp01(1f - t / 0.42f);
-                SetMatColor(matLightning, new Color(1f, 0.30f, 0.45f, boltA));
-                for (int i = 0; i < bolts.Count; i++)
-                    bolts[i].Rotate(0f, 420f * Time.deltaTime, 0f);
-
-                for (int i = 0; i < smokes.Count; i++)
-                {
-                    var s = smokes[i];
-                    s.tr.localPosition += s.vel * (1f - u * 0.6f) * Time.deltaTime;
-                    s.tr.localScale = Vector3.one * Mathf.Lerp(1.4f, 4.4f, ease);
-                }
-                SetMatColor(matSmoke, new Color(0.06f, 0.02f, 0.09f, 0.78f * (1f - u)));
-
-                float fade = 1f - u;
-                SetMatColor(matPitCore, new Color(0.04f, 0.01f, 0.06f, 0.90f * fade));
-                SetMatColor(matOuterRing, new Color(bloodRed.r, bloodRed.g, bloodRed.b, 0.95f * fade));
-                SetMatColor(matOcta, new Color(abyssPurple.r, abyssPurple.g, abyssPurple.b, 0.92f * fade));
-                SetMatColor(matChain, new Color(1f, 0.24f, 0.30f, 0.92f * fade));
-                light.intensity = 84f * fade * fade;
-                outerRing.transform.Rotate(0f, -70f * Time.deltaTime, 0f);
-                octagram.transform.Rotate(0f, 95f * Time.deltaTime, 0f);
+                rig.TickCrushBurst(t, Mathf.Clamp01(t / p3Dur), Time.deltaTime);
                 yield return null;
             }
 
-            CleanupVfx(root, mats);
+            ReturnRig(PoolKeyAsuraInfernal, rig.gameObject);
         }
 
-        private GameObject BuildColossalAbyssDemon(
-            string name, Transform parent,
-            Material skinMat, Material armorMat, Material clawMat, Material eyeMat, Material auraMat,
-            out Transform torsoPivot, out Transform headPivot, out Transform jawPivot,
-            out Transform leftShoulder, out Transform rightShoulder,
-            out Transform leftElbow, out Transform rightElbow,
-            out List<Transform> leftFingerJoints, out List<Transform> rightFingerJoints)
+        #endregion
+
+        #region Shared Assets & Non-Plastic Sculpted Rig Builders
+
+        private static void EnsureAssets()
         {
-            var demon = new GameObject(name);
-            demon.transform.SetParent(parent, false);
-
-            var torsoGo = new GameObject("DemonTorsoPivot");
-            torsoGo.transform.SetParent(demon.transform, false);
-            torsoGo.transform.localPosition = new Vector3(0f, 1.2f, 0f);
-            torsoPivot = torsoGo.transform;
-
-            // 1. THÂN ĐẠI QUỶ KHỔNG LỒ (Lồng ngực cơ bắp đen obsidian, Lõi tim Địa Ngục rực cháy, Gai xương sườn & Giáp lưng)
-            SpawnPrimitivePart("Waist", torsoPivot, PrimitiveType.Cylinder, skinMat, new Vector3(0f, 1.2f, 0f), Quaternion.identity, new Vector3(3.6f, 1.8f, 2.5f), true);
-            SpawnPrimitivePart("ChestUpper", torsoPivot, PrimitiveType.Sphere, skinMat, new Vector3(0f, 4.1f, 0.2f), Quaternion.identity, new Vector3(6.2f, 4.4f, 3.9f), true);
-            SpawnPrimitivePart("SternumArmor", torsoPivot, PrimitiveType.Cube, armorMat, new Vector3(0f, 4.2f, 1.85f), Quaternion.Euler(-8f, 0f, 45f), new Vector3(1.65f, 1.65f, 0.65f), true);
-            SpawnPrimitivePart("AbyssHeart", torsoPivot, PrimitiveType.Sphere, clawMat, new Vector3(0f, 4.2f, 2.05f), Quaternion.identity, new Vector3(1.15f, 1.15f, 0.55f));
-
-            // 6 Gai xương sườn quỷ + 5 Gai sống lưng khổng lồ
-            for (int r = 0; r < 3; r++)
-            {
-                float ry = 2.6f + r * 0.95f;
-                SpawnMeshPart($"DemonRibL_{r}", torsoPivot, _curvedTalonMesh, armorMat, new Vector3(-2.4f, ry, 1.15f), Quaternion.Euler(10f, 58f, -15f), new Vector3(0.55f, 0.55f, 1.95f));
-                SpawnMeshPart($"DemonRibR_{r}", torsoPivot, _curvedTalonMesh, armorMat, new Vector3(2.4f, ry, 1.15f), Quaternion.Euler(10f, -58f, 15f), new Vector3(0.55f, 0.55f, 1.95f));
-                SpawnMeshPart($"BackSpike_{r}", torsoPivot, _curvedTalonMesh, clawMat, new Vector3(0f, 3.0f + r * 1.35f, -1.65f), Quaternion.Euler(-135f, 0f, 0f), new Vector3(0.68f, 0.68f, 2.45f));
-            }
-
-            // 2. ĐẦU ĐẠI QUỶ DỮ TỢN (4 Sừng cong khổng lồ, 3 Mắt quỷ sáng rực, Hàm nanh gầm mở khớp động!)
-            var headGo = new GameObject("DemonHeadPivot");
-            headGo.transform.SetParent(torsoPivot, false);
-            headGo.transform.localPosition = new Vector3(0f, 6.55f, 0.55f);
-            headPivot = headGo.transform;
-
-            SpawnPrimitivePart("Skull", headPivot, PrimitiveType.Sphere, skinMat, new Vector3(0f, 1.15f, 0f), Quaternion.identity, new Vector3(2.85f, 2.65f, 2.95f), true);
-            SpawnPrimitivePart("CrownPlate", headPivot, PrimitiveType.Cube, armorMat, new Vector3(0f, 1.95f, 0.95f), Quaternion.Euler(-18f, 0f, 0f), new Vector3(1.85f, 0.68f, 1.15f), true);
-            // 2 Đại Sừng Quỷ Vương cong vút sang 2 bên hướng tới trước + 2 Sừng Hoàng Đế trên đỉnh
-            SpawnMeshPart("KingHornL", headPivot, _curvedTalonMesh, armorMat, new Vector3(-1.05f, 1.85f, 0.25f), Quaternion.Euler(-48f, -52f, -25f), new Vector3(0.85f, 0.85f, 3.85f));
-            SpawnMeshPart("KingHornR", headPivot, _curvedTalonMesh, armorMat, new Vector3(1.05f, 1.85f, 0.25f), Quaternion.Euler(-48f, 52f, 25f), new Vector3(0.85f, 0.85f, 3.85f));
-            SpawnMeshPart("CrownHornL", headPivot, _curvedTalonMesh, clawMat, new Vector3(-0.52f, 2.25f, 0.55f), Quaternion.Euler(-72f, -18f, 0f), new Vector3(0.52f, 0.52f, 2.45f));
-            SpawnMeshPart("CrownHornR", headPivot, _curvedTalonMesh, clawMat, new Vector3(0.52f, 2.25f, 0.55f), Quaternion.Euler(-72f, 18f, 0f), new Vector3(0.52f, 0.52f, 2.45f));
-
-            // 3 Con mắt Quỷ Thần phát sáng rực rỡ + Chân mày xếch dữ tợn
-            SpawnPrimitivePart("EyeL", headPivot, PrimitiveType.Cube, eyeMat, new Vector3(-0.62f, 1.32f, 1.34f), Quaternion.Euler(0f, -16f, -18f), new Vector3(0.68f, 0.24f, 0.18f));
-            SpawnPrimitivePart("EyeR", headPivot, PrimitiveType.Cube, eyeMat, new Vector3(0.62f, 1.32f, 1.34f), Quaternion.Euler(0f, 16f, 18f), new Vector3(0.68f, 0.24f, 0.18f));
-            SpawnPrimitivePart("ThirdEye", headPivot, PrimitiveType.Cube, clawMat, new Vector3(0f, 1.78f, 1.38f), Quaternion.Euler(0f, 0f, 45f), new Vector3(0.36f, 0.36f, 0.18f));
-            // Nanh hàm trên
-            for (int f = -2; f <= 2; f++)
-            {
-                if (f == 0) continue;
-                SpawnMeshPart($"UpperFang_{f}", headPivot, _shardMesh, eyeMat, new Vector3(f * 0.32f, 0.58f, 1.35f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.18f, 0.18f, Mathf.Abs(f) == 2 ? 0.65f : 0.44f));
-            }
-            // Bờm Hắc Hỏa sau đầu
-            for (int m = -2; m <= 2; m++)
-                SpawnMeshPart($"DemonMane_{m}", headPivot, _bladeMesh, auraMat, new Vector3(m * 0.45f, 1.45f, -1.25f), Quaternion.Euler(-120f, m * 15f, 0f), new Vector3(0.75f, 2.8f, 0.45f));
-
-            // Hàm dưới có khớp mở gầm vang
-            var jawGo = new GameObject("DemonJawPivot");
-            jawGo.transform.SetParent(headPivot, false);
-            jawGo.transform.localPosition = new Vector3(0f, 0.55f, 0.35f);
-            jawPivot = jawGo.transform;
-            SpawnPrimitivePart("LowerJaw", jawPivot, PrimitiveType.Cube, skinMat, new Vector3(0f, -0.22f, 0.68f), Quaternion.identity, new Vector3(1.58f, 0.52f, 1.35f), true);
-            SpawnPrimitivePart("MawFire", jawPivot, PrimitiveType.Sphere, clawMat, new Vector3(0f, 0.08f, 0.55f), Quaternion.identity, new Vector3(1.15f, 0.38f, 0.95f));
-            for (int f = -2; f <= 2; f++)
-            {
-                if (f == 0) continue;
-                SpawnMeshPart($"LowerFang_{f}", jawPivot, _curvedTalonMesh, eyeMat, new Vector3(f * 0.34f, 0.05f, 1.25f), Quaternion.Euler(-80f, 0f, 0f), new Vector3(0.20f, 0.20f, Mathf.Abs(f) == 2 ? 0.72f : 0.48f));
-            }
-
-            // 3. HAI CÁNH TAY QUỶ KHỔNG LỒ VƯƠN RA TRƯỚC + BÀN TAY 5 NGÓN VUỐT CO BÓP ĐỘNG!
-            leftFingerJoints = new List<Transform>(8);
-            rightFingerJoints = new List<Transform>(8);
-            leftShoulder = BuildColossalDemonArm("Left", -1f, torsoPivot, skinMat, armorMat, clawMat, out leftElbow, leftFingerJoints);
-            rightShoulder = BuildColossalDemonArm("Right", 1f, torsoPivot, skinMat, armorMat, clawMat, out rightElbow, rightFingerJoints);
-
-            return demon;
-        }
-
-        private Transform BuildColossalDemonArm(
-            string sideName, float sideSign, Transform torsoPivot,
-            Material skinMat, Material armorMat, Material clawMat,
-            out Transform elbowPivot, List<Transform> fingerJoints)
-        {
-            var shoulderGo = new GameObject($"DemonShoulder_{sideName}");
-            shoulderGo.transform.SetParent(torsoPivot, false);
-            shoulderGo.transform.localPosition = new Vector3(sideSign * 3.35f, 5.15f, 0.35f);
-
-            // Giáp vai gai quỷ 3 sừng cong vút
-            SpawnPrimitivePart("Pauldron", shoulderGo.transform, PrimitiveType.Sphere, armorMat, new Vector3(sideSign * 0.55f, 0.35f, 0f), Quaternion.identity, new Vector3(2.45f, 2.05f, 2.45f), true);
-            SpawnMeshPart("ShoulderSpike1", shoulderGo.transform, _curvedTalonMesh, clawMat, new Vector3(sideSign * 1.15f, 0.95f, 0f), Quaternion.Euler(-55f, sideSign * 85f, 0f), new Vector3(0.58f, 0.58f, 2.25f));
-            SpawnMeshPart("ShoulderSpike2", shoulderGo.transform, _curvedTalonMesh, armorMat, new Vector3(sideSign * 0.85f, 1.25f, -0.45f), Quaternion.Euler(-68f, sideSign * 115f, 0f), new Vector3(0.46f, 0.46f, 1.85f));
-
-            // Bắp tay trên vươn ra trước (+Z)
-            SpawnPrimitivePart("UpperArm", shoulderGo.transform, PrimitiveType.Capsule, skinMat, new Vector3(sideSign * 0.35f, -0.35f, 1.85f), Quaternion.Euler(82f, sideSign * 8f, 0f), new Vector3(1.85f, 2.15f, 1.85f), true);
-
-            // Khớp Khuỷu tay -> Cẳng tay -> Bàn tay 5 ngón vuốt sắc nhọn (giữ trọn chất đẹp của bàn tay Địa Ngục Trảo!)
-            var elbowGo = new GameObject($"DemonElbow_{sideName}");
-            elbowGo.transform.SetParent(shoulderGo.transform, false);
-            elbowGo.transform.localPosition = new Vector3(sideSign * 0.55f, -0.65f, 3.65f);
-            elbowPivot = elbowGo.transform;
-
-            SpawnPrimitivePart("ElbowJoint", elbowPivot, PrimitiveType.Sphere, armorMat, Vector3.zero, Quaternion.identity, Vector3.one * 1.95f, true);
-            SpawnMeshPart("ElbowSpur", elbowPivot, _curvedTalonMesh, clawMat, new Vector3(sideSign * 0.65f, 0f, -0.55f), Quaternion.Euler(-25f, sideSign * 145f, 0f), new Vector3(0.55f, 0.55f, 2.15f));
-            SpawnPrimitivePart("Forearm", elbowPivot, PrimitiveType.Capsule, skinMat, new Vector3(0f, -0.15f, 1.85f), Quaternion.Euler(86f, 0f, 0f), new Vector3(1.68f, 2.05f, 1.78f), true);
-            SpawnPrimitivePart("WristShackle", elbowPivot, PrimitiveType.Cube, armorMat, new Vector3(0f, -0.22f, 3.25f), Quaternion.identity, new Vector3(2.05f, 2.45f, 0.78f), true);
-
-            // Bàn tay Quỷ vươn về phía trước (+Z), lòng bàn tay hướng vào giữa (-sideSign) để BÓP NGHIẾN!
-            var hand = new GameObject($"DemonHand_{sideName}");
-            hand.transform.SetParent(elbowPivot, false);
-            hand.transform.localPosition = new Vector3(0f, -0.25f, 3.65f);
-            // Xoay cho trục +Y của bàn tay hướng thẳng ra +Z (phía trước), lòng bàn tay hướng vào tâm!
-            hand.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-
-            float inward = -sideSign;
-            SpawnPrimitivePart("Palm", hand.transform, PrimitiveType.Cube, skinMat, new Vector3(0f, 1.55f, 0f), Quaternion.identity, new Vector3(1.25f, 2.95f, 3.65f), true);
-            SpawnPrimitivePart("BackArmor", hand.transform, PrimitiveType.Cube, armorMat, new Vector3(sideSign * 0.52f, 1.60f, 0f), Quaternion.identity, new Vector3(0.48f, 2.35f, 3.05f), true);
-
-            float[] zOffsets = { -1.32f, -0.44f, 0.44f, 1.32f };
-            float[] lengths = { 2.35f, 2.85f, 2.75f, 2.15f };
-            for (int i = 0; i < 4; i++)
-            {
-                var fingerBase = new GameObject($"Finger_{i}");
-                fingerBase.transform.SetParent(hand.transform, false);
-                fingerBase.transform.localPosition = new Vector3(0f, 2.95f, zOffsets[i]);
-                fingerBase.transform.localRotation = Quaternion.Euler(0f, 0f, inward * -22f);
-                fingerJoints.Add(fingerBase.transform);
-
-                float seg1 = lengths[i] * 0.55f;
-                float seg2 = lengths[i] * 0.48f;
-                SpawnPrimitivePart("Seg1", fingerBase.transform, PrimitiveType.Capsule, skinMat, new Vector3(0f, seg1 * 0.5f, 0f), Quaternion.identity, new Vector3(0.62f, seg1 * 0.58f, 0.64f), true);
-                SpawnPrimitivePart("Knuckle", fingerBase.transform, PrimitiveType.Sphere, armorMat, new Vector3(0f, seg1, 0f), Quaternion.identity, Vector3.one * 0.74f);
-
-                var tipPivot = new GameObject("TipPivot");
-                tipPivot.transform.SetParent(fingerBase.transform, false);
-                tipPivot.transform.localPosition = new Vector3(0f, seg1, 0f);
-                tipPivot.transform.localRotation = Quaternion.Euler(0f, 0f, inward * -32f);
-                fingerJoints.Add(tipPivot.transform);
-
-                SpawnPrimitivePart("Seg2", tipPivot.transform, PrimitiveType.Capsule, skinMat, new Vector3(0f, seg2 * 0.5f, 0f), Quaternion.identity, new Vector3(0.50f, seg2 * 0.58f, 0.52f), true);
-                SpawnMeshPart("Claw", tipPivot.transform, _curvedTalonMesh, clawMat, new Vector3(0f, seg2, 0f), Quaternion.Euler(-90f, sideSign * 90f, 0f), new Vector3(0.42f, 0.46f, 1.85f));
-            }
-
-            // Ngón cái Quỷ khóa mặt trên khi bóp nghiến
-            var thumb = new GameObject("Thumb");
-            thumb.transform.SetParent(hand.transform, false);
-            thumb.transform.localPosition = new Vector3(inward * 0.35f, 1.35f, -1.95f);
-            thumb.transform.localRotation = Quaternion.Euler(-38f, 0f, inward * -32f);
-            SpawnPrimitivePart("ThumbSeg", thumb.transform, PrimitiveType.Capsule, skinMat, new Vector3(0f, 0.95f, 0f), Quaternion.identity, new Vector3(0.68f, 1.05f, 0.68f), true);
-            SpawnMeshPart("ThumbClaw", thumb.transform, _curvedTalonMesh, clawMat, new Vector3(0f, 1.85f, 0f), Quaternion.Euler(-90f, sideSign * 90f, 0f), new Vector3(0.45f, 0.48f, 1.65f));
-
-            return shoulderGo.transform;
-        }
-
-        private static void CleanupVfx(GameObject root, List<Material> mats)
-        {
-            if (root != null) Destroy(root);
-            if (mats != null)
-            {
-                for (int i = 0; i < mats.Count; i++)
-                    if (mats[i] != null) Destroy(mats[i]);
-            }
-        }
-
-        // =================================================================================================
-        // PROCEDURAL MESH BUILDERS (SẮC NÉT, KHÔNG THÔ, TÁI SỬ DỤNG)
-        // =================================================================================================
-        private static Mesh BuildHollowRingMesh(float innerRatio, int segments)
-        {
-            var mesh = new Mesh { name = "ThirdSkill_HollowRing" };
-            var verts = new Vector3[(segments + 1) * 2];
-            var uvs = new Vector2[verts.Length];
-            var tris = new int[segments * 6];
-
-            for (int i = 0; i <= segments; i++)
-            {
-                float t = i / (float)segments;
-                float ang = t * Mathf.PI * 2f;
-                float c = Mathf.Cos(ang);
-                float s = Mathf.Sin(ang);
-                verts[i * 2] = new Vector3(c * innerRatio, 0f, s * innerRatio);
-                verts[i * 2 + 1] = new Vector3(c, 0f, s);
-                uvs[i * 2] = new Vector2(t, 0f);
-                uvs[i * 2 + 1] = new Vector2(t, 1f);
-                if (i < segments)
-                {
-                    int b = i * 2;
-                    int ti = i * 6;
-                    tris[ti] = b; tris[ti + 1] = b + 1; tris[ti + 2] = b + 2;
-                    tris[ti + 3] = b + 2; tris[ti + 4] = b + 1; tris[ti + 5] = b + 3;
-                }
-            }
-            mesh.vertices = verts;
-            mesh.uv = uvs;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            return mesh;
-        }
-
-        private static Mesh BuildOctagramMesh(float outerR, float innerR, float halfThickness)
-        {
-            // Hai hình vuông đan chéo tạo pháp trận Bát Quái 8 cánh sắc nét
-            var mesh = new Mesh { name = "ThirdSkill_Octagram" };
-            var verts = new List<Vector3>();
-            var tris = new List<int>();
-
-            void AddQuadLine(Vector3 a, Vector3 b)
-            {
-                Vector3 dir = (b - a).normalized;
-                Vector3 perp = new Vector3(-dir.z, 0f, dir.x) * halfThickness;
-                int idx = verts.Count;
-                verts.Add(a - perp); verts.Add(a + perp);
-                verts.Add(b + perp); verts.Add(b - perp);
-                tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
-                tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 3);
-            }
-
-            for (int sq = 0; sq < 2; sq++)
-            {
-                float rot = sq * Mathf.PI * 0.25f;
-                Vector3[] corners = new Vector3[4];
-                for (int i = 0; i < 4; i++)
-                {
-                    float a = rot + i * Mathf.PI * 0.5f;
-                    corners[i] = new Vector3(Mathf.Cos(a) * outerR, 0f, Mathf.Sin(a) * outerR);
-                }
-                for (int i = 0; i < 4; i++)
-                    AddQuadLine(corners[i], corners[(i + 1) % 4]);
-            }
-
-            for (int i = 0; i < 8; i++)
-            {
-                float a = i * Mathf.PI * 0.25f;
-                Vector3 pIn = new Vector3(Mathf.Cos(a) * innerR, 0f, Mathf.Sin(a) * innerR);
-                Vector3 pOut = new Vector3(Mathf.Cos(a) * outerR, 0f, Mathf.Sin(a) * outerR);
-                AddQuadLine(pIn, pOut);
-            }
-
-            mesh.SetVertices(verts);
-            mesh.SetTriangles(tris, 0);
-            mesh.RecalculateNormals();
-            return mesh;
-        }
-
-        private static Mesh BuildHelixRibbonMesh(float radius, float height, float turns, float ribbonWidth, int steps)
-        {
-            var mesh = new Mesh { name = "ThirdSkill_HelixRibbon" };
-            var verts = new Vector3[(steps + 1) * 2];
-            var tris = new int[steps * 6];
-            for (int i = 0; i <= steps; i++)
-            {
-                float u = i / (float)steps;
-                float ang = u * turns * Mathf.PI * 2f;
-                float r = radius * Mathf.Lerp(1.0f, 0.55f, u);
-                float w = ribbonWidth * Mathf.Sin(u * Mathf.PI);
-                Vector3 p = new Vector3(Mathf.Cos(ang) * r, u * height, Mathf.Sin(ang) * r);
-                verts[i * 2] = p + Vector3.up * w;
-                verts[i * 2 + 1] = p - Vector3.up * w;
-                if (i < steps)
-                {
-                    int b = i * 2;
-                    int ti = i * 6;
-                    tris[ti] = b; tris[ti + 1] = b + 2; tris[ti + 2] = b + 1;
-                    tris[ti + 3] = b + 1; tris[ti + 4] = b + 2; tris[ti + 5] = b + 3;
-                }
-            }
-            mesh.vertices = verts;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            return mesh;
-        }
-
-        private static Mesh BuildDiamondSwordBladeMesh()
-        {
-            // Lưỡi kiếm vát 4 mặt hình kim cương: mũi nhọn tại y=0, vai kiếm tại y=0.22..1.0
-            var mesh = new Mesh { name = "ThirdSkill_SwordBlade" };
-            Vector3 tip = new Vector3(0f, 0f, 0f);
-            Vector3 mL = new Vector3(-0.5f, 0.22f, 0f);
-            Vector3 mR = new Vector3(0.5f, 0.22f, 0f);
-            Vector3 mF = new Vector3(0f, 0.22f, 0.5f);
-            Vector3 mB = new Vector3(0f, 0.22f, -0.5f);
-            Vector3 tL = new Vector3(-0.42f, 1.0f, 0f);
-            Vector3 tR = new Vector3(0.42f, 1.0f, 0f);
-            Vector3 tF = new Vector3(0f, 1.0f, 0.45f);
-            Vector3 tB = new Vector3(0f, 1.0f, -0.45f);
-
-            var verts = new Vector3[] { tip, mL, mR, mF, mB, tL, tR, tF, tB };
-            var tris = new int[]
-            {
-                // Mũi nhọn 4 mặt
-                0, 3, 1,  0, 2, 3,  0, 4, 2,  0, 1, 4,
-                // Thân lưỡi kiếm 4 mặt vát sắc
-                1, 3, 7,  1, 7, 5,
-                3, 2, 6,  3, 6, 7,
-                2, 4, 8,  2, 8, 6,
-                4, 1, 5,  4, 5, 8,
-                // Đỉnh gốc lưỡi
-                5, 7, 6,  5, 6, 8
-            };
-            mesh.vertices = verts;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            return mesh;
-        }
-
-        private static Mesh BuildCraggyMeteorMesh(int lonSegments, int latSegments)
-        {
-            var mesh = new Mesh { name = "ThirdSkill_CraggyMeteor" };
-            var verts = new List<Vector3>();
-            var uvs = new List<Vector2>();
-            var tris = new List<int>();
-
-            for (int y = 0; y <= latSegments; y++)
-            {
-                float v = y / (float)latSegments;
-                float phi = v * Mathf.PI;
-                for (int x = 0; x <= lonSegments; x++)
-                {
-                    float u = x / (float)lonSegments;
-                    float theta = u * Mathf.PI * 2f;
-                    Vector3 dir = new Vector3(Mathf.Sin(phi) * Mathf.Cos(theta), Mathf.Cos(phi), Mathf.Sin(phi) * Mathf.Sin(theta));
-                    float n = Mathf.PerlinNoise(dir.x * 2.1f + 3.7f, dir.z * 2.1f + dir.y * 1.8f + 5.1f);
-                    float r = 0.78f + n * 0.42f;
-                    verts.Add(dir * r);
-                    uvs.Add(new Vector2(u, v));
-                }
-            }
-
-            int stride = lonSegments + 1;
-            for (int y = 0; y < latSegments; y++)
-            {
-                for (int x = 0; x < lonSegments; x++)
-                {
-                    int i0 = y * stride + x;
-                    int i1 = i0 + 1;
-                    int i2 = i0 + stride;
-                    int i3 = i2 + 1;
-                    tris.Add(i0); tris.Add(i2); tris.Add(i1);
-                    tris.Add(i1); tris.Add(i2); tris.Add(i3);
-                }
-            }
-
-            mesh.SetVertices(verts);
-            mesh.SetUVs(0, uvs);
-            mesh.SetTriangles(tris, 0);
-            mesh.RecalculateNormals();
-            return mesh;
-        }
-
-        private static Mesh BuildCrystalShardMesh()
-        {
-            var mesh = new Mesh { name = "ThirdSkill_CrystalShard" };
-            var verts = new Vector3[]
-            {
-                new Vector3(0f, 0f, 1.0f),
-                new Vector3(-0.5f, 0f, 0.25f),
-                new Vector3(0.5f, 0f, 0.25f),
-                new Vector3(0f, 0.5f, 0.25f),
-                new Vector3(0f, -0.5f, 0.25f),
-                new Vector3(0f, 0f, 0f)
-            };
-            var tris = new int[]
-            {
-                0, 1, 3,  0, 3, 2,  0, 2, 4,  0, 4, 1,
-                5, 3, 1,  5, 2, 3,  5, 4, 2,  5, 1, 4
-            };
-            mesh.vertices = verts;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            return mesh;
-        }
-
-        private static Mesh BuildZigZagBoltMesh(int segments, float jitter, float width)
-        {
-            var mesh = new Mesh { name = "ThirdSkill_ZigZagBolt" };
-            var verts = new Vector3[(segments + 1) * 4];
-            var tris = new int[segments * 12];
-            var rng = new System.Random(1337);
-
-            for (int i = 0; i <= segments; i++)
-            {
-                float u = i / (float)segments;
-                float jx = (i == 0 || i == segments) ? 0f : ((float)rng.NextDouble() * 2f - 1f) * jitter;
-                float jz = (i == 0 || i == segments) ? 0f : ((float)rng.NextDouble() * 2f - 1f) * jitter;
-                float w = width * Mathf.Lerp(1.1f, 0.45f, u);
-                Vector3 c = new Vector3(jx, u, jz);
-                verts[i * 4 + 0] = c + new Vector3(-w, 0f, 0f);
-                verts[i * 4 + 1] = c + new Vector3(w, 0f, 0f);
-                verts[i * 4 + 2] = c + new Vector3(0f, 0f, -w);
-                verts[i * 4 + 3] = c + new Vector3(0f, 0f, w);
-
-                if (i < segments)
-                {
-                    int b = i * 4;
-                    int ti = i * 12;
-                    // Dải mặt phẳng X
-                    tris[ti + 0] = b + 0; tris[ti + 1] = b + 4; tris[ti + 2] = b + 1;
-                    tris[ti + 3] = b + 1; tris[ti + 4] = b + 4; tris[ti + 5] = b + 5;
-                    // Dải mặt phẳng Z chéo góc (nhìn 360° không bị mỏng!)
-                    tris[ti + 6] = b + 2; tris[ti + 7] = b + 6; tris[ti + 8] = b + 3;
-                    tris[ti + 9] = b + 3; tris[ti + 10] = b + 6; tris[ti + 11] = b + 7;
-                }
-            }
-            mesh.vertices = verts;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            return mesh;
+            MultiLayerCombatVfx.EnsureSharedAssets();
+            if (_curvedTalonMesh == null)
+                _curvedTalonMesh = MultiLayerCombatVfx.FinalizeMesh(BuildCurvedTalonMesh(10, 8));
         }
 
         private static Mesh BuildCurvedTalonMesh(int lengthSteps, int radialSegments)
         {
-            // Móng vuốt rồng uốn cong lưỡi liềm (gốc tại z=0, vươn tới z=1 và uốn cong chúc xuống -Y, nhọn hoắt ở đầu!)
             var mesh = new Mesh { name = "ThirdSkill_CurvedTalon" };
-            var verts = new List<Vector3>();
-            var tris = new List<int>();
+            var verts = new List<Vector3>((lengthSteps + 1) * radialSegments);
+            var tris = new List<int>(lengthSteps * radialSegments * 6);
 
             for (int i = 0; i <= lengthSteps; i++)
             {
                 float u = i / (float)lengthSteps;
-                // Đường cong móng vuốt rồng tự nhiên: tiến ra +Z và cong quặp xuống -Y
                 float z = Mathf.Sin(u * Mathf.PI * 0.54f) * 1.0f;
                 float y = -Mathf.Pow(u, 1.85f) * 0.62f;
                 Vector3 center = new Vector3(0f, y, z);
 
-                // Thu nhỏ dần về mũi nhọn hoắt (u=1 -> radius=0)
                 float taper = Mathf.Pow(1f - u, 0.85f);
                 float rx = 0.34f * taper;
                 float ry = 0.46f * taper;
 
-                // Pháp tuyến đường cong để tiết diện luôn vuông góc với thân móng
                 float dz = Mathf.Cos(u * Mathf.PI * 0.54f) * (Mathf.PI * 0.54f);
                 float dy = -1.85f * Mathf.Pow(Mathf.Max(0.001f, u), 0.85f) * 0.62f;
                 Vector3 tang = new Vector3(0f, dy, dz).normalized;
@@ -2427,10 +972,8 @@ namespace Shaderwing
                     float ang = r * Mathf.PI * 2f / radialSegments;
                     float ca = Mathf.Cos(ang);
                     float sa = Mathf.Sin(ang);
-                    // Tạo cạnh sống sắc ở mặt dưới & trên móng vuốt
                     float sharpY = sa * ry * (sa < 0f ? 1.25f : 1.0f);
-                    Vector3 offset = Vector3.right * (ca * rx) + upDir * sharpY;
-                    verts.Add(center + offset);
+                    verts.Add(center + Vector3.right * (ca * rx) + upDir * sharpY);
                 }
             }
 
@@ -2448,8 +991,1856 @@ namespace Shaderwing
 
             mesh.SetVertices(verts);
             mesh.SetTriangles(tris, 0);
-            mesh.RecalculateNormals();
             return mesh;
         }
+
+        private abstract class PooledThirdSkillBase : MonoBehaviour, IPoolable
+        {
+            protected MaterialPropertyBlock Mpb;
+            private Light _skillLight;
+            private bool _hasLightSlot;
+
+            protected void CreateControlledLight(Vector3 localPos, Color col, float range)
+            {
+                Mpb ??= new MaterialPropertyBlock();
+                var go = new GameObject("ControlledSkillLight");
+                go.transform.SetParent(transform, false);
+                go.transform.localPosition = localPos;
+                _skillLight = go.AddComponent<Light>();
+                _skillLight.type = LightType.Point;
+                _skillLight.color = col;
+                _skillLight.range = range;
+                _skillLight.shadows = LightShadows.None;
+                _skillLight.enabled = false;
+            }
+
+            protected void AcquireSkillLight(Color col, float intensity, float range)
+            {
+                ReleaseSkillLight();
+                if (_skillLight != null && _activeSkillLights < MaxActiveSkillLights)
+                {
+                    _activeSkillLights++;
+                    _hasLightSlot = true;
+                    _skillLight.color = col;
+                    _skillLight.range = range;
+                    _skillLight.intensity = Mathf.Min(26f, intensity);
+                    _skillLight.enabled = true;
+                }
+            }
+
+            public void SetLightIntensity(float intensity)
+            {
+                if (_hasLightSlot && _skillLight != null)
+                    _skillLight.intensity = Mathf.Min(26f, intensity);
+            }
+
+            protected void ReleaseSkillLight()
+            {
+                if (_hasLightSlot)
+                {
+                    _hasLightSlot = false;
+                    _activeSkillLights = Mathf.Max(0, _activeSkillLights - 1);
+                }
+                if (_skillLight != null)
+                    _skillLight.enabled = false;
+            }
+
+            public virtual void OnSpawned() => Mpb ??= new MaterialPropertyBlock();
+            public virtual void OnDespawned() => ReleaseSkillLight();
+            protected virtual void OnDisable() => ReleaseSkillLight();
+        }
+
+        // --- RIG 1B: NGŨ ẢNH TRẢM TRẬN ---
+        private static GameObject CreateFiveShadowRig()
+        {
+            EnsureAssets();
+            var go = new GameObject("Pooled_NguAnhTramTran");
+            var rig = go.AddComponent<FiveShadowRig>();
+            rig.Build();
+            go.AddComponent<PooledVfxInstance>();
+            return go;
+        }
+
+        private sealed class FiveShadowRig : PooledThirdSkillBase
+        {
+            private static readonly int[] StarOrder = { 0, 2, 4, 1, 3, 0 };
+
+            public Transform ReturnRing, ReturnOcta, OuterRing, InnerOcta;
+            public MeshRenderer ReturnRingMr, ReturnOctaMr, OuterRingMr, InnerOctaMr;
+            public readonly Transform[] Clones = new Transform[5];
+            public readonly List<MeshRenderer> CloneBodyMrs = new List<MeshRenderer>(36);
+            public readonly List<MeshRenderer> CloneSwordMrs = new List<MeshRenderer>(10);
+            public readonly Vector3[] StarPts = new Vector3[5];
+            public readonly Vector3[] ConvergeFrom = new Vector3[5];
+
+            private readonly Transform[] _starBeams = new Transform[5];
+            private readonly MeshRenderer[] _starBeamOuterMrs = new MeshRenderer[5];
+            private readonly MeshRenderer[] _starBeamCoreMrs = new MeshRenderer[5];
+            private readonly MeshRenderer[] _starBeamArcMrs = new MeshRenderer[5];
+
+            public Transform GiantShadow, GiantArmPivot;
+            public Transform SlashArcCore, SlashArcOuter;
+            public MeshRenderer SlashArcCoreMr, SlashArcOuterMr;
+
+            private Transform _groundCleaver, _groundCleaverGlow, _wave1, _wave2, _starFlare;
+            private MeshRenderer _groundCleaverMr, _groundCleaverGlowMr, _wave1Mr, _wave2Mr, _starFlareMr;
+
+            private readonly Transform[] _shards = new Transform[16];
+            private readonly MeshRenderer[] _shardMrs = new MeshRenderer[16];
+            private readonly Vector3[] _shardVels = new Vector3[16];
+
+            public void Build()
+            {
+                Mpb = new MaterialPropertyBlock();
+                ReturnRing = MultiLayerCombatVfx.CreateChildMesh("ReturnMarkRing", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.identity, Vector3.one * 1.9f, out ReturnRingMr);
+                ReturnOcta = MultiLayerCombatVfx.CreateChildMesh("ReturnMarkOcta", transform, MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.identity, Vector3.one * 1.6f, out ReturnOctaMr);
+                OuterRing = MultiLayerCombatVfx.CreateChildMesh("StarOuterRing", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.16f, 0f), Quaternion.identity, Vector3.one * 0.5f, out OuterRingMr);
+                InnerOcta = MultiLayerCombatVfx.CreateChildMesh("StarInnerOcta", transform, MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 0.20f, 0f), Quaternion.identity, Vector3.one * 0.4f, out InnerOctaMr);
+                CreateControlledLight(new Vector3(0f, 2.8f, 0f), new Color(0.32f, 0.86f, 1f), 28f);
+
+                for (int i = 0; i < 5; i++)
+                    Clones[i] = BuildSculptedClone($"SwordClone_{i}", transform, CloneBodyMrs, CloneSwordMrs);
+
+                for (int i = 0; i < 5; i++)
+                {
+                    var holder = new GameObject($"StarSlash_{i}").transform;
+                    holder.SetParent(transform, false);
+                    _starBeams[i] = holder;
+                    MultiLayerCombatVfx.CreateChildMesh("SlashOuter", holder, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.Euler(-90f, 0f, 0f), Vector3.one, out _starBeamOuterMrs[i]);
+                    MultiLayerCombatVfx.CreateChildMesh("SlashCore", holder, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.Euler(-90f, 0f, 0f), Vector3.one, out _starBeamCoreMrs[i]);
+                    MultiLayerCombatVfx.CreateChildMesh("SlashArc", holder, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.Euler(90f, 0f, 0f), Vector3.one, out _starBeamArcMrs[i]);
+                }
+
+                GiantShadow = BuildSculptedGiantFinisher("GiantSwordSaintShadow", transform, CloneBodyMrs, CloneSwordMrs, out GiantArmPivot);
+                SlashArcCore = MultiLayerCombatVfx.CreateChildMesh("FinisherDiagSlashCore", transform, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.identity, Vector3.one, out SlashArcCoreMr);
+                SlashArcOuter = MultiLayerCombatVfx.CreateChildMesh("FinisherDiagSlashOuter", transform, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.identity, Vector3.one, out SlashArcOuterMr);
+
+                _groundCleaver = MultiLayerCombatVfx.CreateChildMesh("GroundSwordCleave", transform, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.identity, Vector3.one, out _groundCleaverMr);
+                _groundCleaverGlow = MultiLayerCombatVfx.CreateChildMesh("GroundSwordCleaveGlow", transform, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.identity, Vector3.one, out _groundCleaverGlowMr);
+                _wave1 = MultiLayerCombatVfx.CreateChildMesh("StarWave1", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.50f, 0f), Quaternion.identity, Vector3.one, out _wave1Mr);
+                _wave2 = MultiLayerCombatVfx.CreateChildMesh("StarWave2", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 1.15f, 0f), Quaternion.identity, Vector3.one, out _wave2Mr);
+                _starFlare = MultiLayerCombatVfx.CreateChildMesh("FinisherStarFlare", transform, MultiLayerCombatVfx.StarFlareMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 1.6f, 0f), Quaternion.identity, Vector3.one, out _starFlareMr);
+
+                for (int i = 0; i < 16; i++)
+                {
+                    _shards[i] = MultiLayerCombatVfx.CreateChildMesh($"StarShard_{i}", transform, MultiLayerCombatVfx.TaperedShardMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.up, Quaternion.identity, new Vector3(0.32f, 0.32f, 1.85f), out _shardMrs[i]);
+                }
+            }
+
+            public void Prepare(Vector3 localStart, float radius, Color cyanGlow, Color iceWhite, Color royalBlue, Color returnCol)
+            {
+                AcquireSkillLight(cyanGlow, 14f, 28f);
+
+                ReturnRing.localPosition = localStart + new Vector3(0f, 0.18f, 0f);
+                ReturnRing.localScale = new Vector3(1.9f, 0.35f, 1.9f);
+                ReturnOcta.localPosition = localStart + new Vector3(0f, 0.22f, 0f);
+                ReturnOcta.localScale = Vector3.one * 1.6f;
+
+                MultiLayerCombatVfx.ApplyUnlitBlock(ReturnRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(returnCol, 1.25f, 0.90f, 1.50f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(ReturnOctaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(returnCol, 1.28f, 0.90f, 1.52f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(OuterRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.30f, 0.94f, 1.55f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(InnerOctaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.35f, 0.96f, 1.58f));
+
+                Color bodyHdr = MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.22f, 0.86f, 1.48f);
+                Color swordHdr = MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.42f, 0.96f, 1.62f);
+                for (int i = 0; i < CloneBodyMrs.Count; i++) MultiLayerCombatVfx.ApplyUnlitBlock(CloneBodyMrs[i], Mpb, bodyHdr);
+                for (int i = 0; i < CloneSwordMrs.Count; i++) MultiLayerCombatVfx.ApplyUnlitBlock(CloneSwordMrs[i], Mpb, swordHdr);
+
+                for (int i = 0; i < 5; i++)
+                {
+                    float ang = i * Mathf.PI * 2f / 5f - Mathf.PI * 0.5f;
+                    StarPts[i] = new Vector3(Mathf.Cos(ang) * radius, 0f, Mathf.Sin(ang) * radius);
+                    Clones[i].gameObject.SetActive(true);
+                    Clones[i].localPosition = localStart;
+                    Vector3 outDir = StarPts[i] - localStart;
+                    if (outDir.sqrMagnitude > 0.01f)
+                        Clones[i].localRotation = Quaternion.LookRotation(outDir.normalized, Vector3.up);
+                    _starBeams[i].gameObject.SetActive(false);
+                }
+
+                GiantShadow.gameObject.SetActive(false);
+                SlashArcCore.gameObject.SetActive(false);
+                SlashArcOuter.gameObject.SetActive(false);
+                _groundCleaver.gameObject.SetActive(false);
+                _groundCleaverGlow.gameObject.SetActive(false);
+                _wave1.gameObject.SetActive(false);
+                _wave2.gameObject.SetActive(false);
+                _starFlare.gameObject.SetActive(false);
+                for (int i = 0; i < 16; i++) _shards[i].gameObject.SetActive(false);
+            }
+
+            public void ActivateStarEdgeBeam(int step, Color cyanGlow, Color iceWhite)
+            {
+                Vector3 a = StarPts[StarOrder[step]] + Vector3.up * 1.15f;
+                Vector3 b = StarPts[StarOrder[step + 1]] + Vector3.up * 1.15f;
+                Vector3 segDir = b - a;
+                float segLen = segDir.magnitude;
+                Quaternion segRot = Quaternion.LookRotation(segDir.normalized, Vector3.up);
+
+                Transform holder = _starBeams[step];
+                holder.gameObject.SetActive(true);
+                holder.localPosition = a;
+                holder.localRotation = segRot;
+
+                _starBeamOuterMrs[step].transform.localPosition = Vector3.zero;
+                _starBeamOuterMrs[step].transform.localScale = new Vector3(0.56f, segLen, 0.16f);
+                _starBeamCoreMrs[step].transform.localPosition = Vector3.zero;
+                _starBeamCoreMrs[step].transform.localScale = new Vector3(0.22f, segLen, 0.24f);
+                _starBeamArcMrs[step].transform.localPosition = new Vector3(0f, 0f, segLen);
+                _starBeamArcMrs[step].transform.localScale = new Vector3(0.88f, segLen, 0.28f);
+
+                Color lineC = MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.32f, 0.94f, 1.55f);
+                Color coreC = MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.45f, 0.98f, 1.62f);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_starBeamOuterMrs[step], Mpb, lineC);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_starBeamArcMrs[step], Mpb, lineC);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_starBeamCoreMrs[step], Mpb, coreC);
+            }
+
+            public void TriggerFinisherDetonation(Quaternion finRot, Color cyanGlow, Color iceWhite, Color royalBlue)
+            {
+                SetLightIntensity(26f);
+                Quaternion groundDiagRot = finRot * Quaternion.Euler(0f, 34f, 0f);
+
+                _groundCleaver.gameObject.SetActive(true);
+                _groundCleaver.localPosition = new Vector3(0f, 0.26f, 0f) - (groundDiagRot * Vector3.forward) * 10.25f;
+                _groundCleaver.localRotation = groundDiagRot * Quaternion.Euler(-90f, 0f, 0f);
+
+                _groundCleaverGlow.gameObject.SetActive(true);
+                _groundCleaverGlow.localPosition = new Vector3(0f, 0.20f, 0f) - (groundDiagRot * Vector3.forward) * 10.75f;
+                _groundCleaverGlow.localRotation = groundDiagRot * Quaternion.Euler(-90f, 0f, 0f);
+
+                _wave1.gameObject.SetActive(true);
+                _wave2.gameObject.SetActive(true);
+                _starFlare.gameObject.SetActive(true);
+
+                for (int i = 0; i < 16; i++)
+                {
+                    _shards[i].gameObject.SetActive(true);
+                    float ang = i * Mathf.PI * 2f / 16f;
+                    Vector3 v = new Vector3(Mathf.Cos(ang), MultiLayerCombatVfx.NextRange(0.75f, 1.65f), Mathf.Sin(ang)).normalized * MultiLayerCombatVfx.NextRange(11f, 19f);
+                    _shardVels[i] = v;
+                    _shards[i].localPosition = Vector3.up * 1.0f;
+                    _shards[i].localRotation = Quaternion.LookRotation(v);
+                }
+            }
+
+            public void TickFinisherDissipation(float u, float dt, Color cyanGlow, Color iceWhite, Color royalBlue, Color returnCol)
+            {
+                float ease = 1f - Mathf.Pow(1f - u, 3f);
+                float a = 1f - u;
+
+                float w1 = Mathf.Lerp(1.5f, 16.5f, ease);
+                float w2 = Mathf.Lerp(1.2f, 13.5f, ease);
+                _wave1.localScale = new Vector3(w1, Mathf.Lerp(1.1f, 0.2f, u), w1);
+                _wave2.localScale = new Vector3(w2, Mathf.Lerp(0.95f, 0.18f, u), w2);
+                _starFlare.localScale = Vector3.one * Mathf.Lerp(4.8f, 0.4f, u);
+                _starFlare.Rotate(0f, 240f * dt, 0f, Space.Self);
+
+                SlashArcCore.localScale = new Vector3(Mathf.Lerp(1.45f, 0.08f, u), 22.5f, 0.35f * a);
+                SlashArcOuter.localScale = new Vector3(Mathf.Lerp(3.8f, 0.15f, u), 22.5f, 0.55f * a);
+                _groundCleaver.localScale = new Vector3(Mathf.Lerp(1.55f, 0.1f, u), 20.5f, 0.22f);
+                _groundCleaverGlow.localScale = new Vector3(Mathf.Lerp(3.40f, 0.2f, u), 21.5f, 0.16f);
+
+                Color coreHdr = MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.42f, 0.98f * a, 1.62f);
+                Color cyanHdr = MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.30f, 0.95f * a, 1.55f);
+                Color blueHdr = MultiLayerCombatVfx.ClampControlledHdr(royalBlue, 1.25f, 0.90f * a, 1.50f);
+
+                MultiLayerCombatVfx.ApplyUnlitBlock(_wave1Mr, Mpb, coreHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_wave2Mr, Mpb, blueHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_starFlareMr, Mpb, coreHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(SlashArcCoreMr, Mpb, coreHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(SlashArcOuterMr, Mpb, cyanHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_groundCleaverMr, Mpb, coreHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_groundCleaverGlowMr, Mpb, cyanHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(OuterRingMr, Mpb, cyanHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(InnerOctaMr, Mpb, coreHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(ReturnRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(returnCol, 1.2f, 0.88f * a, 1.45f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(ReturnOctaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(returnCol, 1.2f, 0.88f * a, 1.45f));
+
+                for (int i = 0; i < 5; i++)
+                {
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_starBeamOuterMrs[i], Mpb, cyanHdr);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_starBeamArcMrs[i], Mpb, cyanHdr);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_starBeamCoreMrs[i], Mpb, coreHdr);
+                }
+
+                for (int i = 0; i < 16; i++)
+                {
+                    _shardVels[i].y -= 25f * dt;
+                    _shards[i].localPosition += _shardVels[i] * dt;
+                    if (_shardVels[i].sqrMagnitude > 0.05f)
+                        _shards[i].localRotation = Quaternion.LookRotation(_shardVels[i]);
+                    _shards[i].localScale = Vector3.Lerp(new Vector3(0.32f, 0.32f, 1.85f), Vector3.zero, u);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_shardMrs[i], Mpb, cyanHdr);
+                }
+
+                SetLightIntensity(26f * a * a);
+                OuterRing.Rotate(0f, 90f * dt, 0f, Space.Self);
+            }
+
+            private static Transform BuildSculptedClone(string name, Transform parent, List<MeshRenderer> bodyMrs, List<MeshRenderer> swordMrs)
+            {
+                var clone = new GameObject(name).transform;
+                clone.SetParent(parent, false);
+                Mesh prism = MultiLayerCombatVfx.BeveledPrismMesh;
+                Mesh limb = MultiLayerCombatVfx.TaperedLimbMesh;
+                Material bodyMat = MultiLayerCombatVfx.SharedWispyAddMat;
+                Material swordMat = MultiLayerCombatVfx.SharedCrispAddMat;
+
+                MultiLayerCombatVfx.CreateChildMesh("Torso", clone, prism, bodyMat, new Vector3(0f, 1.25f, 0f), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.56f, 0.78f, 0.32f), out var mr1); bodyMrs.Add(mr1);
+                MultiLayerCombatVfx.CreateChildMesh("Head", clone, prism, bodyMat, new Vector3(0f, 1.85f, 0.08f), Quaternion.identity, new Vector3(0.42f, 0.42f, 0.42f), out var mr2); bodyMrs.Add(mr2);
+                MultiLayerCombatVfx.CreateChildMesh("LegL", clone, limb, bodyMat, new Vector3(-0.18f, 0.48f, -0.15f), Quaternion.Euler(-22f, 0f, 0f), new Vector3(0.12f, 0.40f, 0.12f), out var mr3); bodyMrs.Add(mr3);
+                MultiLayerCombatVfx.CreateChildMesh("LegR", clone, limb, bodyMat, new Vector3(0.18f, 0.48f, 0.18f), Quaternion.Euler(24f, 0f, 0f), new Vector3(0.12f, 0.40f, 0.12f), out var mr4); bodyMrs.Add(mr4);
+                MultiLayerCombatVfx.CreateChildMesh("ArmR", clone, limb, bodyMat, new Vector3(0.42f, 1.35f, 0.22f), Quaternion.Euler(-55f, 0f, -15f), new Vector3(0.10f, 0.35f, 0.10f), out var mr5); bodyMrs.Add(mr5);
+                MultiLayerCombatVfx.CreateChildMesh("CloneSword", clone, MultiLayerCombatVfx.DiamondBladeMesh, swordMat, new Vector3(0.45f, 1.25f, 2.35f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(0.26f, 2.25f, 0.12f), out var sMr); swordMrs.Add(sMr);
+                return clone;
+            }
+
+            private static Transform BuildSculptedGiantFinisher(string name, Transform parent, List<MeshRenderer> bodyMrs, List<MeshRenderer> swordMrs, out Transform armPivot)
+            {
+                var giant = new GameObject(name).transform;
+                giant.SetParent(parent, false);
+                Mesh prism = MultiLayerCombatVfx.BeveledPrismMesh;
+                Mesh limb = MultiLayerCombatVfx.TaperedLimbMesh;
+                Material bodyMat = MultiLayerCombatVfx.SharedWispyAddMat;
+                Material swordMat = MultiLayerCombatVfx.SharedCrispAddMat;
+
+                MultiLayerCombatVfx.CreateChildMesh("Torso", giant, prism, bodyMat, new Vector3(0f, 1.32f, 0f), Quaternion.identity, new Vector3(0.68f, 0.92f, 0.38f), out var m1); bodyMrs.Add(m1);
+                MultiLayerCombatVfx.CreateChildMesh("ShoulderL", giant, prism, swordMat, new Vector3(-0.46f, 1.72f, 0f), Quaternion.Euler(0f, 0f, 16f), new Vector3(0.32f, 0.22f, 0.42f), out var s1); swordMrs.Add(s1);
+                MultiLayerCombatVfx.CreateChildMesh("ShoulderR", giant, prism, swordMat, new Vector3(0.46f, 1.72f, 0f), Quaternion.Euler(0f, 0f, -16f), new Vector3(0.32f, 0.22f, 0.42f), out var s2); swordMrs.Add(s2);
+                MultiLayerCombatVfx.CreateChildMesh("Head", giant, prism, bodyMat, new Vector3(0f, 2.02f, 0f), Quaternion.identity, new Vector3(0.46f, 0.46f, 0.46f), out var m2); bodyMrs.Add(m2);
+                MultiLayerCombatVfx.CreateChildMesh("Cape", giant, prism, bodyMat, new Vector3(0f, 1.15f, -0.26f), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.86f, 1.35f, 0.10f), out var m3); bodyMrs.Add(m3);
+                MultiLayerCombatVfx.CreateChildMesh("LegL", giant, limb, bodyMat, new Vector3(-0.22f, 0.48f, -0.10f), Quaternion.Euler(-14f, 0f, 0f), new Vector3(0.14f, 0.46f, 0.14f), out var m4); bodyMrs.Add(m4);
+                MultiLayerCombatVfx.CreateChildMesh("LegR", giant, limb, bodyMat, new Vector3(0.22f, 0.48f, 0.14f), Quaternion.Euler(18f, 0f, 0f), new Vector3(0.14f, 0.46f, 0.14f), out var m5); bodyMrs.Add(m5);
+
+                armPivot = new GameObject("GiantTwoHandSwordPivot").transform;
+                armPivot.SetParent(giant, false);
+                armPivot.localPosition = new Vector3(0f, 1.56f, 0.14f);
+
+                MultiLayerCombatVfx.CreateChildMesh("ArmR", armPivot, limb, bodyMat, new Vector3(0.24f, -0.06f, 0.42f), Quaternion.Euler(74f, -24f, 0f), new Vector3(0.11f, 0.42f, 0.11f), out var m6); bodyMrs.Add(m6);
+                MultiLayerCombatVfx.CreateChildMesh("ArmL", armPivot, limb, bodyMat, new Vector3(-0.24f, -0.06f, 0.42f), Quaternion.Euler(74f, 24f, 0f), new Vector3(0.11f, 0.42f, 0.11f), out var m7); bodyMrs.Add(m7);
+                MultiLayerCombatVfx.CreateChildMesh("GiantHilt", armPivot, limb, bodyMat, new Vector3(0f, -0.08f, 0.72f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.06f, 0.34f, 0.06f), out var m8); bodyMrs.Add(m8);
+                MultiLayerCombatVfx.CreateChildMesh("GiantGuard", armPivot, prism, swordMat, new Vector3(0f, -0.08f, 0.96f), Quaternion.identity, new Vector3(0.76f, 0.14f, 0.18f), out var s3); swordMrs.Add(s3);
+                MultiLayerCombatVfx.CreateChildMesh("GiantFinisherBlade", armPivot, MultiLayerCombatVfx.DiamondBladeMesh, swordMat, new Vector3(0f, -0.08f, 3.85f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(0.42f, 2.90f, 0.18f), out var s4); swordMrs.Add(s4);
+                return giant;
+            }
+        }
+
+        // --- RIG 1A: THIÊN KIẾM GIÁNG THẾ ---
+        private static GameObject CreateHeavenlySwordRig()
+        {
+            EnsureAssets();
+            var go = new GameObject("Pooled_ThienKiemGiangThe");
+            var rig = go.AddComponent<HeavenlySwordRig>();
+            rig.Build();
+            go.AddComponent<PooledVfxInstance>();
+            return go;
+        }
+
+        private sealed class HeavenlySwordRig : PooledThirdSkillBase
+        {
+            private Transform _outerRing, _octagram, _innerRing, _skyPortal, _skyOcta, _skyBeam;
+            private MeshRenderer _outerRingMr, _octaMr, _innerRingMr, _skyPortalMr, _skyOctaMr, _skyBeamMr;
+
+            private Transform _giantSword, _helix1, _helix2, _wave1, _wave2, _impactPillar;
+            private MeshRenderer _helix1Mr, _helix2Mr, _wave1Mr, _wave2Mr, _impactPillarMr;
+
+            private readonly Transform[] _miniSwords = new Transform[12];
+            private readonly List<MeshRenderer> _bladePbrMrs = new List<MeshRenderer>(16);
+            private readonly List<MeshRenderer> _bladeCoreMrs = new List<MeshRenderer>(32);
+            private readonly List<MeshRenderer> _guardPbrMrs = new List<MeshRenderer>(42);
+            private readonly List<MeshRenderer> _handlePbrMrs = new List<MeshRenderer>(16);
+
+            private readonly Transform[] _shards = new Transform[16];
+            private readonly MeshRenderer[] _shardMrs = new MeshRenderer[16];
+            private readonly Vector3[] _shardVels = new Vector3[16];
+
+            private Color _cyanGlow, _iceWhite;
+
+            public void Build()
+            {
+                Mpb = new MaterialPropertyBlock();
+                _outerRing = MultiLayerCombatVfx.CreateChildMesh("OuterRing", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.14f, 0f), Quaternion.identity, Vector3.one * 0.1f, out _outerRingMr);
+                _octagram = MultiLayerCombatVfx.CreateChildMesh("Octagram", transform, MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 0.18f, 0f), Quaternion.identity, Vector3.one * 0.1f, out _octaMr);
+                _innerRing = MultiLayerCombatVfx.CreateChildMesh("InnerRing", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.22f, 0f), Quaternion.identity, Vector3.one * 0.1f, out _innerRingMr);
+                _skyPortal = MultiLayerCombatVfx.CreateChildMesh("SkyPortal", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 27f, 0f), Quaternion.identity, Vector3.one * 0.1f, out _skyPortalMr);
+                _skyOcta = MultiLayerCombatVfx.CreateChildMesh("SkyOcta", transform, MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 26.8f, 0f), Quaternion.identity, Vector3.one * 0.1f, out _skyOctaMr);
+                _skyBeam = MultiLayerCombatVfx.CreateChildMesh("SkyBeam", transform, MultiLayerCombatVfx.TaperedLimbMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 13.5f, 0f), Quaternion.identity, new Vector3(0.4f, 13.5f, 0.4f), out _skyBeamMr);
+
+                CreateControlledLight(new Vector3(0f, 3.2f, 0f), new Color(0.35f, 0.88f, 1f), 28f);
+
+                _giantSword = BuildSculptedSword("GiantHeavenlySword", transform, 22.0f, 2.35f, _bladePbrMrs, _bladeCoreMrs, _guardPbrMrs, _handlePbrMrs);
+                _helix1 = MultiLayerCombatVfx.CreateChildMesh("SwordHelix1", _giantSword, MultiLayerCombatVfx.HelixRibbonMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 1.5f, 0f), Quaternion.identity, new Vector3(2.4f, 17f, 2.4f), out _helix1Mr);
+                _helix2 = MultiLayerCombatVfx.CreateChildMesh("SwordHelix2", _giantSword, MultiLayerCombatVfx.HelixRibbonMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 1.5f, 0f), Quaternion.Euler(0f, 180f, 0f), new Vector3(1.85f, 17f, 1.85f), out _helix2Mr);
+
+                _wave1 = MultiLayerCombatVfx.CreateChildMesh("ImpactWave1", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.45f, 0f), Quaternion.identity, Vector3.one, out _wave1Mr);
+                _wave2 = MultiLayerCombatVfx.CreateChildMesh("ImpactWave2", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 1.15f, 0f), Quaternion.identity, Vector3.one, out _wave2Mr);
+                _impactPillar = MultiLayerCombatVfx.CreateChildMesh("ImpactStarPillar", transform, MultiLayerCombatVfx.TaperedLimbMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 9f, 0f), Quaternion.identity, new Vector3(3.4f, 9f, 3.4f), out _impactPillarMr);
+
+                for (int i = 0; i < 12; i++)
+                {
+                    float ang = i * Mathf.PI * 2f / 12f;
+                    Vector3 dirOut = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+                    _miniSwords[i] = BuildSculptedSword($"MiniSword_{i}", transform, 4.6f, 0.56f, _bladePbrMrs, _bladeCoreMrs, _guardPbrMrs, _handlePbrMrs);
+                    _miniSwords[i].localPosition = dirOut * 6.8f + Vector3.up * 5.2f;
+                    _miniSwords[i].localRotation = Quaternion.LookRotation(dirOut, Vector3.up) * Quaternion.Euler(198f, 0f, 0f);
+                }
+
+                for (int i = 0; i < 16; i++)
+                {
+                    _shards[i] = MultiLayerCombatVfx.CreateChildMesh($"Shard_{i}", transform, MultiLayerCombatVfx.TaperedShardMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.up * 0.8f, Quaternion.identity, new Vector3(0.32f, 0.32f, 1.75f), out _shardMrs[i]);
+                }
+            }
+
+            public void Prepare(Color cyanGlow, Color iceWhite)
+            {
+                _cyanGlow = cyanGlow;
+                _iceWhite = iceWhite;
+                AcquireSkillLight(cyanGlow, 10f, 26f);
+
+                _skyBeam.gameObject.SetActive(true);
+                _giantSword.gameObject.SetActive(false);
+                _wave1.gameObject.SetActive(false);
+                _wave2.gameObject.SetActive(false);
+                _impactPillar.gameObject.SetActive(false);
+                for (int i = 0; i < 12; i++) _miniSwords[i].gameObject.SetActive(false);
+                for (int i = 0; i < 16; i++) _shards[i].gameObject.SetActive(false);
+
+                Color goldTrim = new Color(0.96f, 0.78f, 0.24f);
+                for (int i = 0; i < _bladePbrMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_bladePbrMrs[i], Mpb, new Color(0.78f, 0.94f, 1f), cyanGlow, 1.48f);
+                for (int i = 0; i < _bladeCoreMrs.Count; i++) MultiLayerCombatVfx.ApplyUnlitBlock(_bladeCoreMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.45f, 0.96f, 1.62f));
+                for (int i = 0; i < _guardPbrMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_guardPbrMrs[i], Mpb, goldTrim, goldTrim, 1.05f);
+                for (int i = 0; i < _handlePbrMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_handlePbrMrs[i], Mpb, new Color(0.12f, 0.18f, 0.36f), cyanGlow, 0.45f);
+
+                MultiLayerCombatVfx.ApplyUnlitBlock(_outerRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.28f, 0.92f, 1.52f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_octaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.35f, 0.95f, 1.58f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_innerRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.32f, 0.90f, 1.55f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_skyPortalMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.25f, 0.85f, 1.50f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_skyOctaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.32f, 0.92f, 1.55f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_skyBeamMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.15f, 0.44f, 1.42f));
+            }
+
+            public void TickPhase1(float u, float dt)
+            {
+                float ease = 1f - Mathf.Pow(1f - u, 3f);
+                float rOut = Mathf.Lerp(0.5f, 8.8f, ease);
+                float rIn = Mathf.Lerp(0.3f, 4.4f, ease);
+                float rSky = Mathf.Lerp(0.5f, 9.5f, ease);
+                _outerRing.localScale = new Vector3(rOut, 0.4f, rOut);
+                _octagram.localScale = Vector3.one * Mathf.Lerp(0.4f, 7.8f, ease);
+                _innerRing.localScale = new Vector3(rIn, 0.35f, rIn);
+                _skyPortal.localScale = new Vector3(rSky, 0.45f, rSky);
+                _skyOcta.localScale = Vector3.one * Mathf.Lerp(0.4f, 8.2f, ease);
+                float bw = Mathf.Lerp(0.5f, 2.2f, ease);
+                _skyBeam.localScale = new Vector3(bw, 13.5f, bw);
+
+                _outerRing.Rotate(0f, 95f * dt, 0f, Space.Self);
+                _octagram.Rotate(0f, -140f * dt, 0f, Space.Self);
+                _innerRing.Rotate(0f, 180f * dt, 0f, Space.Self);
+                _skyPortal.Rotate(0f, -120f * dt, 0f, Space.Self);
+                _skyOcta.Rotate(0f, 160f * dt, 0f, Space.Self);
+                SetLightIntensity(Mathf.Lerp(8f, 18f, ease));
+            }
+
+            public void BeginSwordDrop()
+            {
+                _giantSword.gameObject.SetActive(true);
+                _giantSword.localRotation = Quaternion.Euler(180f, 0f, 0f);
+                _giantSword.localScale = Vector3.one;
+                _giantSword.localPosition = new Vector3(0f, 36f, 0f);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_helix1Mr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(_cyanGlow, 1.28f, 0.86f, 1.52f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_helix2Mr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(_iceWhite, 1.38f, 0.90f, 1.58f));
+            }
+
+            public void TickPhase2(float fallEase, float dt)
+            {
+                _giantSword.localPosition = new Vector3(0f, Mathf.Lerp(36f, -1.6f, fallEase), 0f);
+                _helix1.Rotate(0f, 540f * dt, 0f, Space.Self);
+                _helix2.Rotate(0f, -540f * dt, 0f, Space.Self);
+                _octagram.Rotate(0f, -260f * dt, 0f, Space.Self);
+            }
+
+            public void BeginImpactBurst(Color cyanGlow, Color iceWhite)
+            {
+                _giantSword.localPosition = new Vector3(0f, -1.6f, 0f);
+                _skyBeam.gameObject.SetActive(false);
+                _wave1.gameObject.SetActive(true);
+                _wave2.gameObject.SetActive(true);
+                _impactPillar.gameObject.SetActive(true);
+                SetLightIntensity(25f);
+
+                for (int i = 0; i < 12; i++)
+                {
+                    _miniSwords[i].gameObject.SetActive(true);
+                    Vector3 lp = _miniSwords[i].localPosition;
+                    lp.y = 5.2f;
+                    _miniSwords[i].localPosition = lp;
+                }
+
+                for (int i = 0; i < 16; i++)
+                {
+                    _shards[i].gameObject.SetActive(true);
+                    float ang = i * Mathf.PI * 2f / 16f + MultiLayerCombatVfx.NextRange(-0.12f, 0.12f);
+                    Vector3 v = new Vector3(Mathf.Cos(ang), MultiLayerCombatVfx.NextRange(0.75f, 1.55f), Mathf.Sin(ang)).normalized * MultiLayerCombatVfx.NextRange(10f, 17f);
+                    _shardVels[i] = v;
+                    _shards[i].localPosition = Vector3.up * 0.8f;
+                    _shards[i].localRotation = Quaternion.LookRotation(v);
+                }
+            }
+
+            public void TickPhase3(float t, float u, float dt, Color cyanGlow, Color iceWhite)
+            {
+                float waveU = Mathf.Clamp01(t / 0.55f);
+                float waveEase = 1f - Mathf.Pow(1f - waveU, 3f);
+                float w1 = Mathf.Lerp(1.5f, 16.5f, waveEase);
+                float w2 = Mathf.Lerp(1.2f, 13.5f, waveEase);
+                _wave1.localScale = new Vector3(w1, Mathf.Lerp(1.0f, 0.2f, waveU), w1);
+                _wave2.localScale = new Vector3(w2, Mathf.Lerp(0.85f, 0.18f, waveU), w2);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_wave1Mr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.42f, (1f - waveU) * 0.95f, 1.62f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_wave2Mr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.30f, (1f - waveU) * 0.86f, 1.55f));
+
+                float pillarU = Mathf.Clamp01(t / 0.35f);
+                if (pillarU < 1f)
+                {
+                    float pw = Mathf.Lerp(3.2f, 0.15f, pillarU);
+                    _impactPillar.localScale = new Vector3(pw, 9.5f, pw);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_impactPillarMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.35f, 1f - pillarU, 1.58f));
+                }
+                else if (_impactPillar.gameObject.activeSelf)
+                {
+                    _impactPillar.gameObject.SetActive(false);
+                }
+
+                float msU = Mathf.Clamp01(t / 0.14f);
+                for (int i = 0; i < 12; i++)
+                {
+                    Vector3 lp = _miniSwords[i].localPosition;
+                    lp.y = Mathf.Lerp(5.2f, -0.35f, msU * msU);
+                    _miniSwords[i].localPosition = lp;
+                }
+
+                for (int i = 0; i < 16; i++)
+                {
+                    _shardVels[i].y -= 24f * dt;
+                    _shards[i].localPosition += _shardVels[i] * dt;
+                    if (_shardVels[i].sqrMagnitude > 0.1f)
+                        _shards[i].localRotation = Quaternion.LookRotation(_shardVels[i]);
+                    _shards[i].localScale = Vector3.Lerp(new Vector3(0.32f, 0.32f, 1.75f), Vector3.zero, u);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_shardMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.35f, 1f - u, 1.58f));
+                }
+
+                _outerRing.Rotate(0f, 65f * dt, 0f, Space.Self);
+                _octagram.Rotate(0f, -90f * dt, 0f, Space.Self);
+                _helix1.Rotate(0f, 260f * dt, 0f, Space.Self);
+                _helix2.Rotate(0f, -260f * dt, 0f, Space.Self);
+
+                float fade = u > 0.72f ? Mathf.InverseLerp(1f, 0.72f, u) : 1f;
+                MultiLayerCombatVfx.ApplyUnlitBlock(_outerRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.28f, 0.92f * fade, 1.52f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_octaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.35f, 0.95f * fade, 1.58f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_innerRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.32f, 0.90f * fade, 1.55f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_skyPortalMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.25f, 0.85f * (1f - u), 1.50f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_helix1Mr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(cyanGlow, 1.28f, 0.85f * fade, 1.52f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_helix2Mr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(iceWhite, 1.35f, 0.88f * fade, 1.58f));
+                SetLightIntensity(Mathf.Lerp(25f, 0f, u));
+
+                if (u > 0.78f)
+                {
+                    float shrink = Mathf.InverseLerp(1f, 0.78f, u);
+                    _giantSword.localScale = new Vector3(shrink, 1f, shrink);
+                }
+            }
+
+            private static Transform BuildSculptedSword(
+                string name, Transform parent, float totalHeight, float bladeWidth,
+                List<MeshRenderer> bladeMrs, List<MeshRenderer> coreMrs, List<MeshRenderer> guardMrs, List<MeshRenderer> handleMrs)
+            {
+                var sword = new GameObject(name).transform;
+                sword.SetParent(parent, false);
+
+                float bladeH = totalHeight * 0.76f;
+                float guardY = bladeH;
+                float handleH = totalHeight * 0.19f;
+
+                MultiLayerCombatVfx.CreateChildMesh("BladeMesh", sword, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedPbrForgedMetalMat, Vector3.zero, Quaternion.identity, new Vector3(bladeWidth, bladeH, bladeWidth * 0.34f), out var bMr); bladeMrs.Add(bMr);
+                MultiLayerCombatVfx.CreateChildMesh("BladeCore", sword, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.identity, new Vector3(bladeWidth * 0.42f, bladeH * 0.96f, bladeWidth * 0.46f), out var cMr); coreMrs.Add(cMr);
+
+                MultiLayerCombatVfx.CreateChildMesh("GuardCenter", sword, MultiLayerCombatVfx.BeveledPrismMesh, MultiLayerCombatVfx.SharedPbrForgedMetalMat, new Vector3(0f, guardY, 0f), Quaternion.identity, new Vector3(bladeWidth * 2.35f, totalHeight * 0.036f, bladeWidth * 0.62f), out var g1); guardMrs.Add(g1);
+                MultiLayerCombatVfx.CreateChildMesh("GuardWingL", sword, MultiLayerCombatVfx.BeveledPrismMesh, MultiLayerCombatVfx.SharedPbrForgedMetalMat, new Vector3(-bladeWidth * 1.15f, guardY - totalHeight * 0.018f, 0f), Quaternion.Euler(0f, 0f, 24f), new Vector3(bladeWidth * 0.95f, totalHeight * 0.025f, bladeWidth * 0.45f), out var g2); guardMrs.Add(g2);
+                MultiLayerCombatVfx.CreateChildMesh("GuardWingR", sword, MultiLayerCombatVfx.BeveledPrismMesh, MultiLayerCombatVfx.SharedPbrForgedMetalMat, new Vector3(bladeWidth * 1.15f, guardY - totalHeight * 0.018f, 0f), Quaternion.Euler(0f, 0f, -24f), new Vector3(bladeWidth * 0.95f, totalHeight * 0.025f, bladeWidth * 0.45f), out var g3); guardMrs.Add(g3);
+
+                MultiLayerCombatVfx.CreateChildMesh("Handle", sword, MultiLayerCombatVfx.TaperedLimbMesh, MultiLayerCombatVfx.SharedPbrWovenClothMat, new Vector3(0f, guardY + handleH * 0.5f, 0f), Quaternion.identity, new Vector3(bladeWidth * 0.18f, handleH * 0.5f, bladeWidth * 0.18f), out var hMr); handleMrs.Add(hMr);
+                MultiLayerCombatVfx.CreateChildMesh("Pommel", sword, MultiLayerCombatVfx.FacetedCoreMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, guardY + handleH + totalHeight * 0.025f, 0f), Quaternion.identity, Vector3.one * (bladeWidth * 0.52f), out var pMr); coreMrs.Add(pMr);
+                return sword;
+            }
+        }
+
+        // --- RIG 2C: LONG TRẢO XÉ ĐẤT ---
+        private static GameObject CreateDragonClawRendRig()
+        {
+            EnsureAssets();
+            var go = new GameObject("Pooled_LongTraoXeDat");
+            var rig = go.AddComponent<DragonClawRendRig>();
+            rig.Build();
+            go.AddComponent<PooledVfxInstance>();
+            return go;
+        }
+
+        private sealed class DragonClawRendRig : PooledThirdSkillBase
+        {
+            private const float RendLen = 16.0f;
+            private static readonly float[] LaneX = { -2.4f, 0f, 2.4f };
+
+            public Transform SlashGroupR, SlashGroupL, ClawLegR, ClawLegL;
+            public readonly HashSet<ProceduralEnemy> HitR = new HashSet<ProceduralEnemy>();
+            public readonly HashSet<ProceduralEnemy> HitL = new HashSet<ProceduralEnemy>();
+
+            private readonly List<MeshRenderer> _scalePbrMrs = new List<MeshRenderer>(32);
+            private readonly List<MeshRenderer> _goldPbrMrs = new List<MeshRenderer>(32);
+            private readonly List<MeshRenderer> _fireAddMrs = new List<MeshRenderer>(24);
+
+            private readonly Transform[] _crackChars = new Transform[6];
+            private readonly MeshRenderer[] _crackCharMrs = new MeshRenderer[6];
+            private readonly Transform[] _crackLavas = new Transform[6];
+            private readonly MeshRenderer[] _crackLavaMrs = new MeshRenderer[6];
+            private readonly Transform[] _crackCores = new Transform[6];
+            private readonly MeshRenderer[] _crackCoreMrs = new MeshRenderer[6];
+
+            private readonly Transform[] _rockSpikes = new Transform[20];
+            private readonly MeshRenderer[] _rockSpikeMrs = new MeshRenderer[20];
+            private readonly float[] _rockSpikeDelays = new float[20];
+            private readonly Vector3[] _rockSpikeTargets = new Vector3[20];
+
+            private readonly Transform[] _flameBlades = new Transform[14];
+            private readonly MeshRenderer[] _flameBladeMrs = new MeshRenderer[14];
+            private readonly float[] _flameDelays = new float[14];
+            private readonly Vector3[] _flameTargets = new Vector3[14];
+
+            private readonly Transform[] _magmaBolts = new Transform[8];
+            private readonly MeshRenderer[] _magmaBoltMrs = new MeshRenderer[8];
+
+            private readonly Transform[] _debris = new Transform[18];
+            private readonly MeshRenderer[] _debrisMrs = new MeshRenderer[18];
+            private readonly Vector3[] _debrisVels = new Vector3[18];
+            private readonly Vector3[] _debrisSpins = new Vector3[18];
+
+            private Transform _centerShock;
+            private MeshRenderer _centerShockMr;
+            private readonly Transform[] _smokes = new Transform[8];
+            private readonly MeshRenderer[] _smokeMrs = new MeshRenderer[8];
+            private readonly Vector3[] _smokeVels = new Vector3[8];
+
+            public void Build()
+            {
+                Mpb = new MaterialPropertyBlock();
+                SlashGroupR = new GameObject("DragonSlashRight").transform;
+                SlashGroupR.SetParent(transform, false);
+                SlashGroupR.localRotation = Quaternion.Euler(0f, -24f, 0f);
+
+                SlashGroupL = new GameObject("DragonSlashLeft").transform;
+                SlashGroupL.SetParent(transform, false);
+                SlashGroupL.localRotation = Quaternion.Euler(0f, 24f, 0f);
+
+                ClawLegR = BuildSculptedDragonClaw("GiantDragonLeg_Right", SlashGroupR, _scalePbrMrs, _goldPbrMrs, _fireAddMrs);
+                ClawLegL = BuildSculptedDragonClaw("GiantDragonLeg_Left", SlashGroupL, _scalePbrMrs, _goldPbrMrs, _fireAddMrs);
+
+                for (int g = 0; g < 2; g++)
+                {
+                    Transform parentG = g == 0 ? SlashGroupR : SlashGroupL;
+                    float yBoost = g * 0.02f;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        int idx = g * 3 + i;
+                        _crackChars[idx] = MultiLayerCombatVfx.CreateChildMesh($"CrackChar_{idx}", parentG, MultiLayerCombatVfx.BeveledPrismMesh, MultiLayerCombatVfx.SharedDarkContrastAlphaMat, new Vector3(LaneX[i], 0.08f + yBoost, 0f), Quaternion.identity, Vector3.zero, out _crackCharMrs[idx]);
+                        _crackLavas[idx] = MultiLayerCombatVfx.CreateChildMesh($"CrackLava_{idx}", parentG, MultiLayerCombatVfx.BeveledPrismMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(LaneX[i], 0.14f + yBoost, 0f), Quaternion.identity, Vector3.zero, out _crackLavaMrs[idx]);
+                        _crackCores[idx] = MultiLayerCombatVfx.CreateChildMesh($"CrackCore_{idx}", parentG, MultiLayerCombatVfx.BeveledPrismMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(LaneX[i], 0.19f + yBoost, 0f), Quaternion.identity, Vector3.zero, out _crackCoreMrs[idx]);
+                    }
+                }
+
+                int spIdx = 0;
+                int fbIdx = 0;
+                for (int g = 0; g < 2; g++)
+                {
+                    Transform parentG = g == 0 ? SlashGroupR : SlashGroupL;
+                    for (int step = 0; step < 5; step++)
+                    {
+                        float zPos = Mathf.Lerp(-RendLen * 0.44f, RendLen * 0.44f, step / 4f);
+                        float delay = step * 0.045f + g * 0.04f;
+                        for (int side = -1; side <= 1; side += 2)
+                        {
+                            Quaternion tilt = Quaternion.Euler(0f, step * 55f, side * -16f);
+                            _rockSpikes[spIdx] = MultiLayerCombatVfx.CreateChildMesh($"MagmaSpike_{spIdx}", parentG, MultiLayerCombatVfx.JaggedSpikeMesh, MultiLayerCombatVfx.SharedPbrRoughStoneMat, new Vector3(side * 2.35f, -0.2f, zPos), tilt, Vector3.zero, out _rockSpikeMrs[spIdx]);
+                            _rockSpikeDelays[spIdx] = delay;
+                            spIdx++;
+                        }
+                        _flameBlades[fbIdx] = MultiLayerCombatVfx.CreateChildMesh($"FlameJet_{fbIdx}", parentG, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.1f, zPos), Quaternion.Euler(180f, step * 40f, 0f), Vector3.zero, out _flameBladeMrs[fbIdx]);
+                        _flameDelays[fbIdx] = delay;
+                        fbIdx++;
+                    }
+                }
+
+                for (int c = 0; c < 4; c++)
+                {
+                    _flameBlades[fbIdx] = MultiLayerCombatVfx.CreateChildMesh($"CenterFlame_{c}", transform, MultiLayerCombatVfx.DiamondBladeMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 0.15f, 0f), Quaternion.Euler(180f, c * 90f + 45f, 0f), Vector3.zero, out _flameBladeMrs[fbIdx]);
+                    _flameDelays[fbIdx] = 0.02f;
+                    fbIdx++;
+                }
+
+                for (int i = 0; i < 8; i++)
+                {
+                    float ang = i * Mathf.PI * 2f / 8f;
+                    _magmaBolts[i] = MultiLayerCombatVfx.CreateChildMesh($"MagmaBolt_{i}", transform, MultiLayerCombatVfx.ZigZagBoltMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(Mathf.Cos(ang) * 2.4f, 0.2f, Mathf.Sin(ang) * 2.4f), Quaternion.Euler(10f, ang * Mathf.Rad2Deg, -10f), Vector3.zero, out _magmaBoltMrs[i]);
+                }
+
+                for (int i = 0; i < 18; i++)
+                {
+                    bool isRock = (i % 3 != 0);
+                    _debris[i] = MultiLayerCombatVfx.CreateChildMesh($"LavaDebris_{i}", transform, isRock ? MultiLayerCombatVfx.CraggyMeteorMesh : MultiLayerCombatVfx.TaperedShardMesh, isRock ? MultiLayerCombatVfx.SharedPbrRoughStoneMat : MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.identity, Vector3.zero, out _debrisMrs[i]);
+                }
+
+                _centerShock = MultiLayerCombatVfx.CreateChildMesh("CenterGroundShock", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.35f, 0f), Quaternion.identity, Vector3.zero, out _centerShockMr);
+                for (int i = 0; i < 8; i++)
+                {
+                    _smokes[i] = MultiLayerCombatVfx.CreateChildMesh($"RendSmoke_{i}", transform, MultiLayerCombatVfx.CraggySmokeMesh, MultiLayerCombatVfx.SharedSoftSmokeAlphaMat, Vector3.zero, Quaternion.identity, Vector3.zero, out _smokeMrs[i]);
+                }
+
+                CreateControlledLight(new Vector3(0f, 3.2f, 0f), new Color(1f, 0.48f, 0.12f), 30f);
+            }
+
+            public void Prepare()
+            {
+                HitR.Clear();
+                HitL.Clear();
+                AcquireSkillLight(new Color(1f, 0.48f, 0.12f), 16f, 30f);
+
+                for (int i = 0; i < _scalePbrMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_scalePbrMrs[i], Mpb, new Color(0.75f, 0.12f, 0.06f), new Color(1.0f, 0.25f, 0.05f), 1.38f);
+                for (int i = 0; i < _goldPbrMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_goldPbrMrs[i], Mpb, new Color(0.95f, 0.74f, 0.16f), new Color(1.0f, 0.76f, 0.18f), 1.15f);
+                for (int i = 0; i < _fireAddMrs.Count; i++) MultiLayerCombatVfx.ApplyUnlitBlock(_fireAddMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.78f, 0.20f), 1.38f, 0.94f, 1.60f));
+
+                ClawLegR.gameObject.SetActive(true);
+                ClawLegL.gameObject.SetActive(false);
+                ClawLegR.localPosition = new Vector3(0.6f, 11.5f, -RendLen * 0.5f - 4.0f);
+                ClawLegR.localRotation = Quaternion.Euler(-30f, 0f, -8f);
+
+                for (int i = 0; i < 6; i++)
+                {
+                    _crackChars[i].localScale = Vector3.zero;
+                    _crackLavas[i].localScale = Vector3.zero;
+                    _crackCores[i].localScale = Vector3.zero;
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_crackCharMrs[i], Mpb, new Color(0.06f, 0.02f, 0.02f, 0.92f));
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_crackLavaMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.24f, 0.06f), 1.32f, 0.95f, 1.55f));
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_crackCoreMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.94f, 0.68f), 1.45f, 0.98f, 1.62f));
+                }
+
+                for (int i = 0; i < _rockSpikes.Length; i++) _rockSpikes[i].gameObject.SetActive(false);
+                for (int i = 0; i < _flameBlades.Length; i++) _flameBlades[i].gameObject.SetActive(false);
+                for (int i = 0; i < _magmaBolts.Length; i++) _magmaBolts[i].gameObject.SetActive(false);
+                for (int i = 0; i < _debris.Length; i++) _debris[i].gameObject.SetActive(false);
+                _centerShock.gameObject.SetActive(false);
+                for (int i = 0; i < _smokes.Length; i++) _smokes[i].gameObject.SetActive(false);
+            }
+
+            public void AnimateLegSwipe(Transform legTr, Transform groupTr, int crackOffset, float localT, float rollSign, HashSet<ProceduralEnemy> hitSet, float dmgMult)
+            {
+                const float legDur = 0.38f;
+                if (localT < 0f) return;
+                if (!legTr.gameObject.activeSelf && localT < legDur) legTr.gameObject.SetActive(true);
+                if (localT >= legDur)
+                {
+                    if (legTr.gameObject.activeSelf) legTr.gameObject.SetActive(false);
+                    return;
+                }
+
+                const float windupT = 0.11f;
+                if (localT < windupT)
+                {
+                    float wu = Mathf.Clamp01(localT / windupT);
+                    float ease = 1f - (1f - wu) * (1f - wu);
+                    legTr.localPosition = new Vector3(rollSign * 0.4f, Mathf.Lerp(11.5f, 5.8f, ease), Mathf.Lerp(-RendLen * 0.5f - 4.0f, -RendLen * 0.5f - 1.0f, ease));
+                    legTr.localRotation = Quaternion.Euler(Mathf.Lerp(-30f, 18f, ease), 0f, rollSign * -10f);
+                }
+                else
+                {
+                    float su = Mathf.Clamp01((localT - windupT) / (legDur - windupT));
+                    float ease = 1f - Mathf.Pow(1f - su, 2.2f);
+                    float curZ = Mathf.Lerp(-RendLen * 0.5f, RendLen * 0.5f, ease);
+                    float curLen = Mathf.Max(0.2f, curZ + RendLen * 0.5f);
+
+                    float clawY = su < 0.72f ? Mathf.Lerp(2.5f, 1.85f, su / 0.72f) : Mathf.Lerp(1.85f, 5.6f, (su - 0.72f) / 0.28f);
+                    float pitch = su < 0.72f ? Mathf.Lerp(22f, 6f, su / 0.72f) : Mathf.Lerp(6f, -34f, (su - 0.72f) / 0.28f);
+                    legTr.localPosition = new Vector3(0f, clawY, curZ);
+                    legTr.localRotation = Quaternion.Euler(pitch, 0f, rollSign * -8f);
+
+                    float yBoost = crackOffset > 0 ? 0.02f : 0f;
+                    float midZ = -RendLen * 0.5f + curLen * 0.5f;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        int idx = crackOffset + i;
+                        _crackChars[idx].localPosition = new Vector3(LaneX[i], 0.08f + yBoost, midZ);
+                        _crackChars[idx].localScale = new Vector3(1.58f, 0.08f, curLen);
+                        _crackLavas[idx].localPosition = new Vector3(LaneX[i], 0.14f + yBoost, midZ);
+                        _crackLavas[idx].localScale = new Vector3(0.90f, 0.10f, curLen);
+                        _crackCores[idx].localPosition = new Vector3(LaneX[i], 0.19f + yBoost, midZ);
+                        _crackCores[idx].localScale = new Vector3(0.35f, 0.10f, curLen);
+                    }
+
+                    Vector3 worldClaw = groupTr.TransformPoint(new Vector3(0f, 0f, curZ));
+                    var enemies = ProceduralEnemy.ActiveEnemies;
+                    for (int i = enemies.Count - 1; i >= 0; i--)
+                    {
+                        var e = enemies[i];
+                        if (e == null || e.IsDead || hitSet.Contains(e)) continue;
+                        if (Vector3.Distance(e.transform.position, worldClaw) <= 5.4f)
+                        {
+                            hitSet.Add(e);
+                            e.TakeDamage(62f * dmgMult);
+                            e.ApplyStun(0.55f);
+                            e.ApplyBurn(3.5f, 10f * dmgMult);
+                        }
+                    }
+                }
+            }
+
+            public void TickCharge(float u)
+            {
+                float pulse = 1.0f + Mathf.Sin(u * Mathf.PI * 5f) * 0.22f;
+                Color lavaCol = Color.Lerp(new Color(1.0f, 0.24f, 0.06f), new Color(1.0f, 0.82f, 0.22f), u);
+                for (int i = 0; i < 6; i++)
+                {
+                    _crackLavas[i].localScale = new Vector3(0.92f * pulse, 0.12f, RendLen);
+                    _crackCores[i].localScale = new Vector3(0.42f * pulse, 0.14f, RendLen);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_crackLavaMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(lavaCol, 1.35f, 0.96f, 1.58f));
+                }
+                SetLightIntensity(Mathf.Lerp(16f, 25f, u));
+            }
+
+            public void BeginEruption()
+            {
+                SetLightIntensity(26f);
+                for (int i = 0; i < _rockSpikes.Length; i++)
+                {
+                    _rockSpikes[i].gameObject.SetActive(true);
+                    _rockSpikeTargets[i] = new Vector3(MultiLayerCombatVfx.NextRange(1.05f, 1.55f), MultiLayerCombatVfx.NextRange(4.2f, 7.6f), MultiLayerCombatVfx.NextRange(1.05f, 1.55f));
+                }
+                for (int i = 0; i < _flameBlades.Length; i++)
+                {
+                    _flameBlades[i].gameObject.SetActive(true);
+                    bool center = i >= 10;
+                    _flameTargets[i] = center
+                        ? new Vector3(3.6f, 14.8f, 1.3f)
+                        : new Vector3(MultiLayerCombatVfx.NextRange(1.8f, 2.8f), MultiLayerCombatVfx.NextRange(8.5f, 12.8f), MultiLayerCombatVfx.NextRange(0.8f, 1.4f));
+                }
+                for (int i = 0; i < _magmaBolts.Length; i++)
+                {
+                    _magmaBolts[i].gameObject.SetActive(true);
+                    _magmaBolts[i].localScale = new Vector3(0.85f, MultiLayerCombatVfx.NextRange(9f, 13.5f), 0.85f);
+                }
+                for (int i = 0; i < _debris.Length; i++)
+                {
+                    _debris[i].gameObject.SetActive(true);
+                    float ang = i * Mathf.PI * 2f / 18f + MultiLayerCombatVfx.NextRange(-0.15f, 0.15f);
+                    float radSpd = MultiLayerCombatVfx.NextRange(4.5f, 10.5f);
+                    _debrisVels[i] = new Vector3(Mathf.Cos(ang) * radSpd, MultiLayerCombatVfx.NextRange(11f, 19f), Mathf.Sin(ang) * radSpd);
+                    _debrisSpins[i] = new Vector3(MultiLayerCombatVfx.NextRange(-260f, 260f), MultiLayerCombatVfx.NextRange(-260f, 260f), MultiLayerCombatVfx.NextRange(-260f, 260f));
+                    _debris[i].localPosition = new Vector3(MultiLayerCombatVfx.NextRange(-3.5f, 3.5f), 0.5f, MultiLayerCombatVfx.NextRange(-4.5f, 4.5f));
+                    _debris[i].localScale = Vector3.one * ((i % 3 != 0) ? MultiLayerCombatVfx.NextRange(0.42f, 0.85f) : 0.48f);
+                }
+
+                _centerShock.gameObject.SetActive(true);
+                for (int i = 0; i < _smokes.Length; i++)
+                {
+                    _smokes[i].gameObject.SetActive(true);
+                    float ang = i * Mathf.PI * 2f / 8f;
+                    _smokes[i].localPosition = new Vector3(Mathf.Cos(ang) * 2.8f, 1.2f, Mathf.Sin(ang) * 3.2f);
+                    _smokeVels[i] = new Vector3(Mathf.Cos(ang) * 1.8f, MultiLayerCombatVfx.NextRange(5.0f, 8.2f), Mathf.Sin(ang) * 1.8f);
+                }
+            }
+
+            public void TickEruption(float t, float u, float dt)
+            {
+                float a = 1f - u;
+                float easeAll = 1f - Mathf.Pow(1f - u, 3f);
+                Color goldHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.82f, 0.22f), 1.38f, 0.95f * a, 1.58f);
+                Color fireHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.38f, 0.08f), 1.32f, 0.92f * a, 1.55f);
+
+                for (int i = 0; i < _rockSpikes.Length; i++)
+                {
+                    float lt = Mathf.Max(0f, t - _rockSpikeDelays[i]);
+                    float lu = Mathf.Clamp01(lt / 0.16f);
+                    float pop = 1f - Mathf.Pow(1f - lu, 3f);
+                    float sink = u > 0.68f ? Mathf.InverseLerp(1f, 0.68f, u) : 1f;
+                    Vector3 ts = _rockSpikeTargets[i];
+                    _rockSpikes[i].localScale = new Vector3(ts.x * sink, Mathf.Max(0.05f, ts.y * pop * sink), ts.z * sink);
+                    MultiLayerCombatVfx.ApplyPbrBlock(_rockSpikeMrs[i], Mpb, new Color(0.11f, 0.04f, 0.04f), new Color(1.0f, 0.28f, 0.04f), 1.52f * a);
+                }
+
+                for (int i = 0; i < _flameBlades.Length; i++)
+                {
+                    float lt = Mathf.Max(0f, t - _flameDelays[i]);
+                    float lu = Mathf.Clamp01(lt / 0.20f);
+                    float burst = 1f - Mathf.Pow(1f - lu, 3f);
+                    float fadeOut = u > 0.45f ? Mathf.InverseLerp(1f, 0.45f, u) : 1f;
+                    Vector3 ts = _flameTargets[i];
+                    float curH = ts.y * burst;
+                    Vector3 lp = _flameBlades[i].localPosition;
+                    lp.y = curH;
+                    _flameBlades[i].localPosition = lp;
+                    _flameBlades[i].localScale = new Vector3(ts.x * fadeOut, curH, ts.z * fadeOut);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_flameBladeMrs[i], Mpb, (i & 1) == 0 ? goldHdr : fireHdr);
+                }
+
+                float boltScale = Mathf.Clamp01(1f - t / 0.42f);
+                for (int i = 0; i < _magmaBolts.Length; i++)
+                {
+                    _magmaBolts[i].localScale = new Vector3(0.85f * boltScale, _magmaBolts[i].localScale.y, 0.85f * boltScale);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_magmaBoltMrs[i], Mpb, goldHdr);
+                }
+
+                for (int i = 0; i < _debris.Length; i++)
+                {
+                    _debrisVels[i].y -= 30f * dt;
+                    _debris[i].localPosition += _debrisVels[i] * dt;
+                    _debris[i].Rotate(_debrisSpins[i] * dt, Space.Self);
+                    if (u > 0.65f) _debris[i].localScale *= Mathf.Max(0.85f, 1f - 3f * dt);
+                    if (i % 3 != 0)
+                        MultiLayerCombatVfx.ApplyPbrBlock(_debrisMrs[i], Mpb, new Color(0.12f, 0.04f, 0.04f), new Color(1.0f, 0.28f, 0.04f), 1.45f * a);
+                    else
+                        MultiLayerCombatVfx.ApplyUnlitBlock(_debrisMrs[i], Mpb, goldHdr);
+                }
+
+                float cs = Mathf.Lerp(1.2f, 13.5f, easeAll);
+                _centerShock.localScale = new Vector3(cs, Mathf.Lerp(1.0f, 0.2f, u), cs);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_centerShockMr, Mpb, goldHdr);
+
+                for (int i = 0; i < _smokes.Length; i++)
+                {
+                    _smokes[i].localPosition += _smokeVels[i] * ((1f - u * 0.5f) * dt);
+                    _smokes[i].localScale = Vector3.one * Mathf.Lerp(1.4f, 4.2f, u);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_smokeMrs[i], Mpb, new Color(0.08f, 0.03f, 0.03f, 0.70f * a));
+                }
+
+                for (int i = 0; i < 6; i++)
+                {
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_crackCharMrs[i], Mpb, new Color(0.06f, 0.02f, 0.02f, 0.92f * a));
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_crackLavaMrs[i], Mpb, goldHdr);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_crackCoreMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.95f, 0.72f), 1.42f, 0.98f * a, 1.60f));
+                }
+                SetLightIntensity(26f * a * a);
+            }
+
+            private static Transform BuildSculptedDragonClaw(string name, Transform parent, List<MeshRenderer> scaleMrs, List<MeshRenderer> goldMrs, List<MeshRenderer> fireMrs)
+            {
+                var leg = new GameObject(name).transform;
+                leg.SetParent(parent, false);
+                Mesh limb = MultiLayerCombatVfx.TaperedLimbMesh;
+                Mesh prism = MultiLayerCombatVfx.BeveledPrismMesh;
+                Mesh core = MultiLayerCombatVfx.FacetedCoreMesh;
+                Material scaleMat = MultiLayerCombatVfx.SharedPbrDragonScaleMat;
+                Material goldMat = MultiLayerCombatVfx.SharedPbrForgedMetalMat;
+                Material fireMat = MultiLayerCombatVfx.SharedWispyAddMat;
+
+                var upperLeg = new GameObject("DragonUpperLeg").transform;
+                upperLeg.SetParent(leg, false);
+                upperLeg.localPosition = new Vector3(0f, 7.6f, -5.8f);
+                upperLeg.localRotation = Quaternion.Euler(34f, 0f, 0f);
+                MultiLayerCombatVfx.CreateChildMesh("ThighMuscle", upperLeg, limb, scaleMat, Vector3.zero, Quaternion.identity, new Vector3(1.55f, 3.8f, 1.65f), out var s1); scaleMrs.Add(s1);
+                MultiLayerCombatVfx.CreateChildMesh("ThighRidge", upperLeg, prism, goldMat, new Vector3(0f, 0.2f, -1.55f), Quaternion.identity, new Vector3(1.1f, 5.2f, 0.65f), out var g1); goldMrs.Add(g1);
+                for (int s = 0; s < 3; s++)
+                {
+                    MultiLayerCombatVfx.CreateChildMesh($"ThighSpike_{s}", upperLeg, _curvedTalonMesh, goldMat, new Vector3(0f, 1.8f - s * 1.7f, -1.65f), Quaternion.Euler(-135f, 0f, 0f), new Vector3(0.42f, 0.42f, 1.35f), out var gs);
+                    goldMrs.Add(gs);
+                }
+
+                Vector3 elbowPos = new Vector3(0f, 5.0f, -3.7f);
+                MultiLayerCombatVfx.CreateChildMesh("ElbowJoint", leg, core, scaleMat, elbowPos, Quaternion.identity, new Vector3(1.55f, 1.45f, 1.60f), out var s2); scaleMrs.Add(s2);
+                MultiLayerCombatVfx.CreateChildMesh("ElbowPlate", leg, prism, goldMat, elbowPos + new Vector3(0f, 0.2f, -1.1f), Quaternion.identity, new Vector3(2.0f, 1.9f, 1.2f), out var g2); goldMrs.Add(g2);
+                MultiLayerCombatVfx.CreateChildMesh("ElbowSpur", leg, _curvedTalonMesh, fireMat, elbowPos + new Vector3(0f, 0.1f, -1.5f), Quaternion.Euler(-145f, 0f, 0f), new Vector3(0.75f, 0.75f, 2.65f), out var f1); fireMrs.Add(f1);
+                MultiLayerCombatVfx.CreateChildMesh("ElbowManeC", leg, MultiLayerCombatVfx.TaperedShardMesh, fireMat, elbowPos + new Vector3(0f, 0.7f, -2.1f), Quaternion.Euler(-20f, 0f, 0f), new Vector3(0.65f, 0.65f, 3.8f), out var f2); fireMrs.Add(f2);
+
+                var forearm = new GameObject("DragonForearm").transform;
+                forearm.SetParent(leg, false);
+                forearm.localPosition = new Vector3(0f, 2.95f, -2.05f);
+                forearm.localRotation = Quaternion.Euler(42f, 0f, 0f);
+                MultiLayerCombatVfx.CreateChildMesh("ForearmCore", forearm, limb, scaleMat, Vector3.zero, Quaternion.identity, new Vector3(1.30f, 3.2f, 1.35f), out var s3); scaleMrs.Add(s3);
+                MultiLayerCombatVfx.CreateChildMesh("ForearmBelt", forearm, prism, goldMat, new Vector3(0f, -1.1f, 0f), Quaternion.identity, new Vector3(2.8f, 0.55f, 2.9f), out var g3); goldMrs.Add(g3);
+                MultiLayerCombatVfx.CreateChildMesh("ForearmHelix", forearm, MultiLayerCombatVfx.HelixRibbonMesh, fireMat, new Vector3(0f, -2.2f, 0f), Quaternion.identity, new Vector3(1.95f, 4.6f, 1.95f), out var f3); fireMrs.Add(f3);
+
+                MultiLayerCombatVfx.CreateChildMesh("PawPalm", leg, prism, scaleMat, new Vector3(0f, 1.15f, -0.35f), Quaternion.identity, new Vector3(4.6f, 1.95f, 3.2f), out var s4); scaleMrs.Add(s4);
+                MultiLayerCombatVfx.CreateChildMesh("PawArmorTop", leg, prism, goldMat, new Vector3(0f, 2.02f, -0.55f), Quaternion.Euler(14f, 0f, 0f), new Vector3(3.8f, 0.45f, 2.4f), out var g4); goldMrs.Add(g4);
+
+                float[] toeX = { -2.25f, 0f, 2.25f };
+                float[] toeYaw = { -14f, 0f, 14f };
+                float[] toeScale = { 0.94f, 1.12f, 0.94f };
+                for (int i = 0; i < 3; i++)
+                {
+                    float sc = toeScale[i];
+                    var toe = new GameObject($"DragonToe_{i}").transform;
+                    toe.SetParent(leg, false);
+                    toe.localPosition = new Vector3(toeX[i], 1.10f, 0.75f);
+                    toe.localRotation = Quaternion.Euler(12f, toeYaw[i], 0f);
+
+                    MultiLayerCombatVfx.CreateChildMesh("Phalanx1", toe, limb, scaleMat, new Vector3(0f, -0.05f, 0.75f * sc), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.58f * sc, 0.95f * sc, 0.58f * sc), out var ts1); scaleMrs.Add(ts1);
+                    MultiLayerCombatVfx.CreateChildMesh("Knuckle1", toe, prism, goldMat, new Vector3(0f, 0.15f, 1.45f * sc), Quaternion.identity, new Vector3(1.15f * sc, 0.95f * sc, 1.05f * sc), out var tg1); goldMrs.Add(tg1);
+
+                    var midJoint = new GameObject("MidJoint").transform;
+                    midJoint.SetParent(toe, false);
+                    midJoint.localPosition = new Vector3(0f, 0.05f, 1.48f * sc);
+                    midJoint.localRotation = Quaternion.Euler(26f, 0f, 0f);
+                    MultiLayerCombatVfx.CreateChildMesh("Phalanx2", midJoint, limb, scaleMat, new Vector3(0f, 0f, 0.72f * sc), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.48f * sc, 0.85f * sc, 0.48f * sc), out var ts2); scaleMrs.Add(ts2);
+                    MultiLayerCombatVfx.CreateChildMesh("TalonCore", midJoint, _curvedTalonMesh, goldMat, new Vector3(0f, 0.02f, 1.38f * sc), Quaternion.Euler(14f, 0f, 0f), new Vector3(0.76f * sc, 0.85f * sc, 3.65f * sc), out var tg2); goldMrs.Add(tg2);
+                    MultiLayerCombatVfx.CreateChildMesh("TalonFireEdge", midJoint, _curvedTalonMesh, fireMat, new Vector3(0f, -0.04f, 1.42f * sc), Quaternion.Euler(16f, 0f, 0f), new Vector3(0.94f * sc, 1.02f * sc, 3.95f * sc), out var tf); fireMrs.Add(tf);
+                }
+
+                var dew = new GameObject("DragonDewclaw").transform;
+                dew.SetParent(leg, false);
+                dew.localPosition = new Vector3(0f, 1.15f, -1.75f);
+                dew.localRotation = Quaternion.Euler(24f, 180f, 0f);
+                MultiLayerCombatVfx.CreateChildMesh("DewTalon", dew, _curvedTalonMesh, fireMat, new Vector3(0f, 0f, 0.85f), Quaternion.Euler(18f, 0f, 0f), new Vector3(0.58f, 0.65f, 2.25f), out var df); fireMrs.Add(df);
+                return leg;
+            }
+        }
+
+        // --- RIG 2A: SONG LONG PHÁ THIÊN ---
+        private static GameObject CreateTwinDragonRig()
+        {
+            EnsureAssets();
+            var go = new GameObject("Pooled_SongLongPhaThien");
+            var rig = go.AddComponent<TwinDragonRig>();
+            rig.Build();
+            go.AddComponent<PooledVfxInstance>();
+            return go;
+        }
+
+        private sealed class TwinDragonRig : PooledThirdSkillBase
+        {
+            private const int SegCount = 12;
+            public readonly HashSet<ProceduralEnemy> HitAlongPath = new HashSet<ProceduralEnemy>();
+
+            private Transform _launchRing, _launchOcta;
+            private MeshRenderer _launchRingMr, _launchOctaMr;
+            private readonly Transform[] _redSegs = new Transform[SegCount];
+            private readonly Transform[] _goldSegs = new Transform[SegCount];
+            private readonly List<MeshRenderer> _redScaleMrs = new List<MeshRenderer>(16);
+            private readonly List<MeshRenderer> _goldScaleMrs = new List<MeshRenderer>(16);
+            private readonly List<MeshRenderer> _accentMrs = new List<MeshRenderer>(24);
+
+            private Transform _darkCore, _orbCore, _slagShell, _waveRed, _waveGold, _helixFire;
+            private MeshRenderer _darkCoreMr, _orbCoreMr, _slagShellMr, _waveRedMr, _waveGoldMr, _helixFireMr;
+
+            private readonly Transform[] _sparks = new Transform[16];
+            private readonly MeshRenderer[] _sparkMrs = new MeshRenderer[16];
+            private readonly Vector3[] _sparkVels = new Vector3[16];
+
+            public void Build()
+            {
+                Mpb = new MaterialPropertyBlock();
+                _launchRing = MultiLayerCombatVfx.CreateChildMesh("LaunchRing", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.identity, Vector3.one * 3.8f, out _launchRingMr);
+                _launchOcta = MultiLayerCombatVfx.CreateChildMesh("LaunchOcta", transform, MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.identity, Vector3.one * 3.4f, out _launchOctaMr);
+
+                BuildDragonSegs("RedDragon", transform, _redSegs, _redScaleMrs, _accentMrs);
+                BuildDragonSegs("GoldDragon", transform, _goldSegs, _goldScaleMrs, _accentMrs);
+
+                _darkCore = MultiLayerCombatVfx.CreateChildMesh("TwinDarkContrast", transform, MultiLayerCombatVfx.FacetedCoreMesh, MultiLayerCombatVfx.SharedDarkContrastAlphaMat, Vector3.zero, Quaternion.identity, Vector3.one, out _darkCoreMr);
+                _orbCore = MultiLayerCombatVfx.CreateChildMesh("TwinCrystalCore", transform, MultiLayerCombatVfx.FacetedCoreMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.identity, Vector3.one, out _orbCoreMr);
+                _slagShell = MultiLayerCombatVfx.CreateChildMesh("TwinMagmaCage", transform, MultiLayerCombatVfx.CraggyMeteorMesh, MultiLayerCombatVfx.SharedPbrRoughStoneMat, Vector3.zero, Quaternion.identity, Vector3.one, out _slagShellMr);
+                _waveRed = MultiLayerCombatVfx.CreateChildMesh("TwinWaveRed", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.identity, Vector3.one, out _waveRedMr);
+                _waveGold = MultiLayerCombatVfx.CreateChildMesh("TwinWaveGold", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.identity, Vector3.one, out _waveGoldMr);
+                _helixFire = MultiLayerCombatVfx.CreateChildMesh("TwinHelixPillar", transform, MultiLayerCombatVfx.HelixRibbonMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.identity, Vector3.one, out _helixFireMr);
+
+                for (int i = 0; i < 16; i++)
+                    _sparks[i] = MultiLayerCombatVfx.CreateChildMesh($"DragonSpark_{i}", transform, MultiLayerCombatVfx.TaperedShardMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.zero, Quaternion.identity, new Vector3(0.40f, 0.40f, 1.95f), out _sparkMrs[i]);
+
+                CreateControlledLight(Vector3.zero, new Color(1f, 0.52f, 0.14f), 26f);
+            }
+
+            public void PrepareFlight(Vector3 fwd)
+            {
+                HitAlongPath.Clear();
+                AcquireSkillLight(new Color(1f, 0.52f, 0.14f), 18f, 24f);
+
+                Quaternion portalRot = Quaternion.LookRotation(fwd) * Quaternion.Euler(90f, 0f, 0f);
+                _launchRing.gameObject.SetActive(true);
+                _launchRing.localPosition = Vector3.zero;
+                _launchRing.localRotation = portalRot;
+                _launchOcta.gameObject.SetActive(true);
+                _launchOcta.localPosition = fwd * 0.2f;
+                _launchOcta.localRotation = portalRot;
+
+                Color redCol = new Color(1.0f, 0.20f, 0.08f);
+                Color goldCol = new Color(1.0f, 0.82f, 0.18f);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_launchRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(redCol, 1.30f, 0.94f, 1.55f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_launchOctaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(goldCol, 1.35f, 0.95f, 1.58f));
+
+                for (int i = 0; i < _redScaleMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_redScaleMrs[i], Mpb, new Color(0.85f, 0.14f, 0.06f), redCol, 1.48f);
+                for (int i = 0; i < _goldScaleMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_goldScaleMrs[i], Mpb, new Color(0.95f, 0.72f, 0.14f), goldCol, 1.42f);
+                for (int i = 0; i < _accentMrs.Count; i++) MultiLayerCombatVfx.ApplyUnlitBlock(_accentMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(goldCol, 1.38f, 0.96f, 1.58f));
+
+                for (int i = 0; i < SegCount; i++)
+                {
+                    _redSegs[i].gameObject.SetActive(true);
+                    _goldSegs[i].gameObject.SetActive(true);
+                }
+
+                _darkCore.gameObject.SetActive(false);
+                _orbCore.gameObject.SetActive(false);
+                _slagShell.gameObject.SetActive(false);
+                _waveRed.gameObject.SetActive(false);
+                _waveGold.gameObject.SetActive(false);
+                _helixFire.gameObject.SetActive(false);
+                for (int i = 0; i < 16; i++) _sparks[i].gameObject.SetActive(false);
+            }
+
+            public Vector3 TickFlight(Vector3 startPos, Vector3 fwd, Vector3 right, Vector3 up, float dist, float t, float u, float dt)
+            {
+                float headDist = u * dist;
+                float helixR = Mathf.Sin(u * Mathf.PI) * 2.25f + 0.45f;
+
+                for (int i = 0; i < SegCount; i++)
+                {
+                    float segDist = Mathf.Max(0f, headDist - i * 0.88f);
+                    float phase = segDist * 0.55f - t * 9.5f;
+                    float rLocal = helixR * Mathf.Lerp(1.0f, 0.55f, i / (float)SegCount);
+
+                    Vector3 basePos = startPos + fwd * segDist;
+                    Vector3 offset = (right * Mathf.Cos(phase) + up * Mathf.Sin(phase)) * rLocal;
+
+                    _redSegs[i].position = basePos + offset;
+                    _goldSegs[i].position = basePos - offset;
+
+                    Vector3 tangOffset = (-right * Mathf.Sin(phase) + up * Mathf.Cos(phase)) * (rLocal * 0.55f);
+                    _redSegs[i].rotation = Quaternion.LookRotation((fwd + tangOffset).normalized, Vector3.up);
+                    _goldSegs[i].rotation = Quaternion.LookRotation((fwd - tangOffset).normalized, Vector3.up);
+                }
+
+                _launchRing.Rotate(0f, 220f * dt, 0f, Space.Self);
+                _launchOcta.Rotate(0f, -260f * dt, 0f, Space.Self);
+                return startPos + fwd * headDist;
+            }
+
+            public void BeginDetonation(Vector3 localImpact, Vector3 worldImpact)
+            {
+                for (int i = 0; i < SegCount; i++)
+                {
+                    _redSegs[i].gameObject.SetActive(false);
+                    _goldSegs[i].gameObject.SetActive(false);
+                }
+                _launchRing.gameObject.SetActive(false);
+                _launchOcta.gameObject.SetActive(false);
+
+                _darkCore.gameObject.SetActive(true); _darkCore.localPosition = localImpact + Vector3.up * 1.4f;
+                _orbCore.gameObject.SetActive(true); _orbCore.localPosition = localImpact + Vector3.up * 1.6f;
+                _slagShell.gameObject.SetActive(true); _slagShell.localPosition = localImpact + Vector3.up * 1.6f;
+                _waveRed.gameObject.SetActive(true); _waveRed.localPosition = localImpact + Vector3.up * 0.45f;
+                _waveGold.gameObject.SetActive(true); _waveGold.localPosition = localImpact + Vector3.up * 1.35f;
+                _helixFire.gameObject.SetActive(true); _helixFire.localPosition = localImpact + Vector3.up * 0.2f;
+
+                for (int i = 0; i < 16; i++)
+                {
+                    _sparks[i].gameObject.SetActive(true);
+                    float ang = i * Mathf.PI * 2f / 16f;
+                    Vector3 v = new Vector3(Mathf.Cos(ang), MultiLayerCombatVfx.NextRange(0.7f, 1.6f), Mathf.Sin(ang)).normalized * MultiLayerCombatVfx.NextRange(12f, 20f);
+                    _sparkVels[i] = v;
+                    _sparks[i].localPosition = localImpact + Vector3.up * 1.5f;
+                    _sparks[i].localRotation = Quaternion.LookRotation(v);
+                }
+                SetLightIntensity(26f);
+            }
+
+            public void TickDetonation(float u, float dt)
+            {
+                float ease = 1f - Mathf.Pow(1f - u, 3f);
+                float a = 1f - u;
+
+                _darkCore.localScale = Vector3.one * Mathf.Lerp(2.8f, 9.4f, ease);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_darkCoreMr, Mpb, new Color(0.10f, 0.03f, 0.02f, 0.78f * a));
+
+                _orbCore.localScale = Vector3.one * Mathf.Lerp(2.2f, 7.6f, ease) * a;
+                _orbCore.Rotate(200f * dt, 310f * dt, 0f, Space.Self);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_orbCoreMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.94f, 0.68f), 1.45f, 0.96f * a * a, 1.62f));
+
+                _slagShell.localScale = Vector3.one * Mathf.Lerp(3.0f, 9.8f, ease) * Mathf.Lerp(1f, 0.2f, u);
+                _slagShell.Rotate(-180f * dt, -260f * dt, 0f, Space.Self);
+                MultiLayerCombatVfx.ApplyPbrBlock(_slagShellMr, Mpb, new Color(0.14f, 0.04f, 0.03f), new Color(1f, 0.26f, 0.06f), 1.48f * a);
+
+                float wr = Mathf.Lerp(1.5f, 17.5f, ease);
+                float wg = Mathf.Lerp(1.2f, 14.2f, ease);
+                _waveRed.localScale = new Vector3(wr, Mathf.Lerp(1.1f, 0.2f, u), wr);
+                _waveGold.localScale = new Vector3(wg, Mathf.Lerp(0.95f, 0.18f, u), wg);
+                _helixFire.Rotate(0f, 440f * dt, 0f, Space.Self);
+                _helixFire.localScale = new Vector3(Mathf.Lerp(3.0f, 6.2f, ease), Mathf.Lerp(10f, 16.5f, ease), Mathf.Lerp(3.0f, 6.2f, ease));
+
+                Color redHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.20f, 0.08f), 1.32f, 0.95f * a, 1.55f);
+                Color goldHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.82f, 0.18f), 1.36f, 0.95f * a, 1.58f);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_waveRedMr, Mpb, redHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_waveGoldMr, Mpb, goldHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_helixFireMr, Mpb, goldHdr);
+
+                for (int i = 0; i < 16; i++)
+                {
+                    _sparkVels[i].y -= 25f * dt;
+                    _sparks[i].localPosition += _sparkVels[i] * dt;
+                    if (_sparkVels[i].sqrMagnitude > 0.05f)
+                        _sparks[i].localRotation = Quaternion.LookRotation(_sparkVels[i]);
+                    _sparks[i].localScale = Vector3.Lerp(new Vector3(0.40f, 0.40f, 1.95f), Vector3.zero, u);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_sparkMrs[i], Mpb, (i & 1) == 0 ? redHdr : goldHdr);
+                }
+                SetLightIntensity(26f * a * a);
+            }
+
+            private static void BuildDragonSegs(string prefix, Transform parent, Transform[] segs, List<MeshRenderer> scaleMrs, List<MeshRenderer> accentMrs)
+            {
+                Mesh prism = MultiLayerCombatVfx.BeveledPrismMesh;
+                Mesh shard = MultiLayerCombatVfx.TaperedShardMesh;
+                Material scaleMat = MultiLayerCombatVfx.SharedPbrDragonScaleMat;
+                Material accMat = MultiLayerCombatVfx.SharedCrispAddMat;
+
+                for (int i = 0; i < SegCount; i++)
+                {
+                    var seg = new GameObject($"{prefix}_Seg{i}").transform;
+                    seg.SetParent(parent, false);
+                    float t = i / (float)(SegCount - 1);
+                    float r = Mathf.Lerp(1.05f, 0.24f, t);
+
+                    if (i == 0)
+                    {
+                        MultiLayerCombatVfx.CreateChildMesh("Skull", seg, prism, scaleMat, Vector3.zero, Quaternion.identity, new Vector3(1.15f, 0.95f, 1.55f), out var m1); scaleMrs.Add(m1);
+                        MultiLayerCombatVfx.CreateChildMesh("Snout", seg, prism, scaleMat, new Vector3(0f, -0.10f, 1.05f), Quaternion.identity, new Vector3(0.76f, 0.56f, 0.95f), out var m2); scaleMrs.Add(m2);
+                        MultiLayerCombatVfx.CreateChildMesh("HornL", seg, shard, accMat, new Vector3(-0.42f, 0.52f, -0.25f), Quaternion.Euler(-38f, -15f, 0f), new Vector3(0.24f, 0.24f, 1.35f), out var a1); accentMrs.Add(a1);
+                        MultiLayerCombatVfx.CreateChildMesh("HornR", seg, shard, accMat, new Vector3(0.42f, 0.52f, -0.25f), Quaternion.Euler(-38f, 15f, 0f), new Vector3(0.24f, 0.24f, 1.35f), out var a2); accentMrs.Add(a2);
+                        MultiLayerCombatVfx.CreateChildMesh("EyeL", seg, MultiLayerCombatVfx.FacetedCoreMesh, accMat, new Vector3(-0.48f, 0.16f, 0.45f), Quaternion.identity, Vector3.one * 0.20f, out var a3); accentMrs.Add(a3);
+                        MultiLayerCombatVfx.CreateChildMesh("EyeR", seg, MultiLayerCombatVfx.FacetedCoreMesh, accMat, new Vector3(0.48f, 0.16f, 0.45f), Quaternion.identity, Vector3.one * 0.20f, out var a4); accentMrs.Add(a4);
+                    }
+                    else
+                    {
+                        MultiLayerCombatVfx.CreateChildMesh("Body", seg, prism, scaleMat, Vector3.zero, Quaternion.identity, new Vector3(r * 1.15f, r * 1.05f, r * 1.45f), out var mb); scaleMrs.Add(mb);
+                        if ((i & 1) == 1)
+                        {
+                            MultiLayerCombatVfx.CreateChildMesh("SpineFin", seg, shard, accMat, new Vector3(0f, r * 0.55f, 0f), Quaternion.Euler(-70f, 0f, 0f), new Vector3(0.18f, 0.18f, r * 1.05f), out var mf);
+                            accentMrs.Add(mf);
+                        }
+                    }
+                    segs[i] = seg;
+                }
+            }
+        }
+
+        // --- RIG 2B: HỎA LONG THIÊN VẪN (SEAL + SINGLE/MEGA METEORS) ---
+        private static GameObject CreateMeteorSealRig()
+        {
+            EnsureAssets();
+            var go = new GameObject("Pooled_HoaLongSeal");
+            var rig = go.AddComponent<MeteorSealRig>();
+            rig.Build();
+            go.AddComponent<PooledVfxInstance>();
+            return go;
+        }
+
+        private sealed class MeteorSealRig : PooledThirdSkillBase
+        {
+            private Transform _skyRing, _skyOcta, _groundRing, _groundOcta;
+            private MeshRenderer _skyRingMr, _skyOctaMr, _groundRingMr, _groundOctaMr;
+
+            public void Build()
+            {
+                Mpb = new MaterialPropertyBlock();
+                _skyRing = MultiLayerCombatVfx.CreateChildMesh("DragonSkyRing", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 26f, 0f), Quaternion.identity, Vector3.one * 0.5f, out _skyRingMr);
+                _skyOcta = MultiLayerCombatVfx.CreateChildMesh("DragonSkyOcta", transform, MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 25.7f, 0f), Quaternion.identity, Vector3.one * 0.4f, out _skyOctaMr);
+                _groundRing = MultiLayerCombatVfx.CreateChildMesh("LavaTargetRing", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.16f, 0f), Quaternion.identity, Vector3.one * 0.5f, out _groundRingMr);
+                _groundOcta = MultiLayerCombatVfx.CreateChildMesh("LavaTargetOcta", transform, MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 0.20f, 0f), Quaternion.identity, Vector3.one * 0.4f, out _groundOctaMr);
+                CreateControlledLight(new Vector3(0f, 5f, 0f), new Color(1f, 0.45f, 0.12f), 26f);
+            }
+
+            public void Prepare()
+            {
+                AcquireSkillLight(new Color(1f, 0.45f, 0.12f), 14f, 26f);
+                ApplyFadeColors(1f);
+            }
+
+            public void TickOpen(float u, float dt)
+            {
+                float ease = 1f - Mathf.Pow(1f - u, 3f);
+                float sr = Mathf.Lerp(1f, 13.5f, ease);
+                float gr = Mathf.Lerp(0.8f, 9.5f, ease);
+                _skyRing.localScale = new Vector3(sr, 0.5f, sr);
+                _skyOcta.localScale = Vector3.one * Mathf.Lerp(0.8f, 12.0f, ease);
+                _groundRing.localScale = new Vector3(gr, 0.4f, gr);
+                _groundOcta.localScale = Vector3.one * Mathf.Lerp(0.6f, 8.2f, ease);
+                TickSpin(dt);
+            }
+
+            public void TickSpin(float dt)
+            {
+                _skyRing.Rotate(0f, 95f * dt, 0f, Space.Self);
+                _skyOcta.Rotate(0f, -135f * dt, 0f, Space.Self);
+                _groundRing.Rotate(0f, -65f * dt, 0f, Space.Self);
+                _groundOcta.Rotate(0f, 85f * dt, 0f, Space.Self);
+            }
+
+            public void TickFade(float a, float dt)
+            {
+                ApplyFadeColors(a);
+                SetLightIntensity(14f * a);
+                TickSpin(dt);
+            }
+
+            private void ApplyFadeColors(float a)
+            {
+                MultiLayerCombatVfx.ApplyUnlitBlock(_skyRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.24f, 0.06f), 1.32f, 0.94f * a, 1.55f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_skyOctaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.80f, 0.20f), 1.35f, 0.94f * a, 1.58f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_groundRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.32f, 0.08f), 1.25f, 0.78f * a, 1.50f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_groundOctaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.72f, 0.16f), 1.25f, 0.70f * a, 1.50f));
+            }
+        }
+
+        private static GameObject CreateSingleMeteorRig(bool isMega)
+        {
+            EnsureAssets();
+            var go = new GameObject(isMega ? "Pooled_MegaDragonMeteor" : "Pooled_DragonMeteor");
+            var rig = go.AddComponent<SingleMeteorRig>();
+            rig.Build(isMega);
+            go.AddComponent<PooledVfxInstance>();
+            return go;
+        }
+
+        private sealed class SingleMeteorRig : PooledThirdSkillBase
+        {
+            private bool _isMega;
+            private float _scale;
+            private Vector3 _startPos, _impactPos;
+
+            private Transform _meteorBody, _rockPart, _plasmaCage, _tailHelix;
+            private MeshRenderer _rockMr, _plasmaCageMr, _tailHelixMr;
+
+            private Transform _waveRing, _fireCore, _firePillar, _smokeCloud;
+            private MeshRenderer _waveRingMr, _fireCoreMr, _firePillarMr, _smokeCloudMr;
+
+            private Transform[] _debris;
+            private MeshRenderer[] _debrisMrs;
+            private Vector3[] _debrisVels;
+
+            public void Build(bool isMega)
+            {
+                _isMega = isMega;
+                _scale = isMega ? 2.65f : 1.25f;
+                Mpb = new MaterialPropertyBlock();
+
+                _meteorBody = new GameObject("MeteorBody").transform;
+                _meteorBody.SetParent(transform, false);
+                _rockPart = MultiLayerCombatVfx.CreateChildMesh("RockCore", _meteorBody, MultiLayerCombatVfx.CraggyMeteorMesh, MultiLayerCombatVfx.SharedPbrRoughStoneMat, Vector3.zero, Quaternion.identity, Vector3.one * _scale, out _rockMr);
+                _plasmaCage = MultiLayerCombatVfx.CreateChildMesh("PlasmaCrystalAura", _meteorBody, MultiLayerCombatVfx.FacetedCoreMesh, MultiLayerCombatVfx.SharedWispyAddMat, Vector3.zero, Quaternion.identity, Vector3.one * (_scale * 1.45f), out _plasmaCageMr);
+                _tailHelix = MultiLayerCombatVfx.CreateChildMesh("FireTailHelix", _meteorBody, MultiLayerCombatVfx.HelixRibbonMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0f, -_scale * 0.4f), Quaternion.Euler(-90f, 0f, 0f), new Vector3(_scale * 1.15f, _scale * 5.2f, _scale * 1.15f), out _tailHelixMr);
+
+                _waveRing = MultiLayerCombatVfx.CreateChildMesh("LavaWave", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.35f, 0f), Quaternion.identity, Vector3.one, out _waveRingMr);
+                _fireCore = MultiLayerCombatVfx.CreateChildMesh("BlastCrystalCore", transform, MultiLayerCombatVfx.FacetedCoreMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, _scale * 0.7f, 0f), Quaternion.identity, Vector3.one, out _fireCoreMr);
+                _firePillar = MultiLayerCombatVfx.CreateChildMesh("FireHelixPillar", transform, MultiLayerCombatVfx.HelixRibbonMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.2f, 0f), Quaternion.identity, Vector3.one, out _firePillarMr);
+                _smokeCloud = MultiLayerCombatVfx.CreateChildMesh("SmokeDome", transform, MultiLayerCombatVfx.CraggySmokeMesh, MultiLayerCombatVfx.SharedSoftSmokeAlphaMat, Vector3.zero, Quaternion.identity, Vector3.one, out _smokeCloudMr);
+
+                int shardCount = isMega ? 16 : 8;
+                _debris = new Transform[shardCount];
+                _debrisMrs = new MeshRenderer[shardCount];
+                _debrisVels = new Vector3[shardCount];
+                for (int i = 0; i < shardCount; i++)
+                    _debris[i] = MultiLayerCombatVfx.CreateChildMesh($"LavaShard_{i}", transform, MultiLayerCombatVfx.TaperedShardMesh, MultiLayerCombatVfx.SharedCrispAddMat, Vector3.up * 0.6f, Quaternion.identity, Vector3.one, out _debrisMrs[i]);
+
+                if (isMega)
+                    CreateControlledLight(Vector3.up * 2.5f, new Color(1f, 0.42f, 0.08f), 28f);
+            }
+
+            public void Prepare(Vector3 impactPos, bool isMega)
+            {
+                _impactPos = impactPos;
+                Vector3 startOffset = new Vector3(MultiLayerCombatVfx.NextRange(-5.5f, 5.5f), isMega ? 31f : 27f, MultiLayerCombatVfx.NextRange(-5.5f, 5.5f));
+                _startPos = impactPos + startOffset;
+
+                _meteorBody.gameObject.SetActive(true);
+                _meteorBody.position = _startPos;
+                _meteorBody.rotation = Quaternion.LookRotation((_impactPos - _startPos).normalized);
+
+                MultiLayerCombatVfx.ApplyPbrBlock(_rockMr, Mpb, new Color(0.14f, 0.06f, 0.04f), new Color(1f, 0.30f, 0.04f), isMega ? 1.65f : 1.45f);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_plasmaCageMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.44f, 0.08f), 1.32f, 0.84f, 1.55f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_tailHelixMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.72f, 0.16f), 1.32f, 0.86f, 1.55f));
+
+                _waveRing.gameObject.SetActive(false);
+                _fireCore.gameObject.SetActive(false);
+                _firePillar.gameObject.SetActive(false);
+                _smokeCloud.gameObject.SetActive(false);
+                for (int i = 0; i < _debris.Length; i++) _debris[i].gameObject.SetActive(false);
+            }
+
+            public void TickFall(float u, float dt)
+            {
+                _meteorBody.position = Vector3.Lerp(_startPos, _impactPos + Vector3.up * (_scale * 0.4f), u * u);
+                _rockPart.Rotate(240f * dt, 320f * dt, 180f * dt, Space.Self);
+                _plasmaCage.Rotate(-190f * dt, -260f * dt, 0f, Space.Self);
+                _tailHelix.Rotate(0f, 480f * dt, 0f, Space.Self);
+            }
+
+            public void BeginBlast()
+            {
+                _meteorBody.gameObject.SetActive(false);
+                _waveRing.gameObject.SetActive(true);
+                _fireCore.gameObject.SetActive(true);
+                _firePillar.gameObject.SetActive(true);
+                _smokeCloud.gameObject.SetActive(true);
+                if (_isMega) AcquireSkillLight(new Color(1f, 0.42f, 0.08f), 25f, 28f);
+
+                for (int i = 0; i < _debris.Length; i++)
+                {
+                    _debris[i].gameObject.SetActive(true);
+                    float ang = i * Mathf.PI * 2f / _debris.Length + MultiLayerCombatVfx.NextRange(-0.18f, 0.18f);
+                    Vector3 v = new Vector3(Mathf.Cos(ang), MultiLayerCombatVfx.NextRange(0.9f, 1.8f), Mathf.Sin(ang)).normalized
+                              * MultiLayerCombatVfx.NextRange(_isMega ? 12f : 7f, _isMega ? 20f : 12f);
+                    _debrisVels[i] = v;
+                    _debris[i].localPosition = Vector3.up * 0.6f;
+                    _debris[i].localRotation = Quaternion.LookRotation(v);
+                }
+            }
+
+            public void TickBlast(float u, float dt)
+            {
+                float ease = 1f - Mathf.Pow(1f - u, 3f);
+                float a = 1f - u;
+
+                float wr = Mathf.Lerp(_scale, _isMega ? 17.5f : 8.5f, ease);
+                _waveRing.localScale = new Vector3(wr, Mathf.Lerp(1.0f, 0.2f, u), wr);
+                _fireCore.localScale = Vector3.one * Mathf.Lerp(_scale * 1.8f, _isMega ? 7.8f : 4.0f, ease) * a;
+                _fireCore.Rotate(200f * dt, 300f * dt, 0f, Space.Self);
+                _firePillar.localScale = new Vector3(Mathf.Lerp(_scale * 1.5f, _scale * 3.1f, ease), Mathf.Lerp(_scale * 3.5f, _isMega ? 15.5f : 8.5f, ease), Mathf.Lerp(_scale * 1.5f, _scale * 3.1f, ease));
+                _firePillar.Rotate(0f, 320f * dt, 0f, Space.Self);
+                _smokeCloud.localPosition = new Vector3(0f, Mathf.Lerp(_scale * 0.9f, _isMega ? 7.5f : 4.2f, ease), 0f);
+                _smokeCloud.localScale = Vector3.one * Mathf.Lerp(_scale * 1.3f, _isMega ? 6.2f : 3.0f, ease);
+
+                Color waveHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.32f, 0.06f), 1.35f, 0.95f * a, 1.58f);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_waveRingMr, Mpb, waveHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_fireCoreMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.92f, 0.55f), 1.45f, 0.95f * a * a, 1.62f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_firePillarMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.72f, 0.16f), 1.30f, 0.85f * a, 1.52f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_smokeCloudMr, Mpb, new Color(0.08f, 0.04f, 0.04f, 0.70f * a));
+
+                float baseS = _isMega ? 0.62f : 0.36f;
+                for (int i = 0; i < _debris.Length; i++)
+                {
+                    _debrisVels[i].y -= 28f * dt;
+                    _debris[i].localPosition += _debrisVels[i] * dt;
+                    if (_debrisVels[i].sqrMagnitude > 0.05f)
+                        _debris[i].localRotation = Quaternion.LookRotation(_debrisVels[i]);
+                    _debris[i].localScale = new Vector3(baseS * 0.4f, baseS * 0.4f, baseS * 1.8f) * a;
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_debrisMrs[i], Mpb, waveHdr);
+                }
+
+                if (_isMega) SetLightIntensity(25f * a * a);
+            }
+        }
+
+        // --- RIG 3A: TU LA ĐỊA NGỤC TRẢO ---
+        private static GameObject CreateAsuraInfernalRig()
+        {
+            EnsureAssets();
+            var go = new GameObject("Pooled_TuLaDiaNgucTrao");
+            var rig = go.AddComponent<AsuraInfernalRig>();
+            rig.Build();
+            go.AddComponent<PooledVfxInstance>();
+            return go;
+        }
+
+        private sealed class AsuraInfernalRig : PooledThirdSkillBase
+        {
+            public Transform DemonRoot;
+            private Transform _torsoPivot, _headPivot, _jawPivot, _leftShoulder, _rightShoulder, _leftElbow, _rightElbow;
+            private readonly List<Transform> _leftFingers = new List<Transform>(8);
+            private readonly List<Transform> _rightFingers = new List<Transform>(8);
+
+            private readonly List<MeshRenderer> _skinPbrMrs = new List<MeshRenderer>(28);
+            private readonly List<MeshRenderer> _armorPbrMrs = new List<MeshRenderer>(28);
+            private readonly List<MeshRenderer> _clawGlowMrs = new List<MeshRenderer>(24);
+            private readonly List<MeshRenderer> _eyeGlowMrs = new List<MeshRenderer>(16);
+
+            private Transform _pitDisc, _outerRing, _octagram;
+            private MeshRenderer _pitDiscMr, _outerRingMr, _octaMr;
+            private readonly Transform[] _chains = new Transform[6];
+            private readonly MeshRenderer[] _chainMrs = new MeshRenderer[6];
+
+            private Transform _shock1, _shock2, _goldRingGround, _goldRingVert, _starFlare;
+            private MeshRenderer _shock1Mr, _shock2Mr, _goldRingGroundMr, _goldRingVertMr, _starFlareMr;
+
+            private readonly Transform[] _goldSparks = new Transform[18];
+            private readonly MeshRenderer[] _goldSparkMrs = new MeshRenderer[18];
+            private readonly Vector3[] _goldSparkVels = new Vector3[18];
+
+            private readonly Transform[] _bolts = new Transform[6];
+            private readonly MeshRenderer[] _boltMrs = new MeshRenderer[6];
+
+            private readonly Transform[] _smokes = new Transform[10];
+            private readonly MeshRenderer[] _smokeMrs = new MeshRenderer[10];
+            private readonly Vector3[] _smokeVels = new Vector3[10];
+
+            public void Build()
+            {
+                Mpb = new MaterialPropertyBlock();
+                _pitDisc = MultiLayerCombatVfx.CreateChildMesh("AbyssPit", transform, MultiLayerCombatVfx.FlatRadialDiscMesh, MultiLayerCombatVfx.SharedDarkContrastAlphaMat, new Vector3(0f, 0.06f, 0f), Quaternion.identity, Vector3.one * 0.5f, out _pitDiscMr);
+                _outerRing = MultiLayerCombatVfx.CreateChildMesh("AsuraOuterRing", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.16f, 0f), Quaternion.identity, Vector3.one * 0.5f, out _outerRingMr);
+                _octagram = MultiLayerCombatVfx.CreateChildMesh("AsuraOcta", transform, MultiLayerCombatVfx.OctagramSealMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 0.20f, 0f), Quaternion.identity, Vector3.one * 0.4f, out _octaMr);
+
+                for (int i = 0; i < 6; i++)
+                {
+                    float ang = i * Mathf.PI * 2f / 6f;
+                    Vector3 dirOut = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+                    _chains[i] = MultiLayerCombatVfx.CreateChildMesh($"Chain_{i}", transform, MultiLayerCombatVfx.ZigZagBoltMesh, MultiLayerCombatVfx.SharedCrispAddMat, dirOut * 4.2f + Vector3.up * 0.85f, Quaternion.LookRotation(-dirOut) * Quaternion.Euler(90f, 0f, 0f), new Vector3(0.55f, 0.1f, 0.55f), out _chainMrs[i]);
+                }
+
+                DemonRoot = BuildSculptedAbyssDemon();
+
+                _shock1 = MultiLayerCombatVfx.CreateChildMesh("BloodShock1", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 1.8f, 0f), Quaternion.identity, Vector3.one, out _shock1Mr);
+                _shock2 = MultiLayerCombatVfx.CreateChildMesh("AbyssShock2", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 3.2f, 0f), Quaternion.identity, Vector3.one, out _shock2Mr);
+                _goldRingGround = MultiLayerCombatVfx.CreateChildMesh("GoldClapRingGround", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedWispyAddMat, new Vector3(0f, 0.65f, 0f), Quaternion.identity, Vector3.one, out _goldRingGroundMr);
+                _goldRingVert = MultiLayerCombatVfx.CreateChildMesh("GoldClapRingVertical", transform, MultiLayerCombatVfx.BeveledRingMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 2.5f, 0f), Quaternion.Euler(0f, 0f, 90f), Vector3.one, out _goldRingVertMr);
+                _starFlare = MultiLayerCombatVfx.CreateChildMesh("CrushStarFlare", transform, MultiLayerCombatVfx.StarFlareMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 2.5f, 0f), Quaternion.identity, Vector3.one, out _starFlareMr);
+
+                for (int i = 0; i < 18; i++)
+                    _goldSparks[i] = MultiLayerCombatVfx.CreateChildMesh($"GoldClapSpark_{i}", transform, MultiLayerCombatVfx.TaperedShardMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(0f, 2.4f, 0f), Quaternion.identity, new Vector3(0.28f, 0.28f, 1.75f), out _goldSparkMrs[i]);
+
+                for (int i = 0; i < 6; i++)
+                {
+                    float ang = i * Mathf.PI * 2f / 6f + 0.25f;
+                    _bolts[i] = MultiLayerCombatVfx.CreateChildMesh($"BloodBolt_{i}", transform, MultiLayerCombatVfx.ZigZagBoltMesh, MultiLayerCombatVfx.SharedCrispAddMat, new Vector3(Mathf.Cos(ang) * 1.6f, 0.5f, Mathf.Sin(ang) * 1.6f), Quaternion.Euler(14f, ang * Mathf.Rad2Deg, -14f), new Vector3(1.1f, 12.5f, 1.1f), out _boltMrs[i]);
+                }
+
+                for (int i = 0; i < 10; i++)
+                    _smokes[i] = MultiLayerCombatVfx.CreateChildMesh($"AbyssSmoke_{i}", transform, MultiLayerCombatVfx.CraggySmokeMesh, MultiLayerCombatVfx.SharedSoftSmokeAlphaMat, Vector3.zero, Quaternion.identity, Vector3.one, out _smokeMrs[i]);
+
+                CreateControlledLight(new Vector3(0f, 3.5f, 0f), new Color(0.95f, 0.16f, 0.35f), 28f);
+            }
+
+            public void Prepare()
+            {
+                AcquireSkillLight(new Color(0.95f, 0.16f, 0.35f), 14f, 28f);
+                DemonRoot.gameObject.SetActive(false);
+
+                for (int i = 0; i < _skinPbrMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_skinPbrMrs[i], Mpb, new Color(0.09f, 0.04f, 0.12f), new Color(0.55f, 0.06f, 0.25f), 1.05f);
+                for (int i = 0; i < _armorPbrMrs.Count; i++) MultiLayerCombatVfx.ApplyPbrBlock(_armorPbrMrs[i], Mpb, new Color(0.24f, 0.04f, 0.08f), new Color(1.0f, 0.14f, 0.18f), 1.48f);
+                for (int i = 0; i < _clawGlowMrs.Count; i++) MultiLayerCombatVfx.ApplyUnlitBlock(_clawGlowMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.28f, 0.22f), 1.38f, 0.96f, 1.58f));
+                for (int i = 0; i < _eyeGlowMrs.Count; i++) MultiLayerCombatVfx.ApplyUnlitBlock(_eyeGlowMrs[i], Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.88f, 0.24f), 1.45f, 1.0f, 1.62f));
+
+                ApplySealFade(1f);
+
+                _shock1.gameObject.SetActive(false);
+                _shock2.gameObject.SetActive(false);
+                _goldRingGround.gameObject.SetActive(false);
+                _goldRingVert.gameObject.SetActive(false);
+                _starFlare.gameObject.SetActive(false);
+                for (int i = 0; i < 18; i++) _goldSparks[i].gameObject.SetActive(false);
+                for (int i = 0; i < 6; i++) _bolts[i].gameObject.SetActive(false);
+                for (int i = 0; i < 10; i++) _smokes[i].gameObject.SetActive(false);
+            }
+
+            public void TickPhase1(float u, float dt)
+            {
+                float ease = 1f - Mathf.Pow(1f - u, 3f);
+                float pd = Mathf.Lerp(0.4f, 8.2f, ease);
+                float outerR = Mathf.Lerp(0.5f, 8.8f, ease);
+                _pitDisc.localScale = new Vector3(pd, 1f, pd);
+                _outerRing.localScale = new Vector3(outerR, 0.45f, outerR);
+                _octagram.localScale = Vector3.one * Mathf.Lerp(0.4f, 7.9f, ease);
+                _outerRing.Rotate(0f, -120f * dt, 0f, Space.Self);
+                _octagram.Rotate(0f, 175f * dt, 0f, Space.Self);
+
+                for (int i = 0; i < 6; i++)
+                    _chains[i].localScale = new Vector3(0.55f, Mathf.Lerp(0.2f, 5.2f, ease), 0.55f);
+            }
+
+            public void TickDemonRise(float u, float dt)
+            {
+                float ease = 1f - Mathf.Pow(1f - u, 3f);
+                DemonRoot.localPosition = new Vector3(0f, Mathf.Lerp(-10.5f, 0.2f, ease), -4.9f);
+                _torsoPivot.localRotation = Quaternion.Euler(Mathf.Lerp(18f, -12f, ease), 0f, 0f);
+                _headPivot.localRotation = Quaternion.Euler(Mathf.Lerp(10f, -16f, ease), 0f, 0f);
+                _jawPivot.localRotation = Quaternion.Euler(Mathf.Lerp(4f, 34f, ease), 0f, 0f);
+
+                _leftShoulder.localRotation = Quaternion.Euler(-18f, Mathf.Lerp(-15f, -52f, ease), Mathf.Lerp(-10f, -26f, ease));
+                _rightShoulder.localRotation = Quaternion.Euler(-18f, Mathf.Lerp(15f, 52f, ease), Mathf.Lerp(10f, 26f, ease));
+                _leftElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(15f, 34f, ease), 0f);
+                _rightElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(-15f, -34f, ease), 0f);
+                SetHandCurl(_leftFingers, -1f, 0f);
+                SetHandCurl(_rightFingers, 1f, 0f);
+
+                _outerRing.Rotate(0f, -110f * dt, 0f, Space.Self);
+                _octagram.Rotate(0f, 160f * dt, 0f, Space.Self);
+            }
+
+            public void TickDemonCrush(float slam)
+            {
+                _torsoPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-12f, 22f, slam), 0f, 0f);
+                _headPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-16f, 14f, slam), 0f, 0f);
+                _jawPivot.localRotation = Quaternion.Euler(Mathf.Lerp(34f, 6f, slam), 0f, 0f);
+
+                _leftShoulder.localRotation = Quaternion.Euler(Mathf.Lerp(-18f, 8f, slam), Mathf.Lerp(-52f, 26f, slam), Mathf.Lerp(-26f, 8f, slam));
+                _rightShoulder.localRotation = Quaternion.Euler(Mathf.Lerp(-18f, 8f, slam), Mathf.Lerp(52f, -26f, slam), Mathf.Lerp(26f, -8f, slam));
+                _leftElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(34f, 44f, slam), 0f);
+                _rightElbow.localRotation = Quaternion.Euler(0f, Mathf.Lerp(-34f, -44f, slam), 0f);
+                SetHandCurl(_leftFingers, -1f, slam);
+                SetHandCurl(_rightFingers, 1f, slam);
+            }
+
+            public void BeginCrushBurst()
+            {
+                SetLightIntensity(26f);
+                _shock1.gameObject.SetActive(true);
+                _shock2.gameObject.SetActive(true);
+                _goldRingGround.gameObject.SetActive(true);
+                _goldRingVert.gameObject.SetActive(true);
+                _starFlare.gameObject.SetActive(true);
+
+                for (int i = 0; i < 18; i++)
+                {
+                    _goldSparks[i].gameObject.SetActive(true);
+                    float ang = i * Mathf.PI * 2f / 18f + MultiLayerCombatVfx.NextRange(-0.10f, 0.10f);
+                    Vector3 v = new Vector3(Mathf.Cos(ang), MultiLayerCombatVfx.NextRange(0.45f, 1.45f), Mathf.Sin(ang)).normalized * MultiLayerCombatVfx.NextRange(11f, 19f);
+                    _goldSparkVels[i] = v;
+                    _goldSparks[i].localPosition = new Vector3(0f, 2.4f, 0f);
+                    _goldSparks[i].localRotation = Quaternion.LookRotation(v);
+                }
+
+                for (int i = 0; i < 6; i++) _bolts[i].gameObject.SetActive(true);
+                for (int i = 0; i < 10; i++)
+                {
+                    _smokes[i].gameObject.SetActive(true);
+                    float ang = i * Mathf.PI * 2f / 10f;
+                    _smokes[i].localPosition = new Vector3(Mathf.Cos(ang) * 1.4f, 2.2f, Mathf.Sin(ang) * 1.4f);
+                    _smokeVels[i] = new Vector3(Mathf.Cos(ang) * 4.5f, MultiLayerCombatVfx.NextRange(3.5f, 7.5f), Mathf.Sin(ang) * 4.5f);
+                }
+            }
+
+            public void TickCrushBurst(float t, float u, float dt)
+            {
+                float ease = 1f - Mathf.Pow(1f - u, 3f);
+                float a = 1f - u;
+
+                float s1 = Mathf.Lerp(1.5f, 16.5f, ease);
+                float s2 = Mathf.Lerp(1.2f, 13.8f, ease);
+                float gg = Mathf.Lerp(1.1f, 14.8f, ease);
+                float gv = Mathf.Lerp(1.0f, 11.5f, ease);
+                _shock1.localScale = new Vector3(s1, Mathf.Lerp(1.1f, 0.2f, u), s1);
+                _shock2.localScale = new Vector3(s2, Mathf.Lerp(0.95f, 0.18f, u), s2);
+                _goldRingGround.localScale = new Vector3(gg, Mathf.Lerp(0.9f, 0.18f, u), gg);
+                _goldRingVert.localScale = new Vector3(gv, Mathf.Lerp(0.9f, 0.18f, u), gv);
+                _starFlare.localScale = Vector3.one * Mathf.Lerp(5.2f, 0.3f, u);
+                _starFlare.Rotate(180f * dt, 260f * dt, 0f, Space.Self);
+
+                Color bloodHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(0.95f, 0.12f, 0.18f), 1.32f, 0.95f * a, 1.55f);
+                Color abyssHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(0.68f, 0.16f, 1.0f), 1.28f, 0.90f * a, 1.52f);
+                Color goldHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.86f, 0.24f), 1.42f, 0.98f * a, 1.60f);
+
+                MultiLayerCombatVfx.ApplyUnlitBlock(_shock1Mr, Mpb, bloodHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_shock2Mr, Mpb, abyssHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_goldRingGroundMr, Mpb, goldHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_goldRingVertMr, Mpb, goldHdr);
+                MultiLayerCombatVfx.ApplyUnlitBlock(_starFlareMr, Mpb, goldHdr);
+
+                for (int i = 0; i < 18; i++)
+                {
+                    _goldSparkVels[i].y -= 24f * dt;
+                    _goldSparks[i].localPosition += _goldSparkVels[i] * dt;
+                    if (_goldSparkVels[i].sqrMagnitude > 0.1f)
+                        _goldSparks[i].localRotation = Quaternion.LookRotation(_goldSparkVels[i]);
+                    _goldSparks[i].localScale = Vector3.Lerp(new Vector3(0.28f, 0.28f, 1.75f), Vector3.zero, u);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_goldSparkMrs[i], Mpb, goldHdr);
+                }
+
+                if (u <= 0.42f)
+                {
+                    float squeeze = 0.92f + 0.08f * Mathf.Sin(t * 48f);
+                    SetHandCurl(_leftFingers, -1f, squeeze);
+                    SetHandCurl(_rightFingers, 1f, squeeze);
+                }
+                else
+                {
+                    float sinkU = Mathf.InverseLerp(0.42f, 1f, u);
+                    DemonRoot.localPosition = new Vector3(0f, Mathf.Lerp(0.2f, -12.5f, sinkU * sinkU), -4.9f);
+                }
+
+                float boltA = Mathf.Clamp01(1f - t / 0.42f);
+                Color boltHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(1f, 0.30f, 0.45f), 1.40f, boltA, 1.60f);
+                for (int i = 0; i < 6; i++)
+                {
+                    _bolts[i].Rotate(0f, 420f * dt, 0f, Space.Self);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_boltMrs[i], Mpb, boltHdr);
+                }
+
+                for (int i = 0; i < 10; i++)
+                {
+                    _smokes[i].localPosition += _smokeVels[i] * ((1f - u * 0.6f) * dt);
+                    _smokes[i].localScale = Vector3.one * Mathf.Lerp(1.4f, 4.4f, ease);
+                    MultiLayerCombatVfx.ApplyUnlitBlock(_smokeMrs[i], Mpb, new Color(0.06f, 0.02f, 0.09f, 0.76f * a));
+                }
+
+                ApplySealFade(a);
+                SetLightIntensity(26f * a * a);
+                _outerRing.Rotate(0f, -70f * dt, 0f, Space.Self);
+                _octagram.Rotate(0f, 95f * dt, 0f, Space.Self);
+            }
+
+            private void ApplySealFade(float fade)
+            {
+                MultiLayerCombatVfx.ApplyUnlitBlock(_pitDiscMr, Mpb, new Color(0.04f, 0.01f, 0.06f, 0.88f * fade));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_outerRingMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(0.95f, 0.12f, 0.18f), 1.30f, 0.95f * fade, 1.55f));
+                MultiLayerCombatVfx.ApplyUnlitBlock(_octaMr, Mpb, MultiLayerCombatVfx.ClampControlledHdr(new Color(0.68f, 0.16f, 1.0f), 1.28f, 0.92f * fade, 1.52f));
+                Color chHdr = MultiLayerCombatVfx.ClampControlledHdr(new Color(1.0f, 0.24f, 0.30f), 1.30f, 0.92f * fade, 1.55f);
+                for (int i = 0; i < 6; i++) MultiLayerCombatVfx.ApplyUnlitBlock(_chainMrs[i], Mpb, chHdr);
+            }
+
+            private static void SetHandCurl(List<Transform> joints, float sideSign, float curl01)
+            {
+                float inward = -sideSign;
+                float angBase = Mathf.Lerp(18f, -68f, curl01) * inward;
+                float angTip = Mathf.Lerp(10f, -78f, curl01) * inward;
+                for (int i = 0; i < joints.Count; i++)
+                    joints[i].localRotation = Quaternion.Euler(0f, 0f, (i & 1) == 1 ? angTip : angBase);
+            }
+
+            private Transform BuildSculptedAbyssDemon()
+            {
+                var demon = new GameObject("ColossalAbyssDemon").transform;
+                demon.SetParent(transform, false);
+
+                Mesh prism = MultiLayerCombatVfx.BeveledPrismMesh;
+                Mesh limb = MultiLayerCombatVfx.TaperedLimbMesh;
+                Mesh core = MultiLayerCombatVfx.FacetedCoreMesh;
+                Material skinMat = MultiLayerCombatVfx.SharedPbrRoughStoneMat;
+                Material armorMat = MultiLayerCombatVfx.SharedPbrForgedMetalMat;
+                Material clawMat = MultiLayerCombatVfx.SharedWispyAddMat;
+                Material eyeMat = MultiLayerCombatVfx.SharedCrispAddMat;
+
+                _torsoPivot = new GameObject("DemonTorsoPivot").transform;
+                _torsoPivot.SetParent(demon, false);
+                _torsoPivot.localPosition = new Vector3(0f, 1.2f, 0f);
+
+                MultiLayerCombatVfx.CreateChildMesh("Waist", _torsoPivot, limb, skinMat, new Vector3(0f, 1.2f, 0f), Quaternion.identity, new Vector3(1.8f, 1.8f, 1.25f), out var sk1); _skinPbrMrs.Add(sk1);
+                MultiLayerCombatVfx.CreateChildMesh("ChestUpper", _torsoPivot, prism, skinMat, new Vector3(0f, 4.1f, 0.2f), Quaternion.identity, new Vector3(5.8f, 4.1f, 3.6f), out var sk2); _skinPbrMrs.Add(sk2);
+                MultiLayerCombatVfx.CreateChildMesh("SternumArmor", _torsoPivot, prism, armorMat, new Vector3(0f, 4.2f, 1.85f), Quaternion.Euler(-8f, 0f, 45f), new Vector3(1.65f, 1.65f, 0.65f), out var ar1); _armorPbrMrs.Add(ar1);
+                MultiLayerCombatVfx.CreateChildMesh("AbyssHeart", _torsoPivot, core, clawMat, new Vector3(0f, 4.2f, 2.05f), Quaternion.identity, new Vector3(0.85f, 0.85f, 0.45f), out var cl1); _clawGlowMrs.Add(cl1);
+
+                for (int r = 0; r < 3; r++)
+                {
+                    float ry = 2.6f + r * 0.95f;
+                    MultiLayerCombatVfx.CreateChildMesh($"DemonRibL_{r}", _torsoPivot, _curvedTalonMesh, armorMat, new Vector3(-2.4f, ry, 1.15f), Quaternion.Euler(10f, 58f, -15f), new Vector3(0.55f, 0.55f, 1.95f), out var rl); _armorPbrMrs.Add(rl);
+                    MultiLayerCombatVfx.CreateChildMesh($"DemonRibR_{r}", _torsoPivot, _curvedTalonMesh, armorMat, new Vector3(2.4f, ry, 1.15f), Quaternion.Euler(10f, -58f, 15f), new Vector3(0.55f, 0.55f, 1.95f), out var rr); _armorPbrMrs.Add(rr);
+                    MultiLayerCombatVfx.CreateChildMesh($"BackSpike_{r}", _torsoPivot, _curvedTalonMesh, clawMat, new Vector3(0f, 3.0f + r * 1.35f, -1.65f), Quaternion.Euler(-135f, 0f, 0f), new Vector3(0.68f, 0.68f, 2.45f), out var bs); _clawGlowMrs.Add(bs);
+                }
+
+                _headPivot = new GameObject("DemonHeadPivot").transform;
+                _headPivot.SetParent(_torsoPivot, false);
+                _headPivot.localPosition = new Vector3(0f, 6.55f, 0.55f);
+
+                MultiLayerCombatVfx.CreateChildMesh("Skull", _headPivot, prism, skinMat, new Vector3(0f, 1.15f, 0f), Quaternion.identity, new Vector3(2.65f, 2.45f, 2.75f), out var sk3); _skinPbrMrs.Add(sk3);
+                MultiLayerCombatVfx.CreateChildMesh("CrownPlate", _headPivot, prism, armorMat, new Vector3(0f, 1.95f, 0.95f), Quaternion.Euler(-18f, 0f, 0f), new Vector3(1.85f, 0.68f, 1.15f), out var ar2); _armorPbrMrs.Add(ar2);
+                MultiLayerCombatVfx.CreateChildMesh("KingHornL", _headPivot, _curvedTalonMesh, armorMat, new Vector3(-1.05f, 1.85f, 0.25f), Quaternion.Euler(-48f, -52f, -25f), new Vector3(0.85f, 0.85f, 3.85f), out var kh1); _armorPbrMrs.Add(kh1);
+                MultiLayerCombatVfx.CreateChildMesh("KingHornR", _headPivot, _curvedTalonMesh, armorMat, new Vector3(1.05f, 1.85f, 0.25f), Quaternion.Euler(-48f, 52f, 25f), new Vector3(0.85f, 0.85f, 3.85f), out var kh2); _armorPbrMrs.Add(kh2);
+                MultiLayerCombatVfx.CreateChildMesh("CrownHornL", _headPivot, _curvedTalonMesh, clawMat, new Vector3(-0.52f, 2.25f, 0.55f), Quaternion.Euler(-72f, -18f, 0f), new Vector3(0.52f, 0.52f, 2.45f), out var ch1); _clawGlowMrs.Add(ch1);
+                MultiLayerCombatVfx.CreateChildMesh("CrownHornR", _headPivot, _curvedTalonMesh, clawMat, new Vector3(0.52f, 2.25f, 0.55f), Quaternion.Euler(-72f, 18f, 0f), new Vector3(0.52f, 0.52f, 2.45f), out var ch2); _clawGlowMrs.Add(ch2);
+
+                MultiLayerCombatVfx.CreateChildMesh("EyeL", _headPivot, prism, eyeMat, new Vector3(-0.62f, 1.32f, 1.34f), Quaternion.Euler(0f, -16f, -18f), new Vector3(0.68f, 0.24f, 0.18f), out var e1); _eyeGlowMrs.Add(e1);
+                MultiLayerCombatVfx.CreateChildMesh("EyeR", _headPivot, prism, eyeMat, new Vector3(0.62f, 1.32f, 1.34f), Quaternion.Euler(0f, 16f, 18f), new Vector3(0.68f, 0.24f, 0.18f), out var e2); _eyeGlowMrs.Add(e2);
+                MultiLayerCombatVfx.CreateChildMesh("ThirdEye", _headPivot, core, clawMat, new Vector3(0f, 1.78f, 1.38f), Quaternion.Euler(0f, 0f, 45f), new Vector3(0.28f, 0.28f, 0.14f), out var e3); _clawGlowMrs.Add(e3);
+
+                for (int f = -2; f <= 2; f++)
+                {
+                    if (f == 0) continue;
+                    MultiLayerCombatVfx.CreateChildMesh($"UpperFang_{f}", _headPivot, MultiLayerCombatVfx.TaperedShardMesh, eyeMat, new Vector3(f * 0.32f, 0.58f, 1.35f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.18f, 0.18f, Mathf.Abs(f) == 2 ? 0.65f : 0.44f), out var uf);
+                    _eyeGlowMrs.Add(uf);
+                }
+
+                for (int m = -2; m <= 2; m++)
+                {
+                    MultiLayerCombatVfx.CreateChildMesh($"DemonMane_{m}", _headPivot, MultiLayerCombatVfx.DiamondBladeMesh, clawMat, new Vector3(m * 0.45f, 1.45f, -1.25f), Quaternion.Euler(-120f, m * 15f, 0f), new Vector3(0.75f, 2.8f, 0.45f), out var dm);
+                    _clawGlowMrs.Add(dm);
+                }
+
+                _jawPivot = new GameObject("DemonJawPivot").transform;
+                _jawPivot.SetParent(_headPivot, false);
+                _jawPivot.localPosition = new Vector3(0f, 0.55f, 0.35f);
+                MultiLayerCombatVfx.CreateChildMesh("LowerJaw", _jawPivot, prism, skinMat, new Vector3(0f, -0.22f, 0.68f), Quaternion.identity, new Vector3(1.58f, 0.52f, 1.35f), out var lj); _skinPbrMrs.Add(lj);
+                MultiLayerCombatVfx.CreateChildMesh("MawFire", _jawPivot, core, clawMat, new Vector3(0f, 0.08f, 0.55f), Quaternion.identity, new Vector3(0.85f, 0.30f, 0.72f), out var mf); _clawGlowMrs.Add(mf);
+                for (int f = -2; f <= 2; f++)
+                {
+                    if (f == 0) continue;
+                    MultiLayerCombatVfx.CreateChildMesh($"LowerFang_{f}", _jawPivot, _curvedTalonMesh, eyeMat, new Vector3(f * 0.34f, 0.05f, 1.25f), Quaternion.Euler(-80f, 0f, 0f), new Vector3(0.20f, 0.20f, Mathf.Abs(f) == 2 ? 0.72f : 0.48f), out var lf);
+                    _eyeGlowMrs.Add(lf);
+                }
+
+                _leftShoulder = BuildSculptedDemonArm("Left", -1f, out _leftElbow, _leftFingers);
+                _rightShoulder = BuildSculptedDemonArm("Right", 1f, out _rightElbow, _rightFingers);
+                return demon;
+            }
+
+            private Transform BuildSculptedDemonArm(string sideName, float sideSign, out Transform elbowPivot, List<Transform> fingerJoints)
+            {
+                Mesh prism = MultiLayerCombatVfx.BeveledPrismMesh;
+                Mesh limb = MultiLayerCombatVfx.TaperedLimbMesh;
+                Material skinMat = MultiLayerCombatVfx.SharedPbrRoughStoneMat;
+                Material armorMat = MultiLayerCombatVfx.SharedPbrForgedMetalMat;
+                Material clawMat = MultiLayerCombatVfx.SharedWispyAddMat;
+
+                var shoulder = new GameObject($"DemonShoulder_{sideName}").transform;
+                shoulder.SetParent(_torsoPivot, false);
+                shoulder.localPosition = new Vector3(sideSign * 3.35f, 5.15f, 0.35f);
+
+                MultiLayerCombatVfx.CreateChildMesh("Pauldron", shoulder, prism, armorMat, new Vector3(sideSign * 0.55f, 0.35f, 0f), Quaternion.identity, new Vector3(2.35f, 1.95f, 2.35f), out var a1); _armorPbrMrs.Add(a1);
+                MultiLayerCombatVfx.CreateChildMesh("ShoulderSpike1", shoulder, _curvedTalonMesh, clawMat, new Vector3(sideSign * 1.15f, 0.95f, 0f), Quaternion.Euler(-55f, sideSign * 85f, 0f), new Vector3(0.58f, 0.58f, 2.25f), out var c1); _clawGlowMrs.Add(c1);
+                MultiLayerCombatVfx.CreateChildMesh("ShoulderSpike2", shoulder, _curvedTalonMesh, armorMat, new Vector3(sideSign * 0.85f, 1.25f, -0.45f), Quaternion.Euler(-68f, sideSign * 115f, 0f), new Vector3(0.46f, 0.46f, 1.85f), out var a2); _armorPbrMrs.Add(a2);
+                MultiLayerCombatVfx.CreateChildMesh("UpperArm", shoulder, limb, skinMat, new Vector3(sideSign * 0.35f, -0.35f, 1.85f), Quaternion.Euler(82f, sideSign * 8f, 0f), new Vector3(0.92f, 2.15f, 0.92f), out var s1); _skinPbrMrs.Add(s1);
+
+                elbowPivot = new GameObject($"DemonElbow_{sideName}").transform;
+                elbowPivot.SetParent(shoulder, false);
+                elbowPivot.localPosition = new Vector3(sideSign * 0.55f, -0.65f, 3.65f);
+
+                MultiLayerCombatVfx.CreateChildMesh("ElbowJoint", elbowPivot, prism, armorMat, Vector3.zero, Quaternion.identity, Vector3.one * 1.85f, out var a3); _armorPbrMrs.Add(a3);
+                MultiLayerCombatVfx.CreateChildMesh("ElbowSpur", elbowPivot, _curvedTalonMesh, clawMat, new Vector3(sideSign * 0.65f, 0f, -0.55f), Quaternion.Euler(-25f, sideSign * 145f, 0f), new Vector3(0.55f, 0.55f, 2.15f), out var c2); _clawGlowMrs.Add(c2);
+                MultiLayerCombatVfx.CreateChildMesh("Forearm", elbowPivot, limb, skinMat, new Vector3(0f, -0.15f, 1.85f), Quaternion.Euler(86f, 0f, 0f), new Vector3(0.84f, 2.05f, 0.88f), out var s2); _skinPbrMrs.Add(s2);
+                MultiLayerCombatVfx.CreateChildMesh("WristShackle", elbowPivot, prism, armorMat, new Vector3(0f, -0.22f, 3.25f), Quaternion.identity, new Vector3(2.05f, 2.45f, 0.78f), out var a4); _armorPbrMrs.Add(a4);
+
+                var hand = new GameObject($"DemonHand_{sideName}").transform;
+                hand.SetParent(elbowPivot, false);
+                hand.localPosition = new Vector3(0f, -0.25f, 3.65f);
+                hand.localRotation = Quaternion.Euler(90f, 0f, 0f);
+
+                float inward = -sideSign;
+                MultiLayerCombatVfx.CreateChildMesh("Palm", hand, prism, skinMat, new Vector3(0f, 1.55f, 0f), Quaternion.identity, new Vector3(1.25f, 2.95f, 3.65f), out var s3); _skinPbrMrs.Add(s3);
+                MultiLayerCombatVfx.CreateChildMesh("BackArmor", hand, prism, armorMat, new Vector3(sideSign * 0.52f, 1.60f, 0f), Quaternion.identity, new Vector3(0.48f, 2.35f, 3.05f), out var a5); _armorPbrMrs.Add(a5);
+
+                float[] zOffsets = { -1.32f, -0.44f, 0.44f, 1.32f };
+                float[] lengths = { 2.35f, 2.85f, 2.75f, 2.15f };
+                for (int i = 0; i < 4; i++)
+                {
+                    var fingerBase = new GameObject($"Finger_{i}").transform;
+                    fingerBase.SetParent(hand, false);
+                    fingerBase.localPosition = new Vector3(0f, 2.95f, zOffsets[i]);
+                    fingerBase.localRotation = Quaternion.Euler(0f, 0f, inward * -22f);
+                    fingerJoints.Add(fingerBase);
+
+                    float seg1 = lengths[i] * 0.55f;
+                    float seg2 = lengths[i] * 0.48f;
+                    MultiLayerCombatVfx.CreateChildMesh("Seg1", fingerBase, limb, skinMat, new Vector3(0f, seg1 * 0.5f, 0f), Quaternion.identity, new Vector3(0.32f, seg1 * 0.55f, 0.32f), out var fs1); _skinPbrMrs.Add(fs1);
+                    MultiLayerCombatVfx.CreateChildMesh("Knuckle", fingerBase, prism, armorMat, new Vector3(0f, seg1, 0f), Quaternion.identity, Vector3.one * 0.68f, out var fk); _armorPbrMrs.Add(fk);
+
+                    var tipPivot = new GameObject("TipPivot").transform;
+                    tipPivot.SetParent(fingerBase, false);
+                    tipPivot.localPosition = new Vector3(0f, seg1, 0f);
+                    tipPivot.localRotation = Quaternion.Euler(0f, 0f, inward * -32f);
+                    fingerJoints.Add(tipPivot);
+
+                    MultiLayerCombatVfx.CreateChildMesh("Seg2", tipPivot, limb, skinMat, new Vector3(0f, seg2 * 0.5f, 0f), Quaternion.identity, new Vector3(0.26f, seg2 * 0.55f, 0.26f), out var fs2); _skinPbrMrs.Add(fs2);
+                    MultiLayerCombatVfx.CreateChildMesh("Claw", tipPivot, _curvedTalonMesh, clawMat, new Vector3(0f, seg2, 0f), Quaternion.Euler(-90f, sideSign * 90f, 0f), new Vector3(0.42f, 0.46f, 1.85f), out var fc); _clawGlowMrs.Add(fc);
+                }
+
+                var thumb = new GameObject("Thumb").transform;
+                thumb.SetParent(hand, false);
+                thumb.localPosition = new Vector3(inward * 0.35f, 1.35f, -1.95f);
+                thumb.localRotation = Quaternion.Euler(-38f, 0f, inward * -32f);
+                MultiLayerCombatVfx.CreateChildMesh("ThumbSeg", thumb, limb, skinMat, new Vector3(0f, 0.95f, 0f), Quaternion.identity, new Vector3(0.34f, 0.95f, 0.34f), out var ts); _skinPbrMrs.Add(ts);
+                MultiLayerCombatVfx.CreateChildMesh("ThumbClaw", thumb, _curvedTalonMesh, clawMat, new Vector3(0f, 1.85f, 0f), Quaternion.Euler(-90f, sideSign * 90f, 0f), new Vector3(0.45f, 0.48f, 1.65f), out var tc); _clawGlowMrs.Add(tc);
+
+                return shoulder;
+            }
+        }
+
+        #endregion
     }
 }

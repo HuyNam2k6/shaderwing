@@ -33,15 +33,30 @@ namespace Shaderwing
 
             public Mesh ToMesh(string name)
             {
-                var mesh = new Mesh { name = name };
+                var mesh = new Mesh { name = name, hideFlags = HideFlags.DontSave };
                 if (Verts.Count > 65000)
                     mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
                 mesh.SetVertices(Verts);
                 mesh.SetTriangles(Tris, 0);
                 mesh.RecalculateNormals();
                 mesh.RecalculateBounds();
+                if (Application.isPlaying && Verts.Count > 0)
+                    mesh.UploadMeshData(true); // Giải phóng ngay bộ đệm đỉnh trên CPU RAM!
                 return mesh;
             }
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticOutfitMeshes()
+        {
+            _armorCache.Clear();
+            _sleeveLCache.Clear();
+            _sleeveRCache.Clear();
+            _shogunHelmetBase = null;
+            _shogunHelmetRed = null;
+            _shogunHelmetGold = null;
+            _pantsBuilt = false;
+            _bootsBuilt = false;
         }
 
         // ==================== CACHED MESHES ====================
@@ -596,15 +611,16 @@ namespace Shaderwing
 
         private static void CreateMeshChild(string name, Transform parent, Mesh mesh, Material mat)
         {
-            if (mesh == null || mat == null) return;
+            if (mesh == null || mesh.vertexCount == 0 || mat == null) return;
             var go = new GameObject(name);
             go.hideFlags = HideFlags.DontSave;
             go.transform.SetParent(parent, false);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var mr = go.AddComponent<MeshRenderer>();
             mr.sharedMaterial = mat;
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
-            mr.receiveShadows = true;
+            bool isMicroDetail = name.Contains("Trim") || name.Contains("Glow") || name.Contains("Belt");
+            mr.shadowCastingMode = isMicroDetail ? UnityEngine.Rendering.ShadowCastingMode.Off : UnityEngine.Rendering.ShadowCastingMode.On;
+            mr.receiveShadows = !isMicroDetail;
         }
 
         private static void AddBox(MeshBucket b, Vector3 center, Vector3 size, Quaternion rot)

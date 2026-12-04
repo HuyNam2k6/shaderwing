@@ -468,7 +468,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   gridHalfSize: 128
-  cellSizeXZ: 2
+  cellSizeXZ: 3.5
   cellSizeY: 1
   generateColliderForRaycast: 1
   applySunsetAtmosphere: 1

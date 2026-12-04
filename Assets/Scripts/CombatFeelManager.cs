@@ -13,10 +13,18 @@ namespace Shaderwing
     {
         private static CombatFeelManager _instance;
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState()
+        {
+            _instance = null;
+        }
+
         private int _comboCount;
         private float _comboResetTimer;
         private float _comboPopScale = 1f;
         private float _lastHitStopTime = -10f;
+        private float _lastMobFinisherTime = -10f;
+        private bool _isBossFinisherActive;
         private Coroutine _timeScaleCo;
         private GUIStyle _comboCountStyle;
         private GUIStyle _comboRankStyle;
@@ -81,22 +89,54 @@ namespace Shaderwing
             if (isCrit)
                 ProceduralSfxManager.PlayCritHit();
 
+            // Không ghi đè làm mất hiệu ứng Slow-Motion Đòn Kết Liễu Boss đang diễn ra!
+            if (m._isBossFinisherActive)
+                return;
+
             if ((isCrit || isHeavy) && Time.unscaledTime - m._lastHitStopTime >= 0.28f)
             {
                 m._lastHitStopTime = Time.unscaledTime;
-                m.TriggerTimePulse(0.12f, isHeavy ? 0.045f : 0.030f);
+                m.TriggerTimePulse(0.12f, isHeavy ? 0.045f : 0.030f, false);
+            }
+        }
+
+        /// <summary>
+        /// Kích hoạt ngay tại KHOẢNH KHẮC ĐÒN KẾT LIỄU trúng mục tiêu (khi quái/Boss vẫn còn đang hiển thị và lĩnh trọn chiêu cuối,
+        /// trước khi ngã gục và văng vật phẩm ra ở tốc độ bình thường 1.0x!).
+        /// </summary>
+        public static void RegisterFinishingBlow(bool isBoss, bool isCrit)
+        {
+            var m = Ensure();
+            m._comboCount++;
+            m._comboResetTimer = 4.5f;
+            m._comboPopScale = 1.45f;
+
+            if (isCrit)
+                ProceduralSfxManager.PlayCritHit();
+
+            if (isBoss)
+            {
+                m._lastHitStopTime = Time.unscaledTime;
+                m.TriggerTimePulse(0.22f, 0.82f, true);
+            }
+            else if (Time.unscaledTime - m._lastMobFinisherTime >= 0.45f)
+            {
+                m._lastMobFinisherTime = Time.unscaledTime;
+                m._lastHitStopTime = Time.unscaledTime;
+                m.TriggerTimePulse(0.18f, 0.11f, false);
             }
         }
 
         public static void TriggerBossKillSlowMo()
         {
             var m = Ensure();
-            m.TriggerTimePulse(0.28f, 1.05f);
+            m.TriggerTimePulse(0.22f, 0.82f, true);
         }
 
-        private void TriggerTimePulse(float targetScale, float unscaledDuration)
+        private void TriggerTimePulse(float targetScale, float unscaledDuration, bool isBossFinisher)
         {
             if (_timeScaleCo != null) StopCoroutine(_timeScaleCo);
+            _isBossFinisherActive = isBossFinisher;
             _timeScaleCo = StartCoroutine(TimeScalePulseRoutine(targetScale, unscaledDuration));
         }
 
@@ -107,14 +147,15 @@ namespace Shaderwing
             while (elapsed < dur)
             {
                 elapsed += Time.unscaledDeltaTime;
-                if (elapsed > dur * 0.65f)
+                if (elapsed > dur * 0.60f)
                 {
-                    float u = (elapsed - dur * 0.65f) / Mathf.Max(0.01f, dur * 0.35f);
+                    float u = (elapsed - dur * 0.60f) / Mathf.Max(0.01f, dur * 0.40f);
                     Time.timeScale = Mathf.Lerp(scale, 1f, u);
                 }
                 yield return null;
             }
             Time.timeScale = 1f;
+            _isBossFinisherActive = false;
             _timeScaleCo = null;
         }
 
@@ -143,6 +184,8 @@ namespace Shaderwing
         private void OnGUI()
         {
             if (!Application.isPlaying || _comboCount < 2) return;
+            if (Event.current.type != EventType.Repaint) return;
+            if (MultiClassPlayerController.IsAnyFullscreenOverlayOpen) return;
             if (_cachedStats == null)
             {
                 var p = GameObject.FindWithTag("Player");
@@ -153,8 +196,8 @@ namespace Shaderwing
             EnsureStyles();
 
             float uiScale = Mathf.Clamp(Mathf.Min(Screen.width / 1280f, Screen.height / 720f), 0.72f, 1.25f);
-            float rightX = Screen.width - 24f * uiScale;
-            float topY = Screen.height * 0.34f;
+            float rightX = Screen.width - 20f * uiScale;
+            float topY = Mathf.Max(282f * uiScale, Screen.height * 0.38f);
 
             string rank;
             Color rankCol;

@@ -44,18 +44,10 @@ namespace Shaderwing
         }
 
         private readonly List<PopupEntry> _active = new List<PopupEntry>(MaxActivePopups);
-        private readonly Stack<PopupEntry> _pool = new Stack<PopupEntry>(MaxActivePopups);
+        private readonly ClassPool<PopupEntry> _pool = new ClassPool<PopupEntry>(MaxActivePopups, MaxActivePopups, () => new PopupEntry());
 
         private Camera _cachedCam;
         private GUIStyle _dmgStyle;
-        private GUIStyle _comboCountStyle;
-        private GUIStyle _comboSubStyle;
-
-        // Bộ đếm Combo & Tổng sát thương để test combo
-        private int _comboHits;
-        private float _comboTotalDamage;
-        private float _comboLastHitTime = -10f;
-        private float _comboPopTimer;
 
         public static void Show(Vector3 worldPos, float damage, bool isCrit, bool isDotTick = false)
         {
@@ -82,30 +74,15 @@ namespace Shaderwing
         {
             EnsureSharedTextures();
 
-            // Cập nhật bộ đếm Combo
-            if (Time.time - _comboLastHitTime > ComboResetTimeout)
-            {
-                _comboHits = 0;
-                _comboTotalDamage = 0f;
-            }
-            _comboHits++;
-            _comboTotalDamage += damage;
-            _comboLastHitTime = Time.time;
-            _comboPopTimer = 0.16f;
-
             PopupEntry entry;
             if (_active.Count >= MaxActivePopups)
             {
                 entry = _active[0];
                 _active.RemoveAt(0);
             }
-            else if (_pool.Count > 0)
-            {
-                entry = _pool.Pop();
-            }
             else
             {
-                entry = new PopupEntry();
+                entry = _pool.Rent();
             }
 
             int dmgInt = Mathf.Max(1, Mathf.RoundToInt(damage));
@@ -142,9 +119,6 @@ namespace Shaderwing
 
         private void Update()
         {
-            if (_comboPopTimer > 0f)
-                _comboPopTimer = Mathf.Max(0f, _comboPopTimer - Time.deltaTime);
-
             if (_active.Count == 0) return;
 
             float dt = Time.deltaTime;
@@ -155,7 +129,7 @@ namespace Shaderwing
                 if (e.Elapsed >= e.Duration)
                 {
                     _active.RemoveAt(i);
-                    _pool.Push(e);
+                    _pool.Return(e);
                     continue;
                 }
 
@@ -168,6 +142,9 @@ namespace Shaderwing
         private void OnGUI()
         {
             if (!Application.isPlaying) return;
+            if (Event.current.type != EventType.Repaint) return;
+            if (MultiClassPlayerController.IsAnyFullscreenOverlayOpen) return;
+            if (_active.Count == 0) return;
             EnsureGuiStyles();
             EnsureSharedTextures();
 
@@ -289,54 +266,6 @@ namespace Shaderwing
                 }
                 GUI.color = Color.white;
             }
-
-            // 2. Bảng Đếm Combo & Tổng Sát Thương (bên phải phía trên cụm nút, cực tiện test combo)
-            float sinceLast = Time.time - _comboLastHitTime;
-            if (_comboHits >= 2 && sinceLast <= ComboResetTimeout)
-            {
-                float cAlpha = sinceLast > ComboResetTimeout - 0.8f
-                    ? Mathf.Clamp01((ComboResetTimeout - sinceLast) / 0.8f)
-                    : 1f;
-                float pulse = _comboPopTimer > 0f ? (1f + 0.16f * (_comboPopTimer / 0.16f)) : 1f;
-
-                float panelW = 220f * uiScale;
-                float panelH = 74f * uiScale;
-                float panelX = Screen.width - panelW - 18f * uiScale;
-                float panelY = Screen.height * 0.25f;
-
-                GUI.color = new Color(0.06f, 0.04f, 0.08f, 0.62f * cAlpha);
-                if (_whiteTex != null)
-                    GUI.DrawTexture(new Rect(panelX, panelY, panelW, panelH), _whiteTex);
-
-                // Viền sáng vàng-cam bên trái
-                GUI.color = new Color(1.0f, 0.62f, 0.12f, 0.95f * cAlpha);
-                if (_whiteTex != null)
-                    GUI.DrawTexture(new Rect(panelX, panelY, 5f * uiScale, panelH), _whiteTex);
-
-                _comboCountStyle.fontSize = Mathf.RoundToInt(28f * uiScale * pulse);
-                _comboSubStyle.fontSize = Mathf.RoundToInt(16f * uiScale);
-
-                string comboStr = $"{_comboHits} HIT COMBO!";
-                string totalStr = $"TỔNG DAME: {Mathf.RoundToInt(_comboTotalDamage):N0}";
-
-                Rect rTop = new Rect(panelX + 12f * uiScale, panelY + 4f * uiScale, panelW - 18f * uiScale, 38f * uiScale);
-                Rect rBot = new Rect(panelX + 12f * uiScale, panelY + 40f * uiScale, panelW - 18f * uiScale, 28f * uiScale);
-
-                // Bóng đen
-                GUI.color = new Color(0f, 0f, 0f, 0.92f * cAlpha);
-                GUI.Label(new Rect(rTop.x + 2f, rTop.y + 2f, rTop.width, rTop.height), comboStr, _comboCountStyle);
-                GUI.Label(new Rect(rBot.x + 1.5f, rBot.y + 1.5f, rBot.width, rBot.height), totalStr, _comboSubStyle);
-
-                // Chữ sáng
-                GUI.color = _comboHits >= 15
-                    ? new Color(1.0f, 0.28f, 0.16f, cAlpha)
-                    : new Color(1.0f, 0.88f, 0.22f, cAlpha);
-                GUI.Label(rTop, comboStr, _comboCountStyle);
-
-                GUI.color = new Color(1.0f, 0.96f, 0.85f, cAlpha);
-                GUI.Label(rBot, totalStr, _comboSubStyle);
-                GUI.color = Color.white;
-            }
         }
 
         private void EnsureGuiStyles()
@@ -347,24 +276,6 @@ namespace Shaderwing
                 {
                     fontStyle = FontStyle.Bold,
                     alignment = TextAnchor.MiddleCenter,
-                    clipping = TextClipping.Overflow
-                };
-            }
-            if (_comboCountStyle == null)
-            {
-                _comboCountStyle = new GUIStyle(GUI.skin.label)
-                {
-                    fontStyle = FontStyle.BoldAndItalic,
-                    alignment = TextAnchor.MiddleRight,
-                    clipping = TextClipping.Overflow
-                };
-            }
-            if (_comboSubStyle == null)
-            {
-                _comboSubStyle = new GUIStyle(GUI.skin.label)
-                {
-                    fontStyle = FontStyle.Bold,
-                    alignment = TextAnchor.MiddleRight,
                     clipping = TextClipping.Overflow
                 };
             }

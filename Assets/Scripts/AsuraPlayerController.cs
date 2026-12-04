@@ -1,5 +1,6 @@
 using System.Collections;
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 namespace Shaderwing
 {
@@ -40,6 +41,7 @@ namespace Shaderwing
         private Vector2 joystickInput = Vector2.zero;
         private bool isDraggingJoystick = false;
         private Texture2D circleTex;
+        private GUIStyle _btnStyle;
         private float camYaw = 0f;
         private float camPitch = 22f;
 
@@ -71,18 +73,24 @@ namespace Shaderwing
 
         private void HandleKeyboardShortcuts()
         {
-            if (Input.GetKeyDown(KeyCode.J)) TriggerPunch();
-            if (Input.GetKeyDown(KeyCode.K)) TriggerMeteorDrop();
-            if (Input.GetKeyDown(KeyCode.L)) TriggerSusanoo();
-            if (Input.GetKeyDown(KeyCode.Space)) TriggerJump();
-
-            // Camera rotation with Q/E or Right Mouse drag
-            if (Input.GetKey(KeyCode.Q)) camYaw -= 90f * Time.deltaTime;
-            if (Input.GetKey(KeyCode.E)) camYaw += 90f * Time.deltaTime;
-            if (Input.GetMouseButton(1))
+            var kb = Keyboard.current;
+            if (kb != null)
             {
-                camYaw += Input.GetAxis("Mouse X") * 4f;
-                camPitch = Mathf.Clamp(camPitch - Input.GetAxis("Mouse Y") * 3f, 5f, 65f);
+                if (kb.jKey.wasPressedThisFrame) TriggerPunch();
+                if (kb.kKey.wasPressedThisFrame) TriggerMeteorDrop();
+                if (kb.lKey.wasPressedThisFrame) TriggerSusanoo();
+                if (kb.spaceKey.wasPressedThisFrame) TriggerJump();
+
+                if (kb.qKey.isPressed) camYaw -= 90f * Time.deltaTime;
+                if (kb.eKey.isPressed) camYaw += 90f * Time.deltaTime;
+            }
+
+            var mouse = Mouse.current;
+            if (mouse != null && mouse.rightButton.isPressed)
+            {
+                Vector2 delta = mouse.delta.ReadValue();
+                camYaw += delta.x * 0.28f;
+                camPitch = Mathf.Clamp(camPitch - delta.y * 0.24f, 5f, 65f);
             }
         }
 
@@ -90,8 +98,16 @@ namespace Shaderwing
         {
             if (isBusyInSkill) return;
 
-            float h = Input.GetAxisRaw("Horizontal") + joystickInput.x;
-            float v = Input.GetAxisRaw("Vertical") + joystickInput.y;
+            float h = joystickInput.x;
+            float v = joystickInput.y;
+            var kb = Keyboard.current;
+            if (kb != null)
+            {
+                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) h -= 1f;
+                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) h += 1f;
+                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) v += 1f;
+                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) v -= 1f;
+            }
 
             Vector3 forward = Quaternion.Euler(0, camYaw, 0) * Vector3.forward;
             Vector3 right = Quaternion.Euler(0, camYaw, 0) * Vector3.right;
@@ -314,12 +330,14 @@ namespace Shaderwing
         private void OnGUI()
         {
             if (circleTex == null) circleTex = CreateCircleTexture(64);
-
-            GUIStyle btnStyle = new GUIStyle(GUI.skin.button)
+            if (_btnStyle == null)
             {
-                fontSize = 15,
-                fontStyle = FontStyle.Bold
-            };
+                _btnStyle = new GUIStyle(GUI.skin.button)
+                {
+                    fontSize = 15,
+                    fontStyle = FontStyle.Bold
+                };
+            }
 
             float sw = Screen.width;
             float sh = Screen.height;
@@ -361,10 +379,10 @@ namespace Shaderwing
             GUI.color = Color.white;
 
             // Action Buttons on bottom-right (Jump placed behind/above Attack to leave room for skills)
-            if (GUI.Button(new Rect(sw - 135, sh - 115, 110, 85), "ĐẤM (J)", btnStyle)) TriggerPunch();
-            if (GUI.Button(new Rect(sw - 115, sh - 205, 90, 65), "NHẢY", btnStyle)) TriggerJump();
-            if (GUI.Button(new Rect(sw - 255, sh - 115, 105, 75), "THIÊN THẠCH\n(K)", btnStyle)) TriggerMeteorDrop();
-            if (GUI.Button(new Rect(sw - 255, sh - 205, 105, 75), "QUỶ THỨC\nTỈNH (L)", btnStyle)) TriggerSusanoo();
+            if (GUI.Button(new Rect(sw - 135, sh - 115, 110, 85), "ĐẤM (J)", _btnStyle)) TriggerPunch();
+            if (GUI.Button(new Rect(sw - 115, sh - 205, 90, 65), "NHẢY", _btnStyle)) TriggerJump();
+            if (GUI.Button(new Rect(sw - 255, sh - 115, 105, 75), "THIÊN THẠCH\n(K)", _btnStyle)) TriggerMeteorDrop();
+            if (GUI.Button(new Rect(sw - 255, sh - 205, 105, 75), "QUỶ THỨC\nTỈNH (L)", _btnStyle)) TriggerSusanoo();
         }
 
         private Texture2D CreateCircleTexture(int size)

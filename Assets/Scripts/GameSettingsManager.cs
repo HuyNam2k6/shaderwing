@@ -42,7 +42,6 @@ namespace Shaderwing
 
         private static bool _initialized;
         private static Font _unicodeUiFont;
-        private static bool _fontTried;
 
         public static readonly GameLanguage[] AllLanguages =
         {
@@ -111,22 +110,64 @@ namespace Shaderwing
             get { EnsureInitialized(); return Language != GameLanguage.Vietnamese; }
         }
 
+        public static float EffectiveMasterVolume => IsMuted ? 0f : MasterVolume;
         public static float EffectiveBgmVolume => IsMuted ? 0f : MasterVolume * BgmVolume;
         public static float EffectiveSfxVolume => IsMuted ? 0f : MasterVolume * SfxVolume;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticSettingsState()
+        {
+            _initialized = false;
+            _unicodeUiFont = null;
+            _runtimeCache.Clear();
+            _cachedLang = GameLanguage.Vietnamese;
+        }
+
+        /// <summary>
+        /// Kiểm tra xem người chơi đã có dữ liệu tiến độ thực sự từ phiên chơi trước hay chưa
+        /// (bỏ qua gói tân thủ tự khởi tạo ở Frame 0 để lần đầu mở game / vừa New Game hiện đúng nút VÀO CHIẾN ĐẤU).
+        /// </summary>
+        public static bool HasSavedGameProgress()
+        {
+            if (PlayerPrefs.GetInt("Shaderwing_PlayerLevel_v1", 1) > 1)
+                return true;
+            if (PlayerPrefs.GetInt("Shaderwing_QNormal_v1", 0) > 0 || PlayerPrefs.GetInt("Shaderwing_QBoss_v1", 0) > 0)
+                return true;
+            if (PlayerPrefs.HasKey(ScenePortalTransition.PrefActiveHeroClass))
+                return true;
+            if (long.TryParse(PlayerPrefs.GetString("Shaderwing_PlayerExp_v1", "0"), out long exp) && exp > 0L)
+                return true;
+            if (long.TryParse(PlayerPrefs.GetString("Shaderwing_SpentPotential64_v5", "0"), out long spent) && spent > 0L)
+                return true;
+            if (PlayerPrefs.HasKey("Shaderwing_GoldCoins_v1") && PlayerPrefs.GetInt("Shaderwing_GoldCoins_v1", 1500) != 1500)
+                return true;
+            string questJson = PlayerPrefs.GetString("Shaderwing_QuestProgress_v1", string.Empty);
+            if (!string.IsNullOrEmpty(questJson) && (questJson.Contains("\"activeQuestIndex\":1") || !questJson.Contains("\"activeQuestIndex\":0") || !questJson.Contains("\"currentCount\":0")))
+                return true;
+            return false;
+        }
+
+        public static bool ToggleMute()
+        {
+            SetMuted(!IsMuted);
+            return IsMuted;
+        }
 
         /// <summary>
         /// Nạp font hệ thống hỗ trợ đầy đủ tiếng Việt + Latin + Trung / Hàn / Nhật cho IMGUI.
         /// </summary>
         public static Font GetUnicodeUiFont()
         {
-            if (!_fontTried)
+            if (_unicodeUiFont == null)
             {
-                _fontTried = true;
                 try
                 {
+                    // Ưu tiên Segoe UI lên đầu để tránh nạp atlas CJK nặng RAM khi dùng tiếng Việt/Anh, đồng thời gắn HideAndDontSave chống lỗi "Deleting invalid font reference." khi chuyển Scene!
                     _unicodeUiFont = Font.CreateDynamicFontFromOSFont(
-                        new[] { "Microsoft YaHei UI", "Microsoft YaHei", "Malgun Gothic", "Yu Gothic UI", "Meiryo UI", "Segoe UI", "Arial" },
+                        new[] { "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Malgun Gothic", "Yu Gothic UI", "Meiryo UI", "Arial" },
                         14);
+                    if (_unicodeUiFont != null)
+                        _unicodeUiFont.hideFlags = HideFlags.HideAndDontSave;
                 }
                 catch
                 {
@@ -245,7 +286,20 @@ namespace Shaderwing
             { "Asura", new[] { "Asura", "修罗", "수라", "修羅", "Asura", "Asura", "Asura" } },
             { "ASURA CLASS (Fist & Sovereign)", new[] { "CLASE ASURA (Puño y Soberano)", "修罗职业（拳法与法相）", "수라 클래스 (권법 및 법상)", "修羅クラス（拳法・法相）", "ASURA-KLASS (Fuuscht & Titan)", "ASURA-KLASS (Näve & Titan)", "ASURA-KLASSE (Faust & Titan)" } },
             { "BLADE SAINT CLASS (Spirit Swords)", new[] { "CLASE SANTO DE ESPADA (Espadas)", "剑圣职业（御剑飞仙）", "검성 클래스 (어검 비검)", "剣聖クラス（御剣・飛剣）", "KLINGE-KLASS (Geischterschwärt)", "SVÄRDSKLASS (Andeklingor)", "KLINGEN-KLASSE (Geisterklingen)" } },
-            { "DRAGONKIN CLASS (Dragonfire)", new[] { "CLASE DRACÓNIDO (Fuego Dragón)", "龙族职业（烈焰龙魂）", "용족 클래스 (화염 용혼)", "龍族クラス（龍炎・龍魂）", "DRACHE-KLASS (Drachefüür)", "DRAKKLASS (Drakeld)", "DRACHEN-KLASSE (Drachenfeuer)" } }
+            { "DRAGONKIN CLASS (Dragonfire)", new[] { "CLASE DRACÓNIDO (Fuego Dragón)", "龙族职业（烈焰龙魂）", "용족 클래스 (화염 용혼)", "龍族クラス（龍炎・龍魂）", "DRACHE-KLASS (Drachefüür)", "DRAKKLASS (Drakeld)", "DRACHEN-KLASSE (Drachenfeuer)" } },
+
+            // === MAIN MENU, TỬ VONG / HỒI SINH & CHUYỂN CẢNH ===
+            { "PLAY", new[] { "JUGAR", "开始战斗", "전투 시작", "戦闘開始", "SPILE", "SPELA", "SPIELEN" } },
+            { "CONTINUE", new[] { "CONTINUAR", "继续征程", "계속하기", "つづきから", "WIITERSPILE", "FORTSÄTT", "FORTSETZEN" } },
+            { "AUDIO & GRAPHICS SETTINGS", new[] { "AJUSTES DE AUDIO Y GRÁFICOS", "音效与画质设置", "오디오 및 그래픽 설정", "音声・グラフィック設定", "AUDIO- & GRAFIK-OPTIONÄ", "LJUD- & GRAFIKINSTÄLLN.", "AUDIO- & GRAFIKOPTIONEN" } },
+            { "NEW GAME (RESET PROGRESS)", new[] { "NUEVA PARTIDA (REINICIAR)", "重置进度（新游戏）", "진행도 초기화 (새 게임)", "進行状況リセット（新規）", "NEUS SPIL (ZRUGGSETZE)", "NYTT SPEL (ÅTERSTÄLL)", "NEUES SPIEL (ZURÜCKSETZEN)" } },
+            { "CONFIRM RESET PROGRESS?", new[] { "¿CONFIRMAR REINICIO?", "确认重置所有进度？", "모든 진행도를 초기화할까요?", "進行状況をリセットしますか？", "FORTSCHRITT WÜRKLI LÖÖSCHE?", "ÅTERSTÄLL ALLA FRAMSTEG?", "FORTSCHRITT ZURÜCKSETZEN?" } },
+            { "CONFIRM RESET", new[] { "CONFIRMAR", "确认重置", "초기화 확인", "リセット確定", "LÖÖSCHE", "BEKRÄFTA", "BESTÄTIGEN" } },
+            { "CANCEL", new[] { "CANCELAR", "取消", "취소", "キャンセル", "ABBRÄCHE", "AVBRYT", "ABBRECHEN" } },
+            { "FALLEN IN BATTLE", new[] { "CAÍDO EN BATALLA", "重伤倒地", "전투 불능", "戦闘不能", "IM KAMPF GFALLE", "FALLEN I STRID", "IM KAMPF GEFALLEN" } },
+            { "RESPAWN NOW", new[] { "REAPARECER AHORA", "立即复活", "즉시 부활", "今すぐ復活", "JETZT WIEDERBELÄBE", "ÅTERUPPSTÅ NU", "SOFORT WIEDERBELEBEN" } },
+            { "QUICK AUDIO MIXER", new[] { "MEZCLADOR DE AUDIO", "快捷音量调节", "빠른 오디오 믹서", "クイック音量設定", "SCHNÄLL-AUDIO", "SNABBLJUD", "SCHNELL-AUDIO" } },
+            { "COMBAT TIP", new[] { "CONSEJO DE COMBATE", "战斗秘诀", "전투 팁", "戦闘のコツ", "KAMPF-TIPP", "STRIDSTIPS", "KAMPFTIPP" } }
         };
 
         // Từ khóa thay thế nhanh cho các chuỗi động (có số/tên chiêu)
@@ -400,36 +454,67 @@ namespace Shaderwing
 
         public static void SetMasterVolume(float vol)
         {
+            SetMasterVolumeRealtime(vol, true);
+        }
+
+        public static void SetMasterVolumeRealtime(float vol, bool flushToDisk)
+        {
             EnsureInitialized();
-            MasterVolume = Mathf.Clamp01(vol);
-            if (MasterVolume > 0.001f && IsMuted) IsMuted = false;
+            float clamped = Mathf.Clamp01(vol);
+            bool unmute = clamped > 0.001f && IsMuted;
+            if (Mathf.Abs(MasterVolume - clamped) < 0.0005f && !unmute) return;
+
+            MasterVolume = clamped;
+            if (unmute) IsMuted = false;
             PlayerPrefs.SetFloat(PrefMasterVol, MasterVolume);
             PlayerPrefs.SetInt(PrefMuted, IsMuted ? 1 : 0);
-            PlayerPrefs.Save();
+            if (flushToDisk) PlayerPrefs.Save();
             ApplyAudio();
         }
 
         public static void SetBgmVolume(float vol)
         {
+            SetBgmVolumeRealtime(vol, true);
+        }
+
+        public static void SetBgmVolumeRealtime(float vol, bool flushToDisk)
+        {
             EnsureInitialized();
-            BgmVolume = Mathf.Clamp01(vol);
+            float clamped = Mathf.Clamp01(vol);
+            if (Mathf.Abs(BgmVolume - clamped) < 0.0005f) return;
+
+            BgmVolume = clamped;
             PlayerPrefs.SetFloat(PrefBgmVol, BgmVolume);
-            PlayerPrefs.Save();
+            if (flushToDisk) PlayerPrefs.Save();
             ApplyAudio();
         }
 
         public static void SetSfxVolume(float vol)
         {
+            SetSfxVolumeRealtime(vol, true);
+        }
+
+        public static void SetSfxVolumeRealtime(float vol, bool flushToDisk)
+        {
             EnsureInitialized();
-            SfxVolume = Mathf.Clamp01(vol);
+            float clamped = Mathf.Clamp01(vol);
+            if (Mathf.Abs(SfxVolume - clamped) < 0.0005f) return;
+
+            SfxVolume = clamped;
             PlayerPrefs.SetFloat(PrefSfxVol, SfxVolume);
-            PlayerPrefs.Save();
+            if (flushToDisk) PlayerPrefs.Save();
             ApplyAudio();
+        }
+
+        public static void FlushAudioPrefs()
+        {
+            PlayerPrefs.Save();
         }
 
         public static void SetMuted(bool muted)
         {
             EnsureInitialized();
+            if (IsMuted == muted) return;
             IsMuted = muted;
             PlayerPrefs.SetInt(PrefMuted, IsMuted ? 1 : 0);
             PlayerPrefs.Save();
@@ -477,22 +562,22 @@ namespace Shaderwing
                 case GraphicsPreset.Low:
                     QualitySettings.shadows = UnityEngine.ShadowQuality.Disable;
                     QualitySettings.shadowDistance = 0f;
-                    QualitySettings.lodBias = 0.7f;
+                    QualitySettings.lodBias = 0.75f;
                     QualitySettings.antiAliasing = 0;
                     break;
                 case GraphicsPreset.Medium:
                     QualitySettings.shadows = UnityEngine.ShadowQuality.HardOnly;
                     QualitySettings.shadowResolution = UnityEngine.ShadowResolution.Medium;
-                    QualitySettings.shadowDistance = 55f;
+                    QualitySettings.shadowDistance = 46f;
                     QualitySettings.lodBias = 1.0f;
-                    QualitySettings.antiAliasing = 2;
+                    QualitySettings.antiAliasing = 0;
                     break;
                 default:
                     QualitySettings.shadows = UnityEngine.ShadowQuality.All;
                     QualitySettings.shadowResolution = UnityEngine.ShadowResolution.High;
-                    QualitySettings.shadowDistance = 120f;
-                    QualitySettings.lodBias = 1.4f;
-                    QualitySettings.antiAliasing = 4;
+                    QualitySettings.shadowDistance = 68f;
+                    QualitySettings.lodBias = 1.15f;
+                    QualitySettings.antiAliasing = 2;
                     break;
             }
 
@@ -502,11 +587,11 @@ namespace Shaderwing
                                 : GraphicsLevel == GraphicsPreset.Medium ? 0.90f
                                 : 1.0f;
                 urp.shadowDistance = GraphicsLevel == GraphicsPreset.Low ? 0f
-                                   : GraphicsLevel == GraphicsPreset.Medium ? 55f
-                                   : 120f;
+                                   : GraphicsLevel == GraphicsPreset.Medium ? 46f
+                                   : 68f;
                 urp.msaaSampleCount = GraphicsLevel == GraphicsPreset.Low ? 1
-                                    : GraphicsLevel == GraphicsPreset.Medium ? 2
-                                    : 4;
+                                    : GraphicsLevel == GraphicsPreset.Medium ? 1
+                                    : 2;
             }
         }
 

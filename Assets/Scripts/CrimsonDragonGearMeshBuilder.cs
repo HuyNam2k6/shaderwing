@@ -26,15 +26,26 @@ namespace Shaderwing
 
             public Mesh ToMesh(string name)
             {
-                var mesh = new Mesh { name = name };
+                var mesh = new Mesh { name = name, hideFlags = HideFlags.DontSave };
                 if (Verts.Count > 65000)
                     mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
                 mesh.SetVertices(Verts);
                 mesh.SetTriangles(Tris, 0);
                 mesh.RecalculateNormals();
                 mesh.RecalculateBounds();
+                if (Application.isPlaying && Verts.Count > 0)
+                    mesh.UploadMeshData(true); // Giải phóng ngay bộ đệm đỉnh trên CPU RAM!
                 return mesh;
             }
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticGearMeshes()
+        {
+            _armorMeshesBuilt = false;
+            _pantsMeshesBuilt = false;
+            _bootsMeshesBuilt = false;
+            _gauntletMeshesBuilt = false;
         }
 
         // ==================== CACHED MESHES ====================
@@ -754,8 +765,9 @@ namespace Shaderwing
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var mr = go.AddComponent<MeshRenderer>();
             mr.sharedMaterial = mat;
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
-            mr.receiveShadows = true;
+            bool isMicroDetail = name.Contains("Gold") || name.Contains("Flame") || name.Contains("Ruby") || name.Contains("Teeth") || name.Contains("Accents");
+            mr.shadowCastingMode = isMicroDetail ? UnityEngine.Rendering.ShadowCastingMode.Off : UnityEngine.Rendering.ShadowCastingMode.On;
+            mr.receiveShadows = !isMicroDetail;
         }
 
         private static void AddScaleRowsOnSurface(

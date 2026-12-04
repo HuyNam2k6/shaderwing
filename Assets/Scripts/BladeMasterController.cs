@@ -573,9 +573,10 @@ namespace Shaderwing
                         if (diff.sqrMagnitude <= 2.1f * 2.1f)
                         {
                             hitEnemies.Add(e);
-                            e.TakeDamage(55f);
+                            float s2Mult = EnsureStats() != null ? _stats.Skill2DamageMultiplier : 1f;
+                            e.TakeDamage(55f * s2Mult);
                             if (!e.IsDead)
-                                e.ApplySwordMark(4.2f, 10f, 1);
+                                e.ApplySwordMark(4.2f, 10f * s2Mult, 1);
                         }
                     }
                 }
@@ -1653,6 +1654,7 @@ namespace Shaderwing
         public void LaunchVanKiemQuyTong2(Vector3 targetGround, Action<float, float> onCameraShake)
         {
             EnsureSharedBladeAssets();
+            ProceduralSfxManager.PlayBladeDomainOpen();
             StartCoroutine(VanKiemAndGiantSwordRoutine(targetGround, onCameraShake));
         }
 
@@ -1749,7 +1751,7 @@ namespace Shaderwing
             if (ProceduralSkyIslandMap.ActiveInstance != null)
                 ProceduralSkyIslandMap.ActiveInstance.CreateTemporaryCrater(targetGround, 5.8f, 3.0f);
 
-            DamageAndSwordMarkInRadius(targetGround, 8.5f, 175f, 2, true, 0.85f);
+            DamageAndSwordMarkInRadius(targetGround, 8.5f, 165f, 2, true, 0.85f);
 
             // Thu ấn phía trên trong lúc Cự Kiếm cắm sáng rực
             float holdT = 0f;
@@ -1863,7 +1865,7 @@ namespace Shaderwing
                 yield return null;
             }
 
-            DamageAndSwordMarkInRadius(landPos, 3.0f, 14f, 0);
+            DamageAndSwordMarkInRadius(landPos, 3.0f, 10f, 0);
 
             yield return new WaitForSeconds(0.32f);
             if (sword != null) Destroy(sword);

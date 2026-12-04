@@ -8,8 +8,15 @@ description: Quy tắc bắt buộc cho dự án Unity 3D Shaderwing (ngôn ng�
 ## 1. Ngôn Ngữ Giao Tiếp (Bắt Buộc Tuyệt Đối)
 - **Mọi câu trả lời cho người dùng PHẢI sử dụng 100% tiếng Việt**, tuyệt đối không được trả lời bằng bất kỳ ngôn ngữ nào khác (trừ tên file, đường dẫn, tên hàm/biến/shader hoặc câu lệnh kỹ thuật bắt buộc giữ nguyên).
 
-## 2. Chất Lượng & Mức Độ Chỉn Chu
+## 2. Chất Lượng, Thẩm Mỹ (Chống "Nhựa") & Tối Ưu Hóa
 - **Đừng sợ tốn thời gian**: luôn ưu tiên làm ra kết quả **đẹp nhất, chi tiết nhất và tốt nhất** cả về mặt thẩm mỹ (ánh sáng, bố cục, tỷ lệ, shader, VFX) lẫn kỹ thuật (mượt mà, sạch lỗi, dễ bảo trì).
+- **Tuyệt đối không làm đồ họa & VFX nhìn "nhựa" (No Plastic Look)**:
+  - **Vật liệu & Màu sắc**: Không dùng màu trơn bệt, màu neon gắt quá bão hòa hay độ bóng (`Smoothness`) cao đồng loạt kiểu đồ chơi nhựa. Luôn dùng vật liệu PBR có chiều sâu (tách rõ kim loại rèn, đá thô, gỗ, vải, vảy, tinh thể), có biến thiên sắc độ, viền khối, `Normal/Detail` và `Emission` HDR có kiểm soát (không cháy trắng lóa).
+  - **Hiệu ứng (VFX)**: Không dùng các khối cầu/hộp trơn phát sáng đơn điệu. Mỗi chiêu thức/VFX phải có cấu trúc đa lớp (lõi năng lượng + vệt quét/sóng xung kích sắc nét + tia lửa/khói/mảnh vỡ có trọng lực, gia tốc và tiêu biến mượt theo thời gian), kết hợp ánh sáng môi trường hợp lý để tạo cảm giác có "lực" và "trọng lượng".
+  - **Giao diện (UI)**: Khung nền có độ sâu, viền sắc sảo, phân cấp chữ/màu rõ ràng, tránh mảng màu phẳng đơn điệu.
+- **Vừa đẹp vừa luôn tối ưu hóa game**:
+  - **Không tạo rác bộ nhớ (Zero-GC trong vòng lặp)**: Tái sử dụng `Material`, `Mesh`, dùng `MaterialPropertyBlock` và **Object Pooling** cho popup sát thương, cầu lửa, mảnh VFX sinh liên tục.
+  - **Kiểm soát chi phí Render**: Hạn chế đèn `PointLight` động thừa (gom hoặc giả lập bằng shader/hạt sáng), tối ưu draw call & batching, tắt shadow/collider trên chi tiết trang trí nhỏ để giữ FPS mượt trên cả PC lẫn Mobile.
 - Không làm qua loa, không cắt giảm chi tiết khi có thể làm đẹp và hợp lý hơn trong ngân sách hiệu năng của game.
 
 ## 3. Kiến Trúc & Công Nghệ Dự Án (`d:\Unity\shaderwing`)

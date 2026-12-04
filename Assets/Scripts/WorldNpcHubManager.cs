@@ -26,7 +26,7 @@ namespace Shaderwing
     {
         public static WorldNpcHubManager Instance { get; private set; }
 
-        // Tọa độ grid chuẩn của 3 NPC & Cổng Dịch Chuyển — tự nhân theo ProceduralSkyIslandMap.cellSizeXZ và phân biệt Map 1 / Map 2!
+        // Tọa độ grid chuẩn của 3 NPC & Cổng Dịch Chuyển — đặt Cổng ngay cạnh Quảng Trường Trung Tâm để vào game là thấy ngay lập tức!
         public static Vector3 MerchantBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
             ? GridToWorld(-10f, 6f, -18f) : GridToWorld(4f, 3f, -4f);
         public static Vector3 SkillMasterBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
@@ -34,8 +34,8 @@ namespace Shaderwing
         public static Vector3 BlacksmithBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
             ? GridToWorld(10f, 6f, -18f) : GridToWorld(67f, 5f, -39f);
         public static Vector3 Map2PortalBasePos => ProceduralSkyIslandMap.IsVolcanicMap2
-            ? GridToWorld(68f, 9f, -64f)  // Trên Map 2 (Đảo Đông Nam): Cổng 1 — Quay về Map 1 (Đảo Anh Đào)
-            : GridToWorld(22f, 4f, 34f);  // Trên Map 1 (Đảo Anh Đào): Lối đi Đông Bắc — Cổng sang Map 2
+            ? GridToWorld(16f, 6f, -14f)  // Trên Map 2 (Ngay Quảng Trường Trung Tâm cạnh 3 NPC): Cổng Cổ Ngữ Quay Về Map 1
+            : GridToWorld(11f, 3f, -10f); // Trên Map 1 (Ngay Rìa Đông Nam Quảng Trường Anh Đào): Cổng Lớn Sang Map 2
         public static Vector3 Map3PortalBasePos => GridToWorld(70f, 9f, 66f); // Trên Map 2 (Đảo Pha Lê Băng Đông Bắc): Cổng 2 — Đi sang Map 3
 
         private static Vector3 GridToWorld(float gx, float gy, float gz)
@@ -66,11 +66,15 @@ namespace Shaderwing
         }
 
         private readonly List<NpcRuntime> _npcs = new List<NpcRuntime>();
+        private readonly List<RedItemInstance> _reusableSellList = new List<RedItemInstance>(128);
         private WorldNpcKind _nearbyNpc = WorldNpcKind.None;
         private WorldNpcKind _activePanelNpc = WorldNpcKind.None;
         private int _merchantTab = 0;   // 0 = Vật Phẩm, 1 = Rương Đặc Biệt, 2 = Bán Đồ (Chưa Mặc)
         private int _merchantSelectedIndex = 0;
-        private int _blacksmithTab = 0; // 0 = Nâng Cấp Sao, 1 = Chế Tạo Đồ Đỏ
+        private int _blacksmithTab = 0; // 0 = Cường Hóa (+1..+15), 1 = Nâng Cấp Sao, 2 = Chế Tạo Đồ Đỏ
+        private int _blacksmithSelectedIndex = 0;
+        private float _forgePulseTimer = 0f;
+        private bool _lastForgeSuccess = false;
         private Vector2 _panelScrollPos = Vector2.zero;
 
         private string _toastMessage = "";
@@ -93,6 +97,12 @@ namespace Shaderwing
         private Texture2D _glossyRedCloseTex;
         private Texture2D _woodBannerTex;
         private Texture2D _purpleIconBoxTex;
+        private Texture2D _forgedIronPanelTex;
+        private Texture2D _forgedAnvilSubTex;
+        private Texture2D _forgedBronzeBtnTex;
+        private Texture2D _forgedJadeBtnTex;
+        private Texture2D _forgedCobaltBtnTex;
+        private Texture2D _forgedSteelRowTex;
         private Texture2D _shopFrameTex;
         private Texture2D _shopHeartIcon;
         private Texture2D _shopStarIcon;
@@ -102,6 +112,12 @@ namespace Shaderwing
         private GUIStyle _labelStyle;
         private GUIStyle _btnStyle;
         private GUIStyle _badgeStyle;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            Instance = null;
+        }
 
         public static bool IsAnyNpcPanelOpen => Instance != null && Instance._activePanelNpc != WorldNpcKind.None;
 
@@ -207,6 +223,12 @@ namespace Shaderwing
             if (_glossyRedCloseTex != null) Destroy(_glossyRedCloseTex);
             if (_woodBannerTex != null) Destroy(_woodBannerTex);
             if (_purpleIconBoxTex != null) Destroy(_purpleIconBoxTex);
+            if (_forgedIronPanelTex != null) Destroy(_forgedIronPanelTex);
+            if (_forgedAnvilSubTex != null) Destroy(_forgedAnvilSubTex);
+            if (_forgedBronzeBtnTex != null) Destroy(_forgedBronzeBtnTex);
+            if (_forgedJadeBtnTex != null) Destroy(_forgedJadeBtnTex);
+            if (_forgedCobaltBtnTex != null) Destroy(_forgedCobaltBtnTex);
+            if (_forgedSteelRowTex != null) Destroy(_forgedSteelRowTex);
         }
 
         private Vector3 GetNpcWorldPos(WorldNpcKind kind)
@@ -303,8 +325,8 @@ namespace Shaderwing
             root.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
 
             Material stoneMat = MakeLitMat(kind == WorldNpcKind.Map3Portal ? new Color(0.14f, 0.20f, 0.30f) : new Color(0.20f, 0.20f, 0.28f), 0.28f, 0.22f);
-            Material runeMat = MakeEmissiveMat(runeCol, 2.4f);
-            Material vortexMat = MakeEmissiveMat(vortexCol, 2.6f);
+            Material runeMat = MakeEmissiveMat(runeCol, 1.12f);
+            Material vortexMat = MakeEmissiveMat(vortexCol, 1.18f);
 
             // Bệ đá bậc thang & vòng hào quang bệ
             CreatePart(PrimitiveType.Cylinder, "PortalBase", root.transform, new Vector3(0f, 0.18f, 0f), new Vector3(5.2f, 0.18f, 5.2f), stoneMat);
@@ -317,14 +339,23 @@ namespace Shaderwing
             CreatePart(PrimitiveType.Cube, "RuneL", root.transform, new Vector3(-2.3f, 3.1f, 0.50f), new Vector3(0.20f, 4.4f, 0.08f), runeMat);
             CreatePart(PrimitiveType.Cube, "RuneR", root.transform, new Vector3(2.3f, 3.1f, 0.50f), new Vector3(0.20f, 4.4f, 0.08f), runeMat);
 
-            // Lõi xoáy năng lượng đứng giữa cổng + cột sáng dẫn đường nhìn thấy từ xa
+            // Lõi xoáy năng lượng lớn đứng giữa cổng + cột sáng thông thiên từ đỉnh cổng lên trời (không chắn lòng cổng)
             var core = new GameObject("PortalVortex").transform;
             core.SetParent(root.transform, false);
-            core.localPosition = new Vector3(0f, 3.1f, 0f);
-            CreatePart(PrimitiveType.Cylinder, "VortexDisc", core, Vector3.zero, new Vector3(3.4f, 0.06f, 3.4f), vortexMat)
+            core.localPosition = new Vector3(0f, 3.3f, 0f);
+            CreatePart(PrimitiveType.Cylinder, "VortexDisc", core, Vector3.zero, new Vector3(4.2f, 0.08f, 4.2f), vortexMat)
                 .transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-            CreatePart(PrimitiveType.Sphere, "VortexCore", core, Vector3.zero, new Vector3(1.05f, 1.05f, 0.38f), runeMat);
-            CreatePart(PrimitiveType.Cylinder, "BeaconLight", root.transform, new Vector3(0f, 11.0f, 0f), new Vector3(0.28f, 11.0f, 0.28f), MakeEmissiveMat(beaconCol, 1.4f));
+            CreatePart(PrimitiveType.Sphere, "VortexCore", core, Vector3.zero, new Vector3(1.35f, 1.35f, 0.38f), runeMat);
+            CreatePart(PrimitiveType.Cylinder, "BeaconLight", root.transform, new Vector3(0f, 19.5f, 0f), new Vector3(0.36f, 13.0f, 0.36f), MakeEmissiveMat(beaconCol, 0.96f));
+
+            // Đăng ký Marker lên MinimapCompassUI để luôn định vị được Cổng Dịch Chuyển trên Radar
+            string markerId = kind == WorldNpcKind.Map3Portal ? "hub_portal_map3" : (ProceduralSkyIslandMap.IsVolcanicMap2 ? "hub_portal_return_map1" : "hub_portal_to_map2");
+            string markerLabel = kind == WorldNpcKind.Map3Portal
+                ? GameSettingsManager.L("Cổng Map 3 (Băng Tinh)", "Map 3 Portal")
+                : (ProceduralSkyIslandMap.IsVolcanicMap2
+                    ? GameSettingsManager.L("Cổng Về Map 1 (Đảo Anh Đào)", "Return Portal (Map 1)")
+                    : GameSettingsManager.L("Cổng Sang Map 2 (Xích Viêm Cốc)", "Portal to Map 2"));
+            MinimapCompassUI.RegisterMarker(markerId, root.transform, MinimapMarkerType.Portal, markerLabel);
 
             _npcs.Add(new NpcRuntime
             {
@@ -490,10 +521,16 @@ namespace Shaderwing
         {
             if (_toastTimer > 0f)
                 _toastTimer = Mathf.Max(0f, _toastTimer - Time.unscaledDeltaTime);
+            if (_forgePulseTimer > 0f)
+                _forgePulseTimer = Mathf.Max(0f, _forgePulseTimer - Time.unscaledDeltaTime * 2.0f);
+
+            if (GameFlowAndMenuUI.IsMainMenuOpen || ScenePortalTransition.IsTransitioning)
+                return;
 
             float t = Time.time;
             WorldNpcKind closest = WorldNpcKind.None;
             float bestDist = InteractRadius;
+            bool skipMap2PortalForObsidianGate = ProceduralSkyIslandMap.IsVolcanicMap2 && VolcanicAbyssWorldController.Instance != null;
 
             for (int i = 0; i < _npcs.Count; i++)
             {
@@ -515,9 +552,21 @@ namespace Shaderwing
                     n.ToolPivot.localRotation = Quaternion.Euler(swing, 0f, 0f);
                 }
 
+                if (skipMap2PortalForObsidianGate && n.Kind == WorldNpcKind.Map2Portal)
+                    continue;
+
                 if (_player != null)
                 {
-                    float d = Vector3.Distance(_player.transform.position, n.WorldPos);
+                    Vector3 pPos = _player.transform.position;
+                    float d = Vector3.Distance(pPos, n.WorldPos);
+                    float flatDist = Vector2.Distance(new Vector2(pPos.x, pPos.z), new Vector2(n.WorldPos.x, n.WorldPos.z));
+                    // Bước thẳng vào lõi xoáy Cổng Map 2 (khoảng cách ngang <= 2.8m, sau 2.5s kể từ khi nạp scene) tự động dịch chuyển mượt!
+                    if (n.Kind == WorldNpcKind.Map2Portal && flatDist <= 2.8f && Mathf.Abs(pPos.y - n.WorldPos.y) <= 3.6f && Time.timeSinceLevelLoad > 2.5f
+                        && !GameFlowAndMenuUI.IsPlayerDownedOverlayActive && !ProceduralEnemy.IsMap1DragonIntroActive)
+                    {
+                        OpenNpcInteraction(WorldNpcKind.Map2Portal);
+                        return;
+                    }
                     if (d < bestDist)
                     {
                         bestDist = d;
@@ -532,7 +581,7 @@ namespace Shaderwing
             if (_activePanelNpc != WorldNpcKind.None && _nearbyNpc != _activePanelNpc)
                 _activePanelNpc = WorldNpcKind.None;
 
-            // Xử lý phím New Input System (F để tương tác, ESC để đóng)
+            // Xử lý phím New Input System (F để tương tác, ESC để đóng — khóa khi đang gục ngã hoặc mở Modal khác)
             var kb = Keyboard.current;
             if (kb != null)
             {
@@ -540,9 +589,15 @@ namespace Shaderwing
                 {
                     _activePanelNpc = WorldNpcKind.None;
                 }
-                else if (kb.fKey.wasPressedThisFrame && _nearbyNpc != WorldNpcKind.None && _activePanelNpc == WorldNpcKind.None)
+                else if (kb.fKey.wasPressedThisFrame
+                    && _nearbyNpc != WorldNpcKind.None
+                    && _activePanelNpc == WorldNpcKind.None
+                    && !GameFlowAndMenuUI.IsPlayerDownedOverlayActive
+                    && !ProceduralEnemy.IsMap1DragonIntroActive)
                 {
-                    if (_player == null || (!_player.IsWardrobeOpen && !_player.IsSkillPanelOpen))
+                    bool otherModal = (_player != null && (_player.IsWardrobeOpen || _player.IsSkillPanelOpen || _player.IsSettingsOpen))
+                                   || (_stats != null && _stats.IsAnyPopupOpen);
+                    if (!otherModal)
                         OpenNpcInteraction(_nearbyNpc);
                 }
             }
@@ -609,6 +664,7 @@ namespace Shaderwing
 
         private void EnsureGuiStyles()
         {
+            Font uniFont = GameSettingsManager.GetUnicodeUiFont();
             if (_roundRectTex == null)
             {
                 _roundRectTex = BuildRoundedTexture(64, 16);
@@ -623,6 +679,12 @@ namespace Shaderwing
                 _glossyRedCloseTex = BuildGlossyPillTexture(64, 64, new Color(0.98f, 0.36f, 0.34f, 1f), new Color(0.76f, 0.14f, 0.16f, 1f));
                 _woodBannerTex = BuildGlossyPillTexture(128, 48, new Color(0.56f, 0.26f, 0.18f, 0.99f), new Color(0.34f, 0.13f, 0.10f, 0.99f));
                 _purpleIconBoxTex = BuildVerticalGradientRoundedTexture(96, 20, new Color(0.46f, 0.22f, 0.76f, 0.98f), new Color(0.22f, 0.10f, 0.42f, 0.99f));
+                _forgedIronPanelTex = BuildVerticalGradientRoundedTexture(128, 16, new Color(0.13f, 0.12f, 0.14f, 0.99f), new Color(0.05f, 0.05f, 0.07f, 0.99f));
+                _forgedAnvilSubTex = BuildVerticalGradientRoundedTexture(128, 14, new Color(0.06f, 0.06f, 0.08f, 0.98f), new Color(0.11f, 0.09f, 0.11f, 0.98f));
+                _forgedBronzeBtnTex = BuildVerticalGradientRoundedTexture(96, 12, new Color(0.84f, 0.54f, 0.20f, 0.99f), new Color(0.44f, 0.22f, 0.08f, 0.99f));
+                _forgedJadeBtnTex = BuildVerticalGradientRoundedTexture(96, 12, new Color(0.20f, 0.56f, 0.36f, 0.98f), new Color(0.09f, 0.28f, 0.17f, 0.99f));
+                _forgedCobaltBtnTex = BuildVerticalGradientRoundedTexture(96, 12, new Color(0.20f, 0.48f, 0.78f, 0.98f), new Color(0.09f, 0.23f, 0.42f, 0.99f));
+                _forgedSteelRowTex = BuildVerticalGradientRoundedTexture(96, 12, new Color(0.16f, 0.15f, 0.19f, 0.95f), new Color(0.09f, 0.09f, 0.12f, 0.96f));
                 _shopFrameTex = Resources.Load<Texture2D>("ShopUi/sakura_shop_frame");
                 _shopHeartIcon = Resources.Load<Texture2D>("ShopUi/icon_heart");
                 _shopStarIcon = Resources.Load<Texture2D>("ShopUi/icon_star");
@@ -636,7 +698,8 @@ namespace Shaderwing
                     alignment = TextAnchor.MiddleCenter,
                     fontStyle = FontStyle.Bold,
                     wordWrap = false,
-                    clipping = TextClipping.Overflow
+                    clipping = TextClipping.Overflow,
+                    font = uniFont
                 };
             }
             if (_labelStyle == null)
@@ -645,7 +708,8 @@ namespace Shaderwing
                 {
                     alignment = TextAnchor.MiddleLeft,
                     fontStyle = FontStyle.Bold,
-                    wordWrap = true
+                    wordWrap = true,
+                    font = uniFont
                 };
             }
             if (_btnStyle == null)
@@ -655,7 +719,8 @@ namespace Shaderwing
                     alignment = TextAnchor.MiddleCenter,
                     fontStyle = FontStyle.Bold,
                     wordWrap = false,
-                    clipping = TextClipping.Overflow
+                    clipping = TextClipping.Overflow,
+                    font = uniFont
                 };
             }
             if (_badgeStyle == null)
@@ -665,7 +730,8 @@ namespace Shaderwing
                     alignment = TextAnchor.MiddleCenter,
                     fontStyle = FontStyle.Bold,
                     wordWrap = false,
-                    clipping = TextClipping.Overflow
+                    clipping = TextClipping.Overflow,
+                    font = uniFont
                 };
             }
         }
@@ -678,21 +744,32 @@ namespace Shaderwing
             GUI.color = prev;
         }
 
+        private Camera _cachedMainCam;
+        private readonly GUIContent _calcGc = new GUIContent();
+
         private void OnGUI()
         {
+            if (GameFlowAndMenuUI.IsMainMenuOpen || ScenePortalTransition.IsTransitioning || ProceduralEnemy.IsMap1DragonIntroActive)
+                return;
             if (_stats != null && _stats.hideHud) return;
+
+            EventType evType = Event.current.type;
+            if (_activePanelNpc == WorldNpcKind.None && _nearbyNpc == WorldNpcKind.None && evType != EventType.Repaint)
+                return;
+
             EnsureGuiStyles();
 
             float sw = Screen.width;
             float sh = Screen.height;
             float uiScale = Mathf.Clamp(Mathf.Min(sw / 1280f, sh / 720f), 0.72f, 1.35f);
 
-            // 1. Nhãn tên NPC nổi trên đầu trong không gian 3D (chỉ hiện khi không mở bảng che màn hình)
+            // 1. Nhãn tên NPC nổi trên đầu trong không gian 3D (chỉ vẽ ở pha Repaint!)
             bool hideWorldTags = _activePanelNpc != WorldNpcKind.None
-                || (_player != null && (_player.IsWardrobeOpen || _player.IsSkillPanelOpen))
+                || GameFlowAndMenuUI.IsPlayerDownedOverlayActive
+                || (_player != null && (_player.IsWardrobeOpen || _player.IsSkillPanelOpen || _player.IsSettingsOpen))
                 || (_stats != null && _stats.IsAnyPopupOpen);
 
-            if (!hideWorldTags)
+            if (!hideWorldTags && evType == EventType.Repaint)
                 DrawFloatingNpcNameplates(sw, sh, uiScale);
 
             // 2. Nút Tương Tác khi đứng gần NPC
@@ -729,12 +806,13 @@ namespace Shaderwing
             else if (_activePanelNpc == WorldNpcKind.DragonBlacksmith)
                 DrawBlacksmithWindow(sw, sh, uiScale);
 
-            // 4. Thông báo Toast chỉ đường / kết quả giao dịch
-            if (_toastTimer > 0f && !string.IsNullOrEmpty(_toastMessage))
+            // 4. Thông báo Toast chỉ đường / kết quả giao dịch (chỉ vẽ ở Repaint, 0 cấp phát GUIContent!)
+            if (evType == EventType.Repaint && _toastTimer > 0f && !string.IsNullOrEmpty(_toastMessage))
             {
                 float alpha = Mathf.Clamp01(_toastTimer * 1.8f);
                 _titleStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13.5f * uiScale));
-                float tw = Mathf.Min(sw - 40f, _titleStyle.CalcSize(new GUIContent(_toastMessage)).x + 36f * uiScale);
+                _calcGc.text = _toastMessage;
+                float tw = Mathf.Min(sw - 40f, _titleStyle.CalcSize(_calcGc).x + 36f * uiScale);
                 float th = 38f * uiScale;
                 Rect tr = new Rect((sw - tw) * 0.5f, 86f * uiScale, tw, th);
                 DrawBox(new Rect(tr.x - 1.5f, tr.y - 1.5f, tr.width + 3f, tr.height + 3f), new Color(_toastColor.r, _toastColor.g, _toastColor.b, 0.85f * alpha));
@@ -747,17 +825,21 @@ namespace Shaderwing
 
         private void DrawFloatingNpcNameplates(float sw, float sh, float uiScale)
         {
-            Camera cam = Camera.main;
-            if (cam == null) return;
+            if (_cachedMainCam == null)
+                _cachedMainCam = Camera.main;
+            if (_cachedMainCam == null) return;
 
+            bool skipMap2Portal = ProceduralSkyIslandMap.IsVolcanicMap2 && VolcanicAbyssWorldController.Instance != null;
             for (int i = 0; i < _npcs.Count; i++)
             {
                 var n = _npcs[i];
+                if (skipMap2Portal && n.Kind == WorldNpcKind.Map2Portal) continue;
                 float dist = _player != null ? Vector3.Distance(_player.transform.position, n.WorldPos) : 0f;
-                if (dist > 78f) continue;
+                bool isPortal = n.Kind == WorldNpcKind.Map2Portal || n.Kind == WorldNpcKind.Map3Portal;
+                if (dist > (isPortal ? 340f : 95f)) continue;
 
-                Vector3 headWorld = n.WorldPos + new Vector3(0f, 3.65f, 0f);
-                Vector3 sp = cam.WorldToScreenPoint(headWorld);
+                Vector3 headWorld = n.WorldPos + new Vector3(0f, isPortal ? 6.85f : 3.65f, 0f);
+                Vector3 sp = _cachedMainCam.WorldToScreenPoint(headWorld);
                 if (sp.z <= 0.5f) continue;
 
                 float gx = sp.x;
@@ -767,7 +849,8 @@ namespace Shaderwing
                 string title = GetNpcDisplayName(n.Kind);
                 string sub = GetNpcSubtitle(n.Kind);
                 _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.2f * uiScale));
-                float w = Mathf.Max(148f * uiScale, _badgeStyle.CalcSize(new GUIContent(title)).x + 22f * uiScale);
+                _calcGc.text = title;
+                float w = Mathf.Max(148f * uiScale, _badgeStyle.CalcSize(_calcGc).x + 22f * uiScale);
                 float h = 36f * uiScale;
                 Rect r = new Rect(gx - w * 0.5f, gy - h, w, h);
 
@@ -777,7 +860,7 @@ namespace Shaderwing
                 GUI.Label(new Rect(r.x, r.y + 2f, r.width, 18f * uiScale), title, _badgeStyle);
                 _badgeStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.2f * uiScale));
                 GUI.color = new Color(0.86f, 0.90f, 0.98f);
-                GUI.Label(new Rect(r.x, r.y + 18f * uiScale, r.width, 16f * uiScale), $"{sub} ({Mathf.RoundToInt(dist)}m)", _badgeStyle);
+                GUI.Label(new Rect(r.x, r.y + 18f * uiScale, r.width, 16f * uiScale), sub, _badgeStyle);
                 GUI.color = Color.white;
             }
         }
@@ -843,54 +926,57 @@ namespace Shaderwing
                 {
                     Name = L("Bình Hồi Phục Đại", "Grand Recovery Potion"),
                     Tag = L("Tiêu hao • Hồi phục", "Consumable • Recovery"),
-                    Desc = L("Uống vào lập tức hồi đầy 100% HP và 100% Nội Năng.\nRất cần khi chuẩn bị đánh Boss Rồng!", "Instantly restores 100% HP and 100% Energy.\nEssential before Dragon Boss fights!"),
-                    GoldPrice = 2500,
+                    Desc = L("Uống vào lập tức hồi đầy 100% HP và 100% Nội Năng.\nRất cần khi chuẩn bị đánh Boss Khu Vực & Boss Rồng!", "Instantly restores 100% HP and 100% Energy.\nEssential before Area & Dragon Boss fights!"),
+                    GoldPrice = 1200,
                     AllowBuyFive = false,
                     Icon = _shopHeartIcon,
                     Emoji = "❤",
                     OnBuy = (_) =>
                     {
-                        if (_stats == null || _stats.goldCoins < 2500) return;
-                        _stats.goldCoins -= 2500;
+                        if (_stats == null || _stats.goldCoins < 1200) return;
+                        _stats.goldCoins -= 1200;
                         _stats.currentHp = _stats.maxHp;
                         _stats.currentEnergy = _stats.maxEnergy;
+                        _stats.SaveUpgrades();
                         ShowToast(L("Đã dùng Bình Hồi Phục Đại — Hồi đầy 100% HP & Nội Năng!", "Full HP & Energy restored!"), new Color(0.45f, 1.0f, 0.65f));
                     }
                 });
                 list.Add(new DragonBoyShopItem
                 {
                     Name = L("Linh Đan Tụ Khí", "Spirit Essence Pill"),
-                    Tag = L("Tu luyện • +2,000 Linh Lực", "Training • +2,000 Essence"),
-                    Desc = L("Hấp thụ ngay +2,000 điểm Linh Lực.\nDùng để nâng 4 Chiêu thức & Chỉ số tại Sư Phụ Hang Núi Tuyết.", "Grants +2,000 Spirit Essence immediately.\nUse at the Snow Cave Skill Master."),
-                    GoldPrice = 8000,
+                    Tag = L("Tu luyện • +1,000 Linh Lực", "Training • +1,000 Essence"),
+                    Desc = L("Hấp thụ ngay +1,000 điểm Linh Lực.\nDùng để nâng 4 Chiêu thức & Chỉ số tại Sư Phụ Võ Đạo.", "Grants +1,000 Spirit Essence immediately.\nUse at the Skill Master."),
+                    GoldPrice = 4500,
                     AllowBuyFive = true,
                     Icon = _shopStarIcon,
                     Emoji = "✦",
                     OnBuy = (qty) =>
                     {
-                        int cost = 8000 * qty;
+                        int cost = 4500 * qty;
                         if (_stats == null || _stats.goldCoins < cost) return;
                         _stats.goldCoins -= cost;
-                        _stats.skillPoints += 2000L * qty;
-                        ShowToast(L($"Đã mua x{qty} Linh Đan: +{2000 * qty:N0} Linh Lực!", $"Purchased x{qty} Spirit Pill: +{2000 * qty:N0} Essence!"), new Color(0.55f, 0.90f, 1.0f));
+                        _stats.skillPoints += 1000L * qty;
+                        _stats.SaveUpgrades();
+                        ShowToast(L($"Đã mua x{qty} Linh Đan: +{1000 * qty:N0} Linh Lực!", $"Purchased x{qty} Spirit Pill: +{1000 * qty:N0} Essence!"), new Color(0.55f, 0.90f, 1.0f));
                     }
                 });
                 list.Add(new DragonBoyShopItem
                 {
-                    Name = L("Đại Linh Đan (+10,000)", "Supreme Spirit Pill (+10,000)"),
+                    Name = L("Đại Linh Đan (+5,000)", "Supreme Spirit Pill (+5,000)"),
                     Tag = L("Tu luyện cao cấp", "High-Tier Training"),
-                    Desc = L("Dược phẩm tinh luyện cộng thẳng +10,000 Linh Lực, tiết kiệm thời gian cày quái.", "Refined elixir granting +10,000 Spirit Essence directly."),
-                    GoldPrice = 36000,
+                    Desc = L("Dược phẩm tinh luyện cộng thẳng +5,000 Linh Lực, hỗ trợ đột phá kỹ năng bậc cao.", "Refined elixir granting +5,000 Spirit Essence directly."),
+                    GoldPrice = 20000,
                     AllowBuyFive = true,
                     Icon = _shopBoltIcon,
                     Emoji = "⚡",
                     OnBuy = (qty) =>
                     {
-                        int cost = 36000 * qty;
+                        int cost = 20000 * qty;
                         if (_stats == null || _stats.goldCoins < cost) return;
                         _stats.goldCoins -= cost;
-                        _stats.skillPoints += 10000L * qty;
-                        ShowToast(L($"Đã mua x{qty} Đại Linh Đan: +{10000 * qty:N0} Linh Lực!", $"Purchased x{qty} Supreme Pill!"), new Color(0.60f, 0.94f, 1.0f));
+                        _stats.skillPoints += 5000L * qty;
+                        _stats.SaveUpgrades();
+                        ShowToast(L($"Đã mua x{qty} Đại Linh Đan: +{5000 * qty:N0} Linh Lực!", $"Purchased x{qty} Supreme Pill!"), new Color(0.60f, 0.94f, 1.0f));
                     }
                 });
             }
@@ -906,7 +992,7 @@ namespace Shaderwing
                     L("Bộ Băng Tinh Kiếm Sĩ (Xanh Dương)", "Glacier Astral Blade Set (Blue)"),
                     L("Xanh Dương • Tinh Thể Băng • 4 Món", "Blue • Ice Crystal • 4 Pcs"),
                     L("Trọn bộ Băng Tinh Kiếm Sĩ: Áo cổ cao kim cương băng, Quần, Ủng & Vũ Khí.", "Full Glacier Astral set: Frost crystal coat, Greaves, Boots & Weapon."),
-                    12000, 0);
+                    12500, 0);
                 AddFullGearSetShopItem(list, GearRarity.Purple, 1,
                     L("Bộ Tinh Vân U Ảnh (Tím)", "Starlight Phantom Set (Purple)"),
                     L("Tím Sử Thi • Chòm Sao Tử Tinh • 4 Món", "Purple Epic • Starlight • 4 Pcs"),
@@ -916,31 +1002,31 @@ namespace Shaderwing
                     L("Bộ Thái Dương Phượng Hoàng (Cam)", "Solar Phoenix Set (Orange)"),
                     L("Cam Truyền Thuyết • Cánh Phượng Hoàng • 4 Món", "Orange Legendary • Phoenix • 4 Pcs"),
                     L("Trọn bộ Thái Dương Phượng Hoàng: Chiến bào mặt trời cánh vàng, Quần, Ủng & Vũ Khí.", "Full Solar Phoenix set: Sun emblem phoenix armor, Greaves, Boots & Weapon."),
-                    55000, 0);
+                    58000, 0);
                 AddFullGearSetShopItem(list, GearRarity.Red, 1,
                     L("Bộ Anh Đào Tu La Tướng (Đỏ)", "Sakura Ashura Shogun Set (Red)"),
                     L("Đỏ Thần Thoại • Mũ Shogun Trăng Vàng • 4 Món", "Red Mythic • Shogun • 4 Pcs"),
                     L("Trọn bộ Anh Đào Tu La Tướng: Giáp Shogun mạch hồng anh đào + Mũ trăng vàng, Quần, Ủng & Vũ Khí.", "Full Sakura Ashura Shogun set: Horned crescent helmet, armor, greaves, boots & weapon."),
-                    0, 550);
+                    0, 800);
 
                 list.Add(new DragonBoyShopItem
                 {
                     Name = L("Rương Bí Ẩn Xích Long", "Crimson Dragon Mystery Chest"),
                     Tag = L("Trang Bị Đỏ ngẫu nhiên", "Random Mythic Gear"),
                     Desc = L("Mở ngay 1 món Trang Bị Đỏ bất kỳ (Vũ Khí / Áo / Quần / Giày / Cánh) với chỉ số ngẫu nhiên vào Túi Đồ.", "Grants 1 random Crimson Dragon Mythic Gear piece with random stats."),
-                    GoldPrice = 35000,
+                    GoldPrice = 68000,
                     AllowBuyFive = false,
                     Icon = RedLootInventory.GetIcon(RedItemKind.CrimsonDragonArmor, GearRarity.Red),
                     Emoji = "🎁",
                     OnBuy = (_) =>
                     {
-                        if (_stats == null || _stats.goldCoins < 35000) return;
+                        if (_stats == null || _stats.goldCoins < 68000) return;
                         if (RedLootInventory.Items.Count >= RedLootInventory.MaxInventoryCapacity)
                         {
                             ShowToast(L($"Túi Đồ đã đầy ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity})! Hãy bán bớt đồ dư trước.", $"Bag is full ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity})! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
                             return;
                         }
-                        _stats.goldCoins -= 35000;
+                        _stats.goldCoins -= 68000;
                         RedItemKind[] pool =
                         {
                             RedItemKind.CrimsonDragonGauntlets, RedItemKind.CrimsonDragonBlade, RedItemKind.CrimsonDragonOrb,
@@ -949,6 +1035,7 @@ namespace Shaderwing
                         };
                         var item = RedLootInventory.AddEquipment(pool[UnityEngine.Random.Range(0, pool.Length)], GearRarity.Red);
                         _stats.unreadWardrobeItems++;
+                        _stats.SaveUpgrades();
                         ShowToast(L($"Mở Rương nhận: {RedLootInventory.GetItemName(item.kind, item.rarity, item.styleVariant)}!", $"Opened: {RedLootInventory.GetItemName(item.kind, item.rarity, item.styleVariant)}!"), new Color(1.0f, 0.82f, 0.32f));
                     }
                 });
@@ -957,24 +1044,25 @@ namespace Shaderwing
                     Name = L("Rương Vũ Khí Đúng Hệ", "Class Weapon Mythic Chest"),
                     Tag = L("Đảm bảo đúng Hệ đang dùng", "Guaranteed Current Class"),
                     Desc = L("Mở ra ngay Vũ Khí Đỏ tương ứng với Hệ nhân vật hiện tại của bạn (Tu La / Kiếm Thánh / Long Tộc).", "Guaranteed Mythic Weapon matching your active hero class."),
-                    BlueDiamondPrice = 300,
+                    BlueDiamondPrice = 450,
                     AllowBuyFive = false,
                     Icon = RedLootInventory.GetIcon(_player != null && _player.currentClass == HeroClass.KiemThanh ? RedItemKind.CrimsonDragonBlade : (_player != null && _player.currentClass == HeroClass.LongToc ? RedItemKind.CrimsonDragonOrb : RedItemKind.CrimsonDragonGauntlets), GearRarity.Red),
                     Emoji = "⚔",
                     OnBuy = (_) =>
                     {
-                        if (_stats == null || _stats.diamonds < 300) return;
+                        if (_stats == null || _stats.diamonds < 450) return;
                         if (RedLootInventory.Items.Count >= RedLootInventory.MaxInventoryCapacity)
                         {
                             ShowToast(L($"Túi Đồ đã đầy ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity})! Hãy bán bớt đồ dư trước.", $"Bag is full ({RedLootInventory.MaxInventoryCapacity}/{RedLootInventory.MaxInventoryCapacity})! Sell spare gear first."), new Color(1.0f, 0.45f, 0.36f));
                             return;
                         }
-                        _stats.diamonds -= 300;
+                        _stats.diamonds -= 450;
                         RedItemKind wk = _player != null && _player.currentClass == HeroClass.KiemThanh
                             ? RedItemKind.CrimsonDragonBlade
                             : (_player != null && _player.currentClass == HeroClass.LongToc ? RedItemKind.CrimsonDragonOrb : RedItemKind.CrimsonDragonGauntlets);
                         var item = RedLootInventory.AddEquipment(wk, GearRarity.Red);
                         _stats.unreadWardrobeItems++;
+                        _stats.SaveUpgrades();
                         ShowToast(L($"Nhận Vũ Khí Đỏ: {RedLootInventory.GetItemName(item.kind, item.rarity, item.styleVariant)}!", $"Received: {RedLootInventory.GetItemName(item.kind, item.rarity, item.styleVariant)}!"), new Color(1.0f, 0.82f, 0.32f));
                     }
                 });
@@ -1016,6 +1104,7 @@ namespace Shaderwing
                     RedLootInventory.AddEquipment(RedItemKind.CrimsonDragonBoots, rarity, styleVariant);
                     RedLootInventory.AddEquipment(weaponKind, rarity, styleVariant);
                     _stats.unreadWardrobeItems += 4;
+                    _stats.SaveUpgrades();
 
                     ShowToast(L($"Đã mua trọn {name}! Mở Túi Đồ để trang bị ngay.", $"Purchased full {name}! Open Bag to equip."), RedLootInventory.GetRarityColor(rarity), 4.0f);
                 }
@@ -1405,40 +1494,135 @@ namespace Shaderwing
             }
         }
 
+        private void DrawForgedQuickSellBtn(Rect r, string title, string subGold, bool interactable, Texture2D activeTex, Color borderCol, float uiScale, Action onClick)
+        {
+            if (interactable)
+            {
+                DrawBox(new Rect(r.x - 1.5f, r.y - 1.5f, r.width + 3f, r.height + 3f), borderCol);
+                GUI.color = Color.white;
+                GUI.DrawTexture(r, activeTex, ScaleMode.StretchToFill, true);
+                GUI.color = new Color(1f, 1f, 1f, 0.14f);
+                GUI.DrawTexture(new Rect(r.x + 6f, r.y + 2f, r.width - 12f, 1.2f), Texture2D.whiteTexture);
+            }
+            else
+            {
+                DrawBox(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(0.32f, 0.34f, 0.42f, 0.48f));
+                DrawBox(r, new Color(0.11f, 0.12f, 0.18f, 0.88f));
+            }
+
+            if (!string.IsNullOrEmpty(subGold))
+            {
+                _btnStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.4f * uiScale));
+                GUI.color = interactable ? new Color(0.98f, 0.98f, 0.95f) : new Color(0.55f, 0.58f, 0.66f);
+                GUI.Label(new Rect(r.x + 4f, r.y + 3f * uiScale, r.width - 8f, 18f * uiScale), title, _btnStyle);
+
+                _badgeStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.2f * uiScale));
+                GUI.color = interactable ? new Color(1.0f, 0.90f, 0.44f) : new Color(0.46f, 0.48f, 0.56f);
+                GUI.Label(new Rect(r.x + 4f, r.y + 20f * uiScale, r.width - 8f, 16f * uiScale), subGold, _badgeStyle);
+            }
+            else
+            {
+                _btnStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.6f * uiScale));
+                GUI.color = interactable ? new Color(0.98f, 0.98f, 0.95f) : new Color(0.55f, 0.58f, 0.66f);
+                GUI.Label(r, title, _btnStyle);
+            }
+
+            if (interactable)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(r, "")) onClick?.Invoke();
+            }
+            GUI.color = Color.white;
+        }
+
         private void DrawDragonBoySellSplit(Rect leftRect, Rect rightRect, float uiScale)
         {
             // CHỈ HIỆN TRANG BỊ CHƯA MẶC — ẨN TUYỆT ĐỐI TOÀN BỘ ĐỒ ĐANG MẶC TRÊN NGƯỜI!
             var items = RedLootInventory.Items;
-            var sellables = new List<RedItemInstance>();
+            _reusableSellList.Clear();
             for (int i = 0; i < items.Count; i++)
             {
-                if (items[i] != null && !RedLootInventory.IsEquipped(items[i].uid))
-                    sellables.Add(items[i]);
+                if (items[i] != null && RedLootInventory.CanSellItem(items[i]))
+                    _reusableSellList.Add(items[i]);
             }
 
-            if (sellables.Count == 0)
+            int greenCnt = RedLootInventory.CountSellableByRarity(GearRarity.Green, out int greenGold);
+            int blueCnt = RedLootInventory.CountSellableByRarity(GearRarity.Blue, out int blueGold);
+
+            float pad = 10f * uiScale;
+            float quickH = 40f * uiScale;
+            float quickY = leftRect.yMax - pad - quickH;
+            float quickGap = 8f * uiScale;
+            float quickW = (leftRect.width - pad * 2f - quickGap) * 0.5f;
+
+            // 2 Nút Bán Nhanh Xanh Lá & Bán Nhanh Xanh Dương nằm cố định dưới đáy cột trái
+            DrawForgedQuickSellBtn(
+                new Rect(leftRect.x + pad, quickY, quickW, quickH),
+                L($"♻ Bán Nhanh Xanh Lá ({greenCnt})", $"♻ Quick Sell Green ({greenCnt})"),
+                greenCnt > 0 ? L($"+{greenGold:N0} Xu Vàng", $"+{greenGold:N0} Gold") : L("Trống", "None"),
+                greenCnt > 0 && _stats != null,
+                _forgedJadeBtnTex,
+                new Color(0.42f, 0.88f, 0.56f, 0.92f),
+                uiScale,
+                () =>
+                {
+                    if (_stats == null) return;
+                    int earned = RedLootInventory.QuickSellByRarity(GearRarity.Green, _stats, out int soldCnt);
+                    if (soldCnt > 0)
+                    {
+                        _merchantSelectedIndex = 0;
+                        ShowToast(L($"Đã bán nhanh {soldCnt} món Xanh Lá: +{earned:N0} Xu Vàng!",
+                            $"Quick-sold {soldCnt} Green items: +{earned:N0} Gold!"), new Color(0.46f, 0.96f, 0.62f));
+                    }
+                });
+
+            DrawForgedQuickSellBtn(
+                new Rect(leftRect.x + pad + quickW + quickGap, quickY, quickW, quickH),
+                L($"♻ Bán Nhanh Xanh Dương ({blueCnt})", $"♻ Quick Sell Blue ({blueCnt})"),
+                blueCnt > 0 ? L($"+{blueGold:N0} Xu Vàng", $"+{blueGold:N0} Gold") : L("Trống", "None"),
+                blueCnt > 0 && _stats != null,
+                _forgedCobaltBtnTex,
+                new Color(0.48f, 0.82f, 1.0f, 0.92f),
+                uiScale,
+                () =>
+                {
+                    if (_stats == null) return;
+                    int earned = RedLootInventory.QuickSellByRarity(GearRarity.Blue, _stats, out int soldCnt);
+                    if (soldCnt > 0)
+                    {
+                        _merchantSelectedIndex = 0;
+                        ShowToast(L($"Đã bán nhanh {soldCnt} món Xanh Dương: +{earned:N0} Xu Vàng!",
+                            $"Quick-sold {soldCnt} Blue items: +{earned:N0} Gold!"), new Color(0.54f, 0.86f, 1.0f));
+                    }
+                });
+
+            Rect listAreaRect = new Rect(leftRect.x + pad, leftRect.y + pad, leftRect.width - pad * 2f, Mathf.Max(60f, quickY - leftRect.y - pad - 8f * uiScale));
+
+            if (_reusableSellList.Count == 0)
             {
-                _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(13.5f * uiScale));
+                _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(13.2f * uiScale));
                 GUI.color = new Color(0.78f, 0.84f, 0.94f);
-                GUI.Label(leftRect, L("Không có trang bị chưa mặc để bán.\n(Đồ đang mặc trên người được ẩn an toàn)", "No unequipped items to sell.\n(Equipped gear is safely hidden)"), _titleStyle);
+                GUI.Label(listAreaRect, L("Không có trang bị chưa mặc để bán.\n(Đồ đang mặc trên người được khóa an toàn)", "No unequipped items to sell.\n(Equipped gear is safely locked)"), _titleStyle);
+                GUI.color = new Color(0.68f, 0.74f, 0.86f);
+                GUI.Label(rightRect, L("Chọn trang bị dư trong Túi Đồ\nđể bán lấy Xu Vàng.", "Select spare gear in Bag\nto sell for Gold Coins."), _titleStyle);
+                GUI.color = Color.white;
                 return;
             }
 
-            _merchantSelectedIndex = Mathf.Clamp(_merchantSelectedIndex, 0, sellables.Count - 1);
+            _merchantSelectedIndex = Mathf.Clamp(_merchantSelectedIndex, 0, _reusableSellList.Count - 1);
 
-            float rowH = 72f * uiScale;
-            float gap = 9f * uiScale;
-            float pad = 12f * uiScale;
-            Rect innerView = new Rect(leftRect.x + pad, leftRect.y + pad, leftRect.width - pad * 2f, leftRect.height - pad * 2f);
-            Rect contentRect = new Rect(0f, 0f, innerView.width - 10f, sellables.Count * (rowH + gap));
+            float rowH = 68f * uiScale;
+            float gap = 8f * uiScale;
+            Rect contentRect = new Rect(0f, 0f, listAreaRect.width - 10f, _reusableSellList.Count * (rowH + gap));
 
-            _panelScrollPos = GUI.BeginScrollView(innerView, _panelScrollPos, contentRect);
-            for (int i = 0; i < sellables.Count; i++)
+            _panelScrollPos = GUI.BeginScrollView(listAreaRect, _panelScrollPos, contentRect);
+            for (int i = 0; i < _reusableSellList.Count; i++)
             {
-                var it = sellables[i];
+                var it = _reusableSellList[i];
                 bool sel = (i == _merchantSelectedIndex);
-                RedLootInventory.GetTradeSellValue(it, out int gVal, out int dVal);
-                Rect r = new Rect(8f, i * (rowH + gap) + 5f, contentRect.width - 16f, rowH - 8f);
+                int gVal = RedLootInventory.GetSellGoldValue(it);
+                RedLootInventory.GetTradeSellValue(it, out _, out int dVal);
+                Rect r = new Rect(6f, i * (rowH + gap) + 4f, contentRect.width - 12f, rowH - 6f);
 
                 if (sel)
                 {
@@ -1454,7 +1638,7 @@ namespace Shaderwing
                 }
 
                 float icoS = rowH - 18f * uiScale;
-                Rect icoR = new Rect(r.x + 9f * uiScale, r.y + (r.height - icoS) * 0.5f, icoS, icoS);
+                Rect icoR = new Rect(r.x + 8f * uiScale, r.y + (r.height - icoS) * 0.5f, icoS, icoS);
                 DrawBox(icoR, new Color(0.11f, 0.09f, 0.20f, 0.95f));
                 Texture2D tex = RedLootInventory.GetIcon(it.kind, it.rarity, it.styleVariant);
                 if (tex != null)
@@ -1463,16 +1647,17 @@ namespace Shaderwing
                     GUI.DrawTexture(new Rect(icoR.x + 3f, icoR.y + 3f, icoR.width - 6f, icoR.height - 6f), tex, ScaleMode.ScaleToFit, true);
                 }
 
-                float tx = icoR.xMax + 12f * uiScale;
+                float tx = icoR.xMax + 11f * uiScale;
                 float tw = r.width - (tx - r.x) - 8f * uiScale;
-                _labelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13.2f * uiScale));
+                _labelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.8f * uiScale));
                 GUI.color = it.rarity == GearRarity.Red ? Color.white : RedLootInventory.GetRarityColor(it.rarity);
-                GUI.Label(new Rect(tx, r.y + 9f * uiScale, tw, 22f * uiScale), $"{RedLootInventory.GetItemDisplayName(it)} ★{it.stars}", _labelStyle);
+                string starSuffix = it.stars > 0 ? $" ★{it.stars}" : "";
+                GUI.Label(new Rect(tx, r.y + 8f * uiScale, tw, 22f * uiScale), $"{RedLootInventory.GetItemDisplayName(it)}{starSuffix}", _labelStyle);
 
-                _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.6f * uiScale));
+                _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.4f * uiScale));
                 GUI.color = new Color(1.0f, 0.88f, 0.36f);
-                string valStr = dVal > 0 ? L($"+{gVal:N0} Vàng  •  +{dVal} Châu", $"+{gVal:N0} Gold  •  +{dVal} Orbs") : L($"+{gVal:N0} Vàng", $"+{gVal:N0} Gold");
-                GUI.Label(new Rect(tx, r.y + 36f * uiScale, tw, 20f * uiScale), valStr, _labelStyle);
+                string valStr = dVal > 0 ? L($"+{gVal:N0} Xu Vàng  (hoặc +{dVal} Châu)", $"+{gVal:N0} Gold  (or +{dVal} Orbs)") : L($"+{gVal:N0} Xu Vàng", $"+{gVal:N0} Gold");
+                GUI.Label(new Rect(tx, r.y + 34f * uiScale, tw, 20f * uiScale), valStr, _labelStyle);
 
                 GUI.color = new Color(1f, 1f, 1f, 0f);
                 if (GUI.Button(r, "")) _merchantSelectedIndex = i;
@@ -1481,13 +1666,14 @@ namespace Shaderwing
             GUI.EndScrollView();
 
             // Cột phải: Chi tiết món đang chọn để bán
-            var selIt = sellables[_merchantSelectedIndex];
-            RedLootInventory.GetTradeSellValue(selIt, out int sellGold, out int sellDia);
+            var selIt = _reusableSellList[_merchantSelectedIndex];
+            int sellGold = RedLootInventory.GetSellGoldValue(selIt);
+            RedLootInventory.GetTradeSellValue(selIt, out _, out int sellDia);
             float rx = rightRect.x + 18f * uiScale;
             float rw = rightRect.width - 36f * uiScale;
-            float ry = rightRect.y + 20f * uiScale;
+            float ry = rightRect.y + 18f * uiScale;
 
-            float bigIco = 76f * uiScale;
+            float bigIco = 74f * uiScale;
             Vector2 bigCenter = new Vector2(rightRect.x + rightRect.width * 0.5f, ry + bigIco * 0.5f);
             float glowS = bigIco * 1.95f;
             GUI.color = new Color(1f, 1f, 1f, 0.68f);
@@ -1506,43 +1692,63 @@ namespace Shaderwing
                 GUI.DrawTexture(new Rect(bigIcoR.x + 5f, bigIcoR.y + 5f, bigIco - 10f, bigIco - 10f), selTex, ScaleMode.ScaleToFit, true);
             }
 
-            ry += bigIco + 14f * uiScale;
-            _titleStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(16.5f * uiScale));
+            ry += bigIco + 12f * uiScale;
+            _titleStyle.fontSize = Mathf.Max(13, Mathf.RoundToInt(16.0f * uiScale));
             GUI.color = selIt.rarity == GearRarity.Red ? new Color(1.0f, 0.94f, 0.64f) : selRarityCol;
-            GUI.Label(new Rect(rx, ry, rw, 26f * uiScale), $"{RedLootInventory.GetItemDisplayName(selIt)} ★{selIt.stars}", _titleStyle);
+            string selStars = selIt.stars > 0 ? $" ★{selIt.stars}" : "";
+            GUI.Label(new Rect(rx, ry, rw, 26f * uiScale), $"{RedLootInventory.GetItemDisplayName(selIt)}{selStars}", _titleStyle);
 
             ry += 28f * uiScale;
-            string clsTag = $"✦   {RedLootInventory.GetClassRequirementTag(selIt.kind)}   ✦";
-            _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.6f * uiScale));
-            float tagW = Mathf.Min(rw, _badgeStyle.CalcSize(new GUIContent(clsTag)).x + 30f * uiScale);
-            Rect tagR = new Rect(rightRect.x + (rightRect.width - tagW) * 0.5f, ry, tagW, 25f * uiScale);
+            string clsTag = $"✦   {RedLootInventory.GetRarityTag(selIt.rarity)} • {RedLootInventory.GetClassRequirementTag(selIt.kind)}   ✦";
+            _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.4f * uiScale));
+            float tagW = Mathf.Min(rw, _badgeStyle.CalcSize(new GUIContent(clsTag)).x + 28f * uiScale);
+            Rect tagR = new Rect(rightRect.x + (rightRect.width - tagW) * 0.5f, ry, tagW, 24f * uiScale);
             DrawPill(tagR, new Color(0.36f, 0.24f, 0.62f, 0.95f));
             GUI.color = new Color(0.95f, 0.90f, 1.0f);
             GUI.Label(tagR, clsTag, _badgeStyle);
 
-            ry += 34f * uiScale;
-            _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.2f * uiScale));
+            ry += 30f * uiScale;
+            _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.0f * uiScale));
             GUI.color = new Color(0.88f, 0.92f, 0.99f);
-            GUI.Label(new Rect(rx + 6f, ry, rw - 12f, 76f * uiScale), RedLootInventory.GetItemStatSummary(selIt), _labelStyle);
+            GUI.Label(new Rect(rx + 6f, ry, rw - 12f, 72f * uiScale), RedLootInventory.GetItemStatSummary(selIt), _labelStyle);
 
-            float btnH = 44f * uiScale;
-            float btnY = rightRect.yMax - btnH - 18f * uiScale;
-            string recvStr = sellDia > 0
-                ? L($"Thu về: +{sellGold:N0} Vàng & +{sellDia} Pháp Châu", $"Receive: +{sellGold:N0} Gold & +{sellDia} Orbs")
-                : L($"Thu về: +{sellGold:N0} Xu Vàng", $"Receive: +{sellGold:N0} Gold");
+            float btnH = 42f * uiScale;
+            float btnY = rightRect.yMax - btnH - 16f * uiScale;
+            string recvStr = L($"Giá thu mua: +{sellGold:N0} Xu Vàng", $"Sell Value: +{sellGold:N0} Gold");
             _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(13.5f * uiScale));
             GUI.color = new Color(1.0f, 0.90f, 0.42f);
-            GUI.Label(new Rect(rx, btnY - 32f * uiScale, rw, 24f * uiScale), recvStr, _titleStyle);
+            GUI.Label(new Rect(rx, btnY - 30f * uiScale, rw, 24f * uiScale), recvStr, _titleStyle);
 
             string uidCopy = selIt.uid;
-            DrawSakuraPillActionBtn(new Rect(rx + rw * 0.10f, btnY, rw * 0.80f, btnH), L("BÁN MÓN NÀY", "SELL THIS ITEM"), true, false, uiScale, () =>
+            if (sellDia > 0)
             {
-                if (_stats != null && RedLootInventory.TrySellOrTradeItem(uidCopy, _stats, out int g, out int d))
+                float halfW = (rw - 10f * uiScale) * 0.5f;
+                DrawSakuraPillActionBtn(new Rect(rx, btnY, halfW, btnH), L("BÁN LẤY XU VÀNG", "SELL FOR GOLD"), true, false, uiScale, () =>
                 {
-                    ShowToast(L($"Đã bán nhận +{g:N0} Xu Vàng" + (d > 0 ? $" & +{d} Xích Long Pháp Châu!" : "!"),
-                        $"Sold for +{g:N0} Gold" + (d > 0 ? $" & +{d} Crimson Dragon Orbs!" : "!")), new Color(1.0f, 0.86f, 0.34f));
-                }
-            });
+                    if (_stats == null) return;
+                    int earned = RedLootInventory.SellItemForGold(uidCopy, _stats);
+                    if (earned > 0)
+                        ShowToast(L($"Đã bán nhận +{earned:N0} Xu Vàng!", $"Sold for +{earned:N0} Gold!"), new Color(1.0f, 0.86f, 0.34f));
+                });
+                DrawSakuraPillActionBtn(new Rect(rx + halfW + 10f * uiScale, btnY, halfW, btnH), L($"BÁN +{sellDia} CHÂU", $"SELL +{sellDia} ORBS"), true, true, uiScale, () =>
+                {
+                    if (_stats != null && RedLootInventory.TrySellOrTradeItem(uidCopy, _stats, out int g, out int d))
+                    {
+                        ShowToast(L($"Đã bán nhận +{g:N0} Xu Vàng & +{d} Pháp Châu!",
+                            $"Sold for +{g:N0} Gold & +{d} Dragon Orbs!"), new Color(0.58f, 0.92f, 1.0f));
+                    }
+                });
+            }
+            else
+            {
+                DrawSakuraPillActionBtn(new Rect(rx + rw * 0.08f, btnY, rw * 0.84f, btnH), L("BÁN LẤY XU VÀNG", "SELL FOR GOLD"), true, false, uiScale, () =>
+                {
+                    if (_stats == null) return;
+                    int earned = RedLootInventory.SellItemForGold(uidCopy, _stats);
+                    if (earned > 0)
+                        ShowToast(L($"Đã bán nhận +{earned:N0} Xu Vàng!", $"Sold for +{earned:N0} Gold!"), new Color(1.0f, 0.86f, 0.34f));
+                });
+            }
         }
 
         private void DrawSakuraPillActionBtn(Rect r, string label, bool interactable, bool isBlueStyle, float uiScale, Action onClick)
@@ -1559,17 +1765,17 @@ namespace Shaderwing
                 DrawPill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(0.36f, 0.38f, 0.48f, 0.55f));
                 DrawPill(r, new Color(0.18f, 0.20f, 0.28f, 0.88f));
             }
-            _btnStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14.5f * uiScale));
+            _btnStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13.5f * uiScale));
             GUI.color = interactable ? Color.white : new Color(0.60f, 0.62f, 0.72f);
             if (_shopCartIcon != null)
             {
-                float cS = 18f * uiScale;
+                float cS = 16f * uiScale;
                 float lW = _btnStyle.CalcSize(new GUIContent(label)).x;
-                float totW = cS + 6f * uiScale + lW;
+                float totW = cS + 5f * uiScale + lW;
                 float sx = r.x + (r.width - totW) * 0.5f;
                 GUI.DrawTexture(new Rect(sx, r.y + (r.height - cS) * 0.5f, cS, cS), _shopCartIcon, ScaleMode.ScaleToFit, true);
                 _btnStyle.alignment = TextAnchor.MiddleLeft;
-                GUI.Label(new Rect(sx + cS + 6f * uiScale, r.y, lW + 6f, r.height), label, _btnStyle);
+                GUI.Label(new Rect(sx + cS + 5f * uiScale, r.y, lW + 6f, r.height), label, _btnStyle);
                 _btnStyle.alignment = TextAnchor.MiddleCenter;
             }
             else
@@ -1585,62 +1791,377 @@ namespace Shaderwing
         }
 
         // =========================================================================
-        // 2. GIAO DIỆN NPC THỢ RÈN LONG HỎA (NÂNG CẤP SAO & CHẾ TẠO TRANG BỊ)
+        // 2. GIAO DIỆN NPC THỢ RÈN LONG HỎA — KIM LOẠI RÈN HẮC THIẾT & ĐỒNG ĐỎ (CHỐNG NHỰA)
         // =========================================================================
         private void DrawBlacksmithWindow(float sw, float sh, float uiScale)
         {
-            DrawBox(new Rect(0f, 0f, sw, sh), new Color(0.02f, 0.02f, 0.06f, 0.64f));
+            // Màn sương than hồng trầm phía sau
+            DrawBox(new Rect(0f, 0f, sw, sh), new Color(0.02f, 0.02f, 0.04f, 0.72f));
 
-            float w = Mathf.Min(sw - 36f, 700f * uiScale);
-            float h = Mathf.Min(sh - 48f, 485f * uiScale);
+            float w = Mathf.Min(sw - 32f, 830f * uiScale);
+            float h = Mathf.Min(sh - 36f, 548f * uiScale);
             _activeWindowRect = new Rect((sw - w) * 0.5f, (sh - h) * 0.5f, w, h);
 
-            DrawBox(new Rect(_activeWindowRect.x - 2.5f, _activeWindowRect.y - 2.5f, w + 5f, h + 5f), new Color(1.0f, 0.52f, 0.18f, 0.96f));
-            DrawBox(_activeWindowRect, new Color(0.11f, 0.07f, 0.14f, 0.97f));
+            // Khung Hắc Thiết đa lớp: bóng tối ngoài -> viền đồng rèn -> rãnh thép xám -> tấm sắt rèn nhám
+            DrawBox(new Rect(_activeWindowRect.x - 4f, _activeWindowRect.y - 4f, w + 8f, h + 8f), new Color(0.03f, 0.02f, 0.03f, 0.90f));
+            DrawBox(new Rect(_activeWindowRect.x - 2.2f, _activeWindowRect.y - 2.2f, w + 4.4f, h + 4.4f), new Color(0.76f, 0.46f, 0.18f, 0.96f));
+            DrawBox(new Rect(_activeWindowRect.x - 0.8f, _activeWindowRect.y - 0.8f, w + 1.6f, h + 1.6f), new Color(0.24f, 0.20f, 0.18f, 0.98f));
+            GUI.color = Color.white;
+            GUI.DrawTexture(_activeWindowRect, _forgedIronPanelTex, ScaleMode.StretchToFill, true);
+
+            // Vệt phản quang kim loại mảnh trên đỉnh tấm rèn + 4 đinh tán góc
+            GUI.color = new Color(1.0f, 0.84f, 0.58f, 0.18f);
+            GUI.DrawTexture(new Rect(_activeWindowRect.x + 18f, _activeWindowRect.y + 2f, w - 36f, 1.4f), Texture2D.whiteTexture);
+            _badgeStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+            GUI.color = new Color(0.84f, 0.56f, 0.24f, 0.88f);
+            GUI.Label(new Rect(_activeWindowRect.x + 6f, _activeWindowRect.y + 4f, 16f, 16f), "◆", _badgeStyle);
+            GUI.Label(new Rect(_activeWindowRect.xMax - 22f, _activeWindowRect.y + 4f, 16f, 16f), "◆", _badgeStyle);
+            GUI.Label(new Rect(_activeWindowRect.x + 6f, _activeWindowRect.yMax - 20f, 16f, 16f), "◆", _badgeStyle);
+            GUI.Label(new Rect(_activeWindowRect.xMax - 22f, _activeWindowRect.yMax - 20f, 16f, 16f), "◆", _badgeStyle);
 
             float pad = 16f * uiScale;
             float x = _activeWindowRect.x + pad;
-            float y = _activeWindowRect.y + pad;
+            float y = _activeWindowRect.y + 12f * uiScale;
             float innerW = w - pad * 2f;
 
-            _titleStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(18f * uiScale));
-            GUI.color = new Color(1.0f, 0.78f, 0.42f);
-            GUI.Label(new Rect(x, y, innerW, 30f * uiScale), L("🔥 LÒ RÈN LONG HỎA — NÂNG CẤP & CHẾ TẠO TRANG BỊ", "🔥 DRAGON FORGE — UPGRADE & CRAFT GEAR"), _titleStyle);
+            _titleStyle.fontSize = Mathf.Max(14, Mathf.RoundToInt(18.5f * uiScale));
+            GUI.color = new Color(0.98f, 0.78f, 0.42f);
+            GUI.Label(new Rect(x, y, innerW - 40f * uiScale, 28f * uiScale),
+                L("⚒ LÒ RÈN LONG HỎA — CƯỜNG HÓA • ĐỘT PHÁ SAO • RÈN THẦN BINH", "⚒ DRAGON FORGE — ENHANCE • STAR BREAKTHROUGH • CRAFT"), _titleStyle);
 
-            Rect closeRect = new Rect(_activeWindowRect.xMax - 40f * uiScale, _activeWindowRect.y + 10f * uiScale, 30f * uiScale, 30f * uiScale);
-            DrawBox(closeRect, new Color(0.84f, 0.22f, 0.28f, 0.95f));
+            Rect closeRect = new Rect(_activeWindowRect.xMax - 42f * uiScale, _activeWindowRect.y + 10f * uiScale, 30f * uiScale, 30f * uiScale);
+            DrawBox(new Rect(closeRect.x - 1.2f, closeRect.y - 1.2f, closeRect.width + 2.4f, closeRect.height + 2.4f), new Color(0.88f, 0.56f, 0.28f, 0.88f));
+            DrawBox(closeRect, new Color(0.56f, 0.14f, 0.14f, 0.96f));
             _btnStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14f * uiScale));
-            GUI.color = Color.white;
+            GUI.color = new Color(1.0f, 0.94f, 0.88f);
             GUI.Label(closeRect, "✕", _btnStyle);
             GUI.color = new Color(1f, 1f, 1f, 0f);
             if (GUI.Button(closeRect, "")) _activePanelNpc = WorldNpcKind.None;
             GUI.color = Color.white;
 
-            y += 34f * uiScale;
+            // Dải tiền tệ khắc chìm trên nền thép tối
+            y += 32f * uiScale;
+            float curBarH = 26f * uiScale;
+            Rect curBarR = new Rect(x + innerW * 0.10f, y, innerW * 0.80f, curBarH);
+            DrawBox(new Rect(curBarR.x - 1f, curBarR.y - 1f, curBarR.width + 2f, curBarR.height + 2f), new Color(0.56f, 0.38f, 0.18f, 0.58f));
+            DrawBox(curBarR, new Color(0.05f, 0.05f, 0.07f, 0.94f));
             string curTxt = _stats != null
-                ? L($"Xu Vàng: {_stats.goldCoins:N0}   •   Pháp Châu: {RedLootInventory.RedDiamondCount:N0}   •   Túi Đồ: {RedLootInventory.Items.Count}/40",
-                    $"Gold: {_stats.goldCoins:N0}   •   Dragon Orbs: {RedLootInventory.RedDiamondCount:N0}   •   Bag: {RedLootInventory.Items.Count}/40")
+                ? L($"Xu Vàng: {_stats.goldCoins:N0}   ◆   Xích Long Pháp Châu: {RedLootInventory.RedDiamondCount:N0}   ◆   Túi Đồ: {RedLootInventory.Items.Count}/{RedLootInventory.MaxInventoryCapacity}",
+                    $"Gold: {_stats.goldCoins:N0}   ◆   Dragon Orbs: {RedLootInventory.RedDiamondCount:N0}   ◆   Bag: {RedLootInventory.Items.Count}/{RedLootInventory.MaxInventoryCapacity}")
                 : "";
-            _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12f * uiScale));
-            GUI.color = new Color(1.0f, 0.88f, 0.48f);
-            GUI.Label(new Rect(x, y, innerW, 22f * uiScale), curTxt, _badgeStyle);
+            _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.8f * uiScale));
+            GUI.color = new Color(0.96f, 0.84f, 0.48f);
+            GUI.Label(curBarR, curTxt, _badgeStyle);
 
-            y += 28f * uiScale;
-            float tabW = (innerW - 10f * uiScale) * 0.5f;
+            // 3 Tab kim loại rèn: Cường Hóa (+1..+15) | Đột Phá Sao | Chế Tạo Đồ Đỏ
+            y += curBarH + 8f * uiScale;
+            float tabGap = 8f * uiScale;
+            float tabW = (innerW - tabGap * 2f) / 3f;
             float tabH = 34f * uiScale;
-            DrawTabButton(new Rect(x, y, tabW, tabH), L("★ NÂNG CẤP SAO TRANG BỊ", "★ UPGRADE GEAR STARS"), _blacksmithTab == 0, uiScale, () => { _blacksmithTab = 0; _panelScrollPos = Vector2.zero; });
-            DrawTabButton(new Rect(x + tabW + 10f * uiScale, y, tabW, tabH), L("⚒ CHẾ TẠO (RÈN) TRANG BỊ", "⚒ CRAFT MYTHIC GEAR"), _blacksmithTab == 1, uiScale, () => { _blacksmithTab = 1; _panelScrollPos = Vector2.zero; });
+            DrawTabButton(new Rect(x, y, tabW, tabH),
+                L("⚒ CƯỜNG HÓA (+1..+15)", "⚒ ENHANCE (+1..+15)"), _blacksmithTab == 0, uiScale,
+                () => { _blacksmithTab = 0; _panelScrollPos = Vector2.zero; });
+            DrawTabButton(new Rect(x + tabW + tabGap, y, tabW, tabH),
+                L("★ ĐỘT PHÁ SAO (★1..★5)", "★ STAR BREAKTHROUGH"), _blacksmithTab == 1, uiScale,
+                () => { _blacksmithTab = 1; _panelScrollPos = Vector2.zero; });
+            DrawTabButton(new Rect(x + (tabW + tabGap) * 2f, y, tabW, tabH),
+                L("🔥 CHẾ TẠO ĐỒ ĐỎ", "🔥 CRAFT MYTHIC GEAR"), _blacksmithTab == 2, uiScale,
+                () => { _blacksmithTab = 2; _panelScrollPos = Vector2.zero; });
 
-            y += tabH + 12f * uiScale;
+            y += tabH + 10f * uiScale;
             float listH = _activeWindowRect.yMax - y - pad;
             Rect viewRect = new Rect(x, y, innerW, listH);
 
             if (_blacksmithTab == 0)
+                DrawBlacksmithEnhanceTab(viewRect, uiScale);
+            else if (_blacksmithTab == 1)
                 DrawBlacksmithUpgradeTab(viewRect, uiScale);
             else
                 DrawBlacksmithCraftTab(viewRect, uiScale);
 
             GUI.color = Color.white;
+        }
+
+        private void DrawBlacksmithEnhanceTab(Rect viewRect, float uiScale)
+        {
+            var items = RedLootInventory.Items;
+            if (items.Count == 0)
+            {
+                _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14f * uiScale));
+                GUI.color = new Color(0.80f, 0.78f, 0.74f);
+                GUI.Label(viewRect, L("Chưa có trang bị trong Túi Đồ để Cường Hóa.\nHãy sang tab '🔥 Chế Tạo Đồ Đỏ' hoặc săn quái/Boss!", "No gear in Bag to Enhance.\nSwitch to '🔥 Craft' or hunt monsters/Bosses!"), _titleStyle);
+                GUI.color = Color.white;
+                return;
+            }
+
+            _blacksmithSelectedIndex = Mathf.Clamp(_blacksmithSelectedIndex, 0, items.Count - 1);
+
+            float splitGap = 12f * uiScale;
+            float leftW = viewRect.width * 0.49f;
+            float rightW = viewRect.width - leftW - splitGap;
+            Rect leftCol = new Rect(viewRect.x, viewRect.y, leftW, viewRect.height);
+            Rect rightCol = new Rect(viewRect.x + leftW + splitGap, viewRect.y, rightW, viewRect.height);
+
+            // CỘT TRÁI: Danh sách trang bị rèn
+            DrawBox(new Rect(leftCol.x - 1f, leftCol.y - 1f, leftCol.width + 2f, leftCol.height + 2f), new Color(0.46f, 0.34f, 0.22f, 0.55f));
+            GUI.color = Color.white;
+            GUI.DrawTexture(leftCol, _forgedAnvilSubTex, ScaleMode.StretchToFill, true);
+
+            float padL = 7f * uiScale;
+            Rect scrollViewport = new Rect(leftCol.x + padL, leftCol.y + padL, leftCol.width - padL * 2f, leftCol.height - padL * 2f);
+            float rowH = 62f * uiScale;
+            float rowGap = 6f * uiScale;
+            Rect contentR = new Rect(0f, 0f, scrollViewport.width - 14f, items.Count * (rowH + rowGap));
+
+            _panelScrollPos = GUI.BeginScrollView(scrollViewport, _panelScrollPos, contentR);
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                if (it == null) continue;
+                bool sel = (i == _blacksmithSelectedIndex);
+                bool eq = RedLootInventory.IsEquipped(it.uid);
+                Color rarCol = RedLootInventory.GetRarityColor(it.rarity);
+                Rect r = new Rect(2f, i * (rowH + rowGap), contentR.width - 4f, rowH);
+
+                DrawBox(new Rect(r.x - 1.4f, r.y - 1.4f, r.width + 2.8f, r.height + 2.8f),
+                    sel ? new Color(0.96f, 0.72f, 0.28f, 0.96f) : new Color(0.32f, 0.28f, 0.26f, 0.58f));
+                GUI.color = sel ? new Color(1.15f, 0.96f, 0.80f, 1f) : Color.white;
+                GUI.DrawTexture(r, _forgedSteelRowTex, ScaleMode.StretchToFill, true);
+                GUI.color = Color.white;
+
+                float icoS = rowH - 12f * uiScale;
+                Rect icoR = new Rect(r.x + 6f * uiScale, r.y + 6f * uiScale, icoS, icoS);
+                DrawBox(new Rect(icoR.x - 1f, icoR.y - 1f, icoS + 2f, icoS + 2f), rarCol);
+                DrawBox(icoR, new Color(0.06f, 0.06f, 0.08f, 0.96f));
+                Texture2D ico = RedLootInventory.GetIcon(it.kind, it.rarity, it.styleVariant);
+                if (ico != null)
+                {
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(new Rect(icoR.x + 3f, icoR.y + 3f, icoS - 6f, icoS - 6f), ico, ScaleMode.ScaleToFit, true);
+                }
+
+                // Huy hiệu +X ở góc dưới icon
+                if (it.enhanceLevel > 0)
+                {
+                    float bW = 28f * uiScale;
+                    float bH = 15f * uiScale;
+                    Rect bR = new Rect(icoR.xMax - bW + 2f, icoR.yMax - bH + 1f, bW, bH);
+                    DrawBox(bR, new Color(0.76f, 0.36f, 0.10f, 0.96f));
+                    _badgeStyle.fontSize = Mathf.Max(8, Mathf.RoundToInt(9.5f * uiScale));
+                    GUI.color = new Color(1.0f, 0.94f, 0.68f);
+                    GUI.Label(bR, $"+{it.enhanceLevel}", _badgeStyle);
+                }
+
+                float tx = icoR.xMax + 9f * uiScale;
+                float tw = r.xMax - tx - 6f * uiScale;
+                _labelStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(12.0f * uiScale));
+                GUI.color = it.rarity == GearRarity.Red ? new Color(1.0f, 0.78f, 0.44f) : rarCol;
+                string eqTag = eq ? L(" [ĐANG MẶC]", " [EQ]") : "";
+                string starStr = it.stars > 0 ? $" ★{it.stars}" : "";
+                GUI.Label(new Rect(tx, r.y + 6f * uiScale, tw, 20f * uiScale), $"{RedLootInventory.GetItemDisplayName(it)}{starStr}{eqTag}", _labelStyle);
+
+                _labelStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * uiScale));
+                if (it.enhanceLevel >= RedLootInventory.MaxEnhanceLevel)
+                {
+                    GUI.color = new Color(1.0f, 0.84f, 0.36f);
+                    GUI.Label(new Rect(tx, r.y + 30f * uiScale, tw, 20f * uiScale), L("✦ Đã đạt Đỉnh Phong +15 (MAX)", "✦ Maxed +15 Enhancement"), _labelStyle);
+                }
+                else
+                {
+                    int nextCost = RedLootInventory.GetEnhanceGoldCost(it.enhanceLevel, it.rarity);
+                    int nextPct = RedLootInventory.GetEnhanceSuccessPercent(it.enhanceLevel);
+                    GUI.color = new Color(0.84f, 0.86f, 0.92f);
+                    GUI.Label(new Rect(tx, r.y + 30f * uiScale, tw, 20f * uiScale),
+                        L($"Lên +{it.enhanceLevel + 1}: {nextPct}%  •  {nextCost:N0} Vàng", $"To +{it.enhanceLevel + 1}: {nextPct}%  •  {nextCost:N0}G"), _labelStyle);
+                }
+
+                GUI.color = new Color(1f, 1f, 1f, 0f);
+                if (GUI.Button(r, "")) _blacksmithSelectedIndex = i;
+                GUI.color = Color.white;
+            }
+            GUI.EndScrollView();
+
+            // CỘT PHẢI: Bệ Đe Rèn Cường Hóa (+1..+15)
+            var selItem = items[_blacksmithSelectedIndex];
+            if (selItem == null) return;
+
+            Color anvilBorder = _forgePulseTimer > 0.01f
+                ? Color.Lerp(new Color(0.76f, 0.46f, 0.20f, 0.90f), _lastForgeSuccess ? new Color(1.0f, 0.88f, 0.36f, 1f) : new Color(0.92f, 0.34f, 0.22f, 1f), _forgePulseTimer)
+                : new Color(0.70f, 0.44f, 0.20f, 0.88f);
+            DrawBox(new Rect(rightCol.x - 1.5f, rightCol.y - 1.5f, rightCol.width + 3f, rightCol.height + 3f), anvilBorder);
+            GUI.color = Color.white;
+            GUI.DrawTexture(rightCol, _forgedAnvilSubTex, ScaleMode.StretchToFill, true);
+
+            float rx = rightCol.x + 14f * uiScale;
+            float rw = rightCol.width - 28f * uiScale;
+            float ry = rightCol.y + 12f * uiScale;
+
+            // Icon lớn trên đe rèn + quầng than ấm kiểm soát HDR
+            float anvilIco = 64f * uiScale;
+            Vector2 centerIco = new Vector2(rightCol.x + rightCol.width * 0.5f, ry + anvilIco * 0.5f);
+            float emberScale = anvilIco * (1.85f + _forgePulseTimer * 0.35f);
+            GUI.color = _forgePulseTimer > 0.01f && !_lastForgeSuccess
+                ? new Color(0.95f, 0.32f, 0.18f, 0.45f)
+                : new Color(1.0f, 0.68f, 0.26f, 0.42f + _forgePulseTimer * 0.30f);
+            GUI.DrawTexture(new Rect(centerIco.x - emberScale * 0.5f, centerIco.y - emberScale * 0.5f, emberScale, emberScale), _goldGlowTex, ScaleMode.ScaleToFit, true);
+            GUI.color = Color.white;
+
+            Rect bigR = new Rect(centerIco.x - anvilIco * 0.5f, ry, anvilIco, anvilIco);
+            Color selRarCol = RedLootInventory.GetRarityColor(selItem.rarity);
+            DrawBox(new Rect(bigR.x - 2.2f, bigR.y - 2.2f, anvilIco + 4.4f, anvilIco + 4.4f), selRarCol);
+            DrawBox(bigR, new Color(0.08f, 0.07f, 0.09f, 0.98f));
+            Texture2D selIco = RedLootInventory.GetIcon(selItem.kind, selItem.rarity, selItem.styleVariant);
+            if (selIco != null)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(bigR.x + 4f, bigR.y + 4f, anvilIco - 8f, anvilIco - 8f), selIco, ScaleMode.ScaleToFit, true);
+            }
+
+            ry += anvilIco + 8f * uiScale;
+            _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(15.2f * uiScale));
+            GUI.color = selItem.rarity == GearRarity.Red ? new Color(1.0f, 0.86f, 0.48f) : selRarCol;
+            GUI.Label(new Rect(rx, ry, rw, 22f * uiScale), RedLootInventory.GetItemDisplayName(selItem), _titleStyle);
+
+            // Thanh 15 nấc Cường Hóa (+1 .. +15) với mốc đại đột phá +5 / +10 / +15 nổi bật
+            ry += 26f * uiScale;
+            int curEnh = Mathf.Clamp(selItem.enhanceLevel, 0, RedLootInventory.MaxEnhanceLevel);
+            float pipGap = 3.2f * uiScale;
+            float pipW = (rw - pipGap * 14f) / 15f;
+            float pipBaseH = 12f * uiScale;
+            for (int p = 1; p <= RedLootInventory.MaxEnhanceLevel; p++)
+            {
+                bool isMilestone = (p == 5 || p == 10 || p == 15);
+                float ph = isMilestone ? pipBaseH + 5f * uiScale : pipBaseH;
+                float py = ry + (pipBaseH + 5f * uiScale - ph) * 0.5f;
+                Rect pr = new Rect(rx + (p - 1) * (pipW + pipGap), py, pipW, ph);
+                bool reached = p <= curEnh;
+                bool isNext = p == curEnh + 1;
+
+                Color pipCol = reached
+                    ? (isMilestone ? new Color(1.0f, 0.78f, 0.24f, 0.98f) : new Color(0.88f, 0.50f, 0.16f, 0.96f))
+                    : isNext
+                        ? new Color(0.56f, 0.44f, 0.24f, 0.65f + 0.25f * Mathf.Sin(Time.unscaledTime * 5f))
+                        : new Color(0.16f, 0.16f, 0.20f, 0.92f);
+                DrawBox(pr, pipCol);
+            }
+
+            ry += pipBaseH + 8f * uiScale;
+            _badgeStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.0f * uiScale));
+            GUI.color = new Color(0.82f, 0.76f, 0.66f);
+            GUI.Label(new Rect(rx, ry, rw, 15f * uiScale),
+                L($"Cấp hiện tại: +{curEnh}/15  (Cộng thêm +{RedLootInventory.GetEnhanceBonusPercent(curEnh)}% chỉ số • Mốc nhảy: +5 / +10 / +15)",
+                  $"Current: +{curEnh}/15  (+{RedLootInventory.GetEnhanceBonusPercent(curEnh)}% bonus • Milestones: +5 / +10 / +15)"), _badgeStyle);
+
+            // Bảng đối chiếu chỉ số Trước -> Sau khi Cường Hóa
+            ry += 19f * uiScale;
+            float statBoxH = 74f * uiScale;
+            Rect statBoxR = new Rect(rx, ry, rw, statBoxH);
+            DrawBox(new Rect(statBoxR.x - 1f, statBoxR.y - 1f, statBoxR.width + 2f, statBoxR.height + 2f), new Color(0.46f, 0.34f, 0.20f, 0.62f));
+            DrawBox(statBoxR, new Color(0.05f, 0.05f, 0.07f, 0.94f));
+
+            RedLootInventory.GetItemStatBonusAtEnhance(selItem, curEnh, out float cAtk, out float cArm, out float cHp, out float cEn, out float cCc, out float cCd);
+            if (curEnh >= RedLootInventory.MaxEnhanceLevel)
+            {
+                _titleStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.8f * uiScale));
+                GUI.color = new Color(1.0f, 0.86f, 0.38f);
+                GUI.Label(new Rect(statBoxR.x + 8f, statBoxR.y + 8f * uiScale, statBoxR.width - 16f, 26f * uiScale),
+                    L("★ THẦN BINH ĐỈNH PHONG +15 (+135% CHỈ SỐ CƯỜNG HÓA)", "★ SUPREME +15 FORGED (+135% ENHANCE BONUS)"), _titleStyle);
+                _badgeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.4f * uiScale));
+                GUI.color = new Color(0.88f, 0.94f, 0.98f);
+                GUI.Label(new Rect(statBoxR.x + 8f, statBoxR.y + 36f * uiScale, statBoxR.width - 16f, 28f * uiScale),
+                    RedLootInventory.GetItemStatSummary(selItem), _badgeStyle);
+            }
+            else
+            {
+                int nextLv = curEnh + 1;
+                RedLootInventory.GetItemStatBonusAtEnhance(selItem, nextLv, out float nAtk, out float nArm, out float nHp, out float nEn, out float nCc, out float nCd);
+                string previewLine = BuildEnhancePreviewLine(cAtk, cArm, cHp, cEn, cCc, cCd, nAtk, nArm, nHp, nEn, nCc, nCd);
+
+                _titleStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.6f * uiScale));
+                GUI.color = new Color(0.52f, 0.96f, 0.68f);
+                GUI.Label(new Rect(statBoxR.x + 8f, statBoxR.y + 8f * uiScale, statBoxR.width - 16f, 24f * uiScale), previewLine, _titleStyle);
+
+                bool nextIsMilestone = (nextLv == 5 || nextLv == 10 || nextLv == 15);
+                _badgeStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.8f * uiScale));
+                GUI.color = nextIsMilestone ? new Color(1.0f, 0.82f, 0.32f) : new Color(0.80f, 0.84f, 0.92f);
+                string subLine = nextIsMilestone
+                    ? L($"🔥 Đột phá Mốc +{nextLv}: Hệ số vọt lên +{RedLootInventory.GetEnhanceBonusPercent(nextLv)}% chỉ số!",
+                        $"🔥 Milestone +{nextLv}: Bonus jumps to +{RedLootInventory.GetEnhanceBonusPercent(nextLv)}% stats!")
+                    : L($"Hệ số cường hóa: +{RedLootInventory.GetEnhanceBonusPercent(curEnh)}%  ➔  +{RedLootInventory.GetEnhanceBonusPercent(nextLv)}%",
+                        $"Enhance Multiplier: +{RedLootInventory.GetEnhanceBonusPercent(curEnh)}%  ➔  +{RedLootInventory.GetEnhanceBonusPercent(nextLv)}%");
+                GUI.Label(new Rect(statBoxR.x + 8f, statBoxR.y + 36f * uiScale, statBoxR.width - 16f, 20f * uiScale), subLine, _badgeStyle);
+
+                GUI.color = new Color(0.68f, 0.84f, 0.74f);
+                _badgeStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(9.8f * uiScale));
+                GUI.Label(new Rect(statBoxR.x + 8f, statBoxR.y + 54f * uiScale, statBoxR.width - 16f, 16f * uiScale),
+                    L("🛡 Bảo hộ Lò Rèn: Thất bại giữ nguyên cấp, không bao giờ mất đồ", "🛡 Safe Forge: Failure keeps current level, item never breaks"), _badgeStyle);
+            }
+
+            // Nút Đập Búa Cường Hóa & Tỉ lệ + Giá Xu Vàng ở đáy bệ rèn
+            float btnH = 44f * uiScale;
+            float btnY = rightCol.yMax - btnH - 12f * uiScale;
+
+            if (curEnh < RedLootInventory.MaxEnhanceLevel)
+            {
+                int goldCost = RedLootInventory.GetEnhanceGoldCost(curEnh, selItem.rarity);
+                int ratePct = RedLootInventory.GetEnhanceSuccessPercent(curEnh);
+                bool canAfford = _stats != null && _stats.goldCoins >= goldCost;
+
+                Color rateCol = ratePct >= 85 ? new Color(0.46f, 0.96f, 0.62f)
+                              : ratePct >= 50 ? new Color(1.0f, 0.86f, 0.38f)
+                              : new Color(1.0f, 0.60f, 0.30f);
+                _titleStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.8f * uiScale));
+                GUI.color = rateCol;
+                GUI.Label(new Rect(rx, btnY - 26f * uiScale, rw * 0.48f, 22f * uiScale),
+                    L($"Tỉ lệ: {ratePct}%", $"Success: {ratePct}%"), _titleStyle);
+
+                GUI.color = canAfford ? new Color(1.0f, 0.88f, 0.42f) : new Color(1.0f, 0.44f, 0.40f);
+                GUI.Label(new Rect(rx + rw * 0.48f, btnY - 26f * uiScale, rw * 0.52f, 22f * uiScale),
+                    L($"Chi phí: {goldCost:N0} Vàng", $"Cost: {goldCost:N0} Gold"), _titleStyle);
+
+                Rect forgeBtnR = new Rect(rx + rw * 0.06f, btnY, rw * 0.88f, btnH);
+                string uidToEnh = selItem.uid;
+                DrawForgedQuickSellBtn(
+                    forgeBtnR,
+                    L($"⚒ CƯỜNG HÓA LÊN +{curEnh + 1}", $"⚒ ENHANCE TO +{curEnh + 1}"),
+                    canAfford ? L($"Tiêu hao {goldCost:N0} Xu Vàng • Tỉ lệ {ratePct}%", $"Spend {goldCost:N0} Gold • {ratePct}% Chance") : L($"Thiếu Xu Vàng ({goldCost:N0}G)", $"Need {goldCost:N0} Gold"),
+                    canAfford,
+                    _forgedBronzeBtnTex,
+                    new Color(0.96f, 0.68f, 0.28f, 0.96f),
+                    uiScale,
+                    () =>
+                    {
+                        if (_stats != null && RedLootInventory.TryEnhanceItem(uidToEnh, _stats, out bool upOk, out string msg))
+                        {
+                            _forgePulseTimer = 1f;
+                            _lastForgeSuccess = upOk;
+                            ShowToast(msg, upOk ? new Color(1.0f, 0.86f, 0.34f) : new Color(0.96f, 0.56f, 0.36f), 3.6f);
+                        }
+                    });
+            }
+            else
+            {
+                Rect maxBtnR = new Rect(rx + rw * 0.08f, btnY, rw * 0.84f, btnH);
+                DrawForgedQuickSellBtn(maxBtnR, L("✦ ĐÃ ĐẠT CƯỜNG HÓA TỐI ĐA +15", "✦ MAX ENHANCEMENT +15 REACHED"), null, false, _forgedBronzeBtnTex, Color.gray, uiScale, null);
+            }
+        }
+
+        private string BuildEnhancePreviewLine(float cAtk, float cArm, float cHp, float cEn, float cCc, float cCd,
+            float nAtk, float nArm, float nHp, float nEn, float nCc, float nCd)
+        {
+            if (nAtk > 0f)
+                return L($"⚔ Công: +{Mathf.RoundToInt(cAtk):N0}  ➔  +{Mathf.RoundToInt(nAtk):N0} (+{Mathf.RoundToInt(nAtk - cAtk):N0})",
+                         $"⚔ ATK: +{Mathf.RoundToInt(cAtk):N0}  ➔  +{Mathf.RoundToInt(nAtk):N0} (+{Mathf.RoundToInt(nAtk - cAtk):N0})");
+            if (nArm > 0f)
+                return L($"🛡 Giáp: +{Mathf.RoundToInt(cArm):N0}  ➔  +{Mathf.RoundToInt(nArm):N0} (+{Mathf.RoundToInt(nArm - cArm):N0})",
+                         $"🛡 DEF: +{Mathf.RoundToInt(cArm):N0}  ➔  +{Mathf.RoundToInt(nArm):N0} (+{Mathf.RoundToInt(nArm - cArm):N0})");
+            if (nHp > 0f)
+                return $"❤ HP: +{Mathf.RoundToInt(cHp):N0}  ➔  +{Mathf.RoundToInt(nHp):N0} (+{Mathf.RoundToInt(nHp - cHp):N0})";
+            if (nEn > 0f)
+                return L($"⚡ Nội Năng: +{Mathf.RoundToInt(cEn):N0}  ➔  +{Mathf.RoundToInt(nEn):N0} (+{Mathf.RoundToInt(nEn - cEn):N0})",
+                         $"⚡ Energy: +{Mathf.RoundToInt(cEn):N0}  ➔  +{Mathf.RoundToInt(nEn):N0} (+{Mathf.RoundToInt(nEn - cEn):N0})");
+            return L($"✦ Chí Mạng: +{Mathf.RoundToInt(cCc * 100f)}%/{Mathf.RoundToInt(cCd * 100f)}%  ➔  +{Mathf.RoundToInt(nCc * 100f)}%/{Mathf.RoundToInt(nCd * 100f)}%",
+                     $"✦ CRIT/CDMG: +{Mathf.RoundToInt(cCc * 100f)}%/{Mathf.RoundToInt(cCd * 100f)}%  ➔  +{Mathf.RoundToInt(nCc * 100f)}%/{Mathf.RoundToInt(nCd * 100f)}%");
         }
 
         private void DrawBlacksmithUpgradeTab(Rect viewRect, float uiScale)
@@ -1650,7 +2171,7 @@ namespace Shaderwing
             {
                 _titleStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(14f * uiScale));
                 GUI.color = new Color(0.78f, 0.78f, 0.86f);
-                GUI.Label(viewRect, L("Bạn chưa có Trang Bị Đỏ nào.\nHãy chuyển sang tab '⚒ Chế Tạo' hoặc săn Boss Rồng để sở hữu!", "No Mythic Gear yet.\nSwitch to '⚒ Craft' or hunt Bosses!"), _titleStyle);
+                GUI.Label(viewRect, L("Bạn chưa có Trang Bị nào.\nHãy chuyển sang tab '🔥 Chế Tạo Đồ Đỏ' hoặc săn Boss Rồng để sở hữu!", "No Gear yet.\nSwitch to '🔥 Craft' or hunt Bosses!"), _titleStyle);
                 return;
             }
 
@@ -1669,7 +2190,7 @@ namespace Shaderwing
                 bool canUp = dCost > 0 && _stats != null && RedLootInventory.RedDiamondCount >= dCost && _stats.goldCoins >= gCost;
 
                 string eqBadge = eq ? L(" [ĐANG MẶC]", " [EQUIPPED]") : "";
-                string title = $"{RedLootInventory.GetItemName(it.kind, it.rarity, it.styleVariant)} ★{it.stars}/5{eqBadge}";
+                string title = $"{RedLootInventory.GetItemDisplayName(it)} ★{it.stars}/5{eqBadge}";
                 string desc = RedLootInventory.GetItemStatSummary(it);
                 string btnTxt = dCost > 0 ? $"★ +1 ({dCost} {L("Châu", "Orbs")} / {gCost:N0}G)" : "MAX ★5";
 
@@ -1678,8 +2199,8 @@ namespace Shaderwing
                 {
                     if (_stats != null && RedLootInventory.TryUpgradeItemStar(uidCopy, _stats))
                     {
-                        ShowToast(L($"Đột phá thành công {RedLootInventory.GetItemName(it.kind, it.rarity, it.styleVariant)} lên ★{it.stars}!",
-                            $"Upgraded {RedLootInventory.GetItemName(it.kind, it.rarity, it.styleVariant)} to ★{it.stars}!"), new Color(1.0f, 0.82f, 0.30f));
+                        ShowToast(L($"Đột phá thành công {RedLootInventory.GetItemDisplayName(it)} lên ★{it.stars}!",
+                            $"Upgraded {RedLootInventory.GetItemDisplayName(it)} to ★{it.stars}!"), new Color(1.0f, 0.82f, 0.30f));
                     }
                 }, RedLootInventory.GetIcon(it.kind, it.rarity, it.styleVariant));
             }
@@ -1699,8 +2220,8 @@ namespace Shaderwing
                 RedItemKind.CrimsonDragonBoots,
                 RedItemKind.CrimsonDragonWings
             };
-            int[] goldCosts = { 25000, 25000, 25000, 22000, 18000, 18000, 30000 };
-            int[] redCosts = { 2, 2, 2, 2, 1, 1, 3 };
+            int[] goldCosts = { 45000, 45000, 45000, 40000, 36000, 36000, 52000 };
+            int[] redCosts = { 3, 3, 3, 2, 2, 2, 4 };
 
             float rowH = 68f * uiScale;
             float gap = 7f * uiScale;
@@ -1728,6 +2249,8 @@ namespace Shaderwing
                     RedLootInventory.AddRedDiamonds(-dCost);
                     var crafted = RedLootInventory.AddEquipment(kind);
                     _stats.unreadWardrobeItems++;
+                    _stats.SaveUpgrades();
+                    RedLootInventory.PlayEnhanceSuccessSfx();
                     ShowToast(L($"Rèn thành công: {RedLootInventory.GetItemName(crafted.kind, crafted.rarity, crafted.styleVariant)} ({RedLootInventory.GetItemStatSummary(crafted)})!",
                         $"Forged: {RedLootInventory.GetItemName(crafted.kind, crafted.rarity, crafted.styleVariant)}!"), new Color(1.0f, 0.72f, 0.28f), 4.2f);
                 }, RedLootInventory.GetIcon(kind));
@@ -1738,10 +2261,17 @@ namespace Shaderwing
 
         private void DrawTabButton(Rect r, string label, bool selected, float uiScale, Action onClick)
         {
-            DrawBox(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), selected ? new Color(1.0f, 0.82f, 0.28f, 0.96f) : new Color(0.45f, 0.48f, 0.65f, 0.45f));
-            DrawBox(r, selected ? new Color(0.32f, 0.16f, 0.42f, 0.96f) : new Color(0.11f, 0.12f, 0.24f, 0.90f));
-            _btnStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13f * uiScale));
-            GUI.color = selected ? new Color(1.0f, 0.94f, 0.72f) : new Color(0.76f, 0.80f, 0.92f);
+            DrawBox(new Rect(r.x - 1.4f, r.y - 1.4f, r.width + 2.8f, r.height + 2.8f),
+                selected ? new Color(0.96f, 0.68f, 0.26f, 0.96f) : new Color(0.36f, 0.30f, 0.26f, 0.55f));
+            GUI.color = Color.white;
+            GUI.DrawTexture(r, selected ? _forgedBronzeBtnTex : _forgedSteelRowTex, ScaleMode.StretchToFill, true);
+            if (selected)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.16f);
+                GUI.DrawTexture(new Rect(r.x + 8f, r.y + 2f, r.width - 16f, 1.2f), Texture2D.whiteTexture);
+            }
+            _btnStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(12.6f * uiScale));
+            GUI.color = selected ? new Color(1.0f, 0.96f, 0.84f) : new Color(0.76f, 0.76f, 0.82f);
             GUI.Label(r, label, _btnStyle);
             GUI.color = new Color(1f, 1f, 1f, 0f);
             if (GUI.Button(r, "")) onClick?.Invoke();
@@ -1753,35 +2283,47 @@ namespace Shaderwing
         {
             float y = index * (rowH + gap);
             Rect r = new Rect(0f, y, width, rowH);
-            DrawBox(new Rect(r.x, r.y, r.width, r.height), new Color(0.13f, 0.15f, 0.28f, 0.92f));
+            DrawBox(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), new Color(0.42f, 0.32f, 0.22f, 0.50f));
+            GUI.color = Color.white;
+            GUI.DrawTexture(r, _forgedSteelRowTex, ScaleMode.StretchToFill, true);
 
             float leftPad = 10f * uiScale;
             if (icon != null)
             {
                 float icoSize = rowH - 14f * uiScale;
                 Rect icoRect = new Rect(leftPad, r.y + 7f * uiScale, icoSize, icoSize);
-                DrawBox(icoRect, new Color(0.08f, 0.08f, 0.16f, 0.90f));
+                DrawBox(new Rect(icoRect.x - 1f, icoRect.y - 1f, icoSize + 2f, icoSize + 2f), new Color(0.68f, 0.44f, 0.22f, 0.72f));
+                DrawBox(icoRect, new Color(0.06f, 0.06f, 0.09f, 0.95f));
                 GUI.color = Color.white;
                 GUI.DrawTexture(new Rect(icoRect.x + 2f, icoRect.y + 2f, icoRect.width - 4f, icoRect.height - 4f), icon, ScaleMode.ScaleToFit, true);
                 leftPad += icoSize + 10f * uiScale;
             }
 
-            float btnW = 158f * uiScale;
+            float btnW = 164f * uiScale;
             float btnH = rowH - 20f * uiScale;
             float textW = width - leftPad - btnW - 18f * uiScale;
 
             _labelStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(13f * uiScale));
-            GUI.color = new Color(1.0f, 0.90f, 0.56f);
+            GUI.color = new Color(0.98f, 0.84f, 0.50f);
             GUI.Label(new Rect(leftPad, r.y + 6f * uiScale, textW, 24f * uiScale), title, _labelStyle);
 
             _labelStyle.fontSize = Mathf.Max(9, Mathf.RoundToInt(10.8f * uiScale));
-            GUI.color = new Color(0.80f, 0.86f, 0.96f);
+            GUI.color = new Color(0.82f, 0.84f, 0.90f);
             GUI.Label(new Rect(leftPad, r.y + 30f * uiScale, textW, rowH - 34f * uiScale), desc, _labelStyle);
 
             Rect bRect = new Rect(width - btnW - 10f * uiScale, r.y + 10f * uiScale, btnW, btnH);
-            DrawBox(bRect, interactable ? new Color(0.92f, 0.64f, 0.16f, 0.96f) : new Color(0.24f, 0.24f, 0.30f, 0.86f));
-            _btnStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.8f * uiScale));
-            GUI.color = interactable ? new Color(0.12f, 0.06f, 0.02f) : new Color(0.62f, 0.64f, 0.72f);
+            if (interactable)
+            {
+                DrawBox(new Rect(bRect.x - 1.2f, bRect.y - 1.2f, bRect.width + 2.4f, bRect.height + 2.4f), new Color(0.96f, 0.68f, 0.28f, 0.92f));
+                GUI.color = Color.white;
+                GUI.DrawTexture(bRect, _forgedBronzeBtnTex, ScaleMode.StretchToFill, true);
+            }
+            else
+            {
+                DrawBox(bRect, new Color(0.18f, 0.18f, 0.22f, 0.88f));
+            }
+            _btnStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(11.6f * uiScale));
+            GUI.color = interactable ? new Color(1.0f, 0.96f, 0.86f) : new Color(0.56f, 0.58f, 0.64f);
             GUI.Label(bRect, actionText, _btnStyle);
 
             if (interactable)

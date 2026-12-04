@@ -25,6 +25,25 @@ Shader "Shaderwing/VoxelWorldLit"
             "Queue" = "Geometry"
         }
 
+        HLSLINCLUDE
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+        CBUFFER_START(UnityPerMaterial)
+            half4 _BaseColor;
+            half4 _EmissionColor;
+            half _Smoothness;
+            half _GrainStrength;
+            float _GrainScale;
+            half _BumpStrength;
+            half _EdgeDarken;
+            float _GridScale;
+            half _RimStrength;
+            float _MaterialStyle;
+            float _IsWater;
+            float _WaterWaveSpeed;
+        CBUFFER_END
+        ENDHLSL
+
         Pass
         {
             Name "ForwardLit"
@@ -39,23 +58,7 @@ Shader "Shaderwing/VoxelWorldLit"
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fog
 
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
-
-            CBUFFER_START(UnityPerMaterial)
-                half4 _BaseColor;
-                half4 _EmissionColor;
-                half _Smoothness;
-                half _GrainStrength;
-                float _GrainScale;
-                half _BumpStrength;
-                half _EdgeDarken;
-                float _GridScale;
-                half _RimStrength;
-                float _MaterialStyle;
-                float _IsWater;
-                float _WaterWaveSpeed;
-            CBUFFER_END
 
             struct Attributes
             {
@@ -105,7 +108,7 @@ Shader "Shaderwing/VoxelWorldLit"
                 return lerp(nxy0, nxy1, f.z);
             }
 
-            float EvalSurfaceHeight(float3 posWS, float style, float scale)
+            float EvalSurfaceHeight(float3 posWS, float style, float scale, bool detailOctave)
             {
                 float3 p = posWS * scale;
                 if (style > 1.5 && style < 2.5)
@@ -113,6 +116,7 @@ Shader "Shaderwing/VoxelWorldLit"
                     // Gỗ / Thân cây: thớ vân dọc kéo giãn
                     float3 wp = float3(p.x * 2.1, p.y * 0.42, p.z * 2.1);
                     float n1 = SmoothNoise3D(wp);
+                    if (!detailOctave) return n1;
                     float n2 = SmoothNoise3D(wp * 2.6 + 11.7);
                     return n1 * 0.68 + n2 * 0.32;
                 }
@@ -120,6 +124,7 @@ Shader "Shaderwing/VoxelWorldLit"
                 {
                     // Cỏ / Lá hữu cơ: hạt lá dày đan xen
                     float n1 = SmoothNoise3D(p * 1.45);
+                    if (!detailOctave) return n1;
                     float n2 = SmoothNoise3D(p * 3.2 + 5.4);
                     return n1 * 0.58 + n2 * 0.42;
                 }
@@ -127,6 +132,7 @@ Shader "Shaderwing/VoxelWorldLit"
                 {
                     // Tuyết / Tinh thể: gợn mềm + hạt mịn
                     float n1 = SmoothNoise3D(p * 0.75);
+                    if (!detailOctave) return n1;
                     float n2 = SmoothNoise3D(p * 2.4 + 9.1);
                     return n1 * 0.72 + n2 * 0.28;
                 }
@@ -135,8 +141,9 @@ Shader "Shaderwing/VoxelWorldLit"
                     // Đá / Đất / Địa tầng: vân lớp ngang + sỏi gồ ghề
                     float3 sp = float3(p.x * 0.85, p.y * 1.65, p.z * 0.85);
                     float n1 = SmoothNoise3D(sp);
-                    float n2 = SmoothNoise3D(p * 2.4 + 19.3);
                     float strata = sin(posWS.y * 2.6 + n1 * 3.8) * 0.5 + 0.5;
+                    if (!detailOctave) return n1 * 0.78 + strata * 0.22;
+                    float n2 = SmoothNoise3D(p * 2.4 + 19.3);
                     return n1 * 0.52 + n2 * 0.30 + strata * 0.18;
                 }
             }
@@ -159,7 +166,9 @@ Shader "Shaderwing/VoxelWorldLit"
                 float3 posWS = IN.positionWS;
                 float3 geomNormal = normalize(IN.normalWS);
                 float3 normalWS = geomNormal;
-                float3 viewDirWS = normalize(GetWorldSpaceViewDir(posWS));
+                float3 rawViewVec = GetWorldSpaceViewDir(posWS);
+                float viewDistSq = dot(rawViewVec, rawViewVec);
+                float3 viewDirWS = rawViewVec * rsqrt(max(0.0001, viewDistSq));
 
                 half3 albedo = _BaseColor.rgb;
                 half smoothness = _Smoothness;
@@ -170,7 +179,9 @@ Shader "Shaderwing/VoxelWorldLit"
                     float t = _Time.y * _WaterWaveSpeed;
                     float w1 = sin(posWS.x * 0.95 + t) * cos(posWS.z * 0.85 - t * 0.75);
                     float w2 = sin((posWS.x * 1.4 - posWS.z * 1.1) - t * 1.35) * 0.55;
-                    float w3 = (SmoothNoise3D(float3(posWS.x * 1.8 + t * 0.6, t * 0.4, posWS.z * 1.8 - t * 0.5)) - 0.5) * 0.7;
+                    float w3 = viewDistSq < 8100.0
+                        ? (SmoothNoise3D(float3(posWS.x * 1.8 + t * 0.6, t * 0.4, posWS.z * 1.8 - t * 0.5)) - 0.5) * 0.7
+                        : 0.0;
                     float3 rippleN = normalize(normalWS + float3((w1 + w2 + w3) * 0.16, 0.0, (w1 - w2 - w3) * 0.16));
                     normalWS = rippleN;
 
@@ -184,20 +195,22 @@ Shader "Shaderwing/VoxelWorldLit"
                 }
                 else if (_MaterialStyle < 3.5)
                 {
-                    float hCenter = EvalSurfaceHeight(posWS, _MaterialStyle, _GrainScale);
+                    // LOD theo khoảng cách: giữ 100% chi tiết bump nổi khối ở tầm gần (< 52m), cắt 67%-80% phép tính băm 3D ở xa!
+                    bool useDetailOctave = viewDistSq < 13225.0; // 115m
+                    float hCenter = EvalSurfaceHeight(posWS, _MaterialStyle, _GrainScale, useDetailOctave);
                     float macroVar = SmoothNoise3D(posWS * 0.065 + 31.7);
 
-                    // Procedural World-Space Bump Mapping (bẻ cong pháp tuyến 3D để bề mặt có độ nhám & nổi khối thật!)
-                    if (_BumpStrength > 0.005)
+                    // Procedural World-Space Bump Mapping (chỉ tính gradient vi phân trong bán kính 54m quanh camera)
+                    if (_BumpStrength > 0.005 && viewDistSq < 2916.0)
                     {
+                        float bumpFade = 1.0 - smoothstep(1444.0, 2916.0, viewDistSq); // Mượt dần từ 38m -> 54m
                         float eps = 0.09;
-                        float hx = EvalSurfaceHeight(posWS + float3(eps, 0, 0), _MaterialStyle, _GrainScale);
-                        float hy = EvalSurfaceHeight(posWS + float3(0, eps, 0), _MaterialStyle, _GrainScale);
-                        float hz = EvalSurfaceHeight(posWS + float3(0, 0, eps), _MaterialStyle, _GrainScale);
+                        float hx = EvalSurfaceHeight(posWS + float3(eps, 0, 0), _MaterialStyle, _GrainScale, true);
+                        float hy = EvalSurfaceHeight(posWS + float3(0, eps, 0), _MaterialStyle, _GrainScale, true);
+                        float hz = EvalSurfaceHeight(posWS + float3(0, 0, eps), _MaterialStyle, _GrainScale, true);
                         float3 grad = float3(hx - hCenter, hy - hCenter, hz - hCenter) / eps;
-                        // Chiếu gradient lên mặt phẳng tiếp tuyến của bề mặt
                         grad -= geomNormal * dot(grad, geomNormal);
-                        normalWS = normalize(geomNormal - grad * (_BumpStrength * 0.34));
+                        normalWS = normalize(geomNormal - grad * (_BumpStrength * 0.34 * bumpFade));
                     }
 
                     // Biến thiên sắc độ tự nhiên theo mảng địa hình lớn + vân bề mặt chi tiết (hết màu phẳng đồ chơi!)
@@ -279,12 +292,15 @@ Shader "Shaderwing/VoxelWorldLit"
 
                 half3 additionalDiffuse = half3(0, 0, 0);
                 #ifdef _ADDITIONAL_LIGHTS
-                    uint pixelLightCount = GetAdditionalLightsCount();
-                    for (uint li = 0u; li < pixelLightCount; ++li)
+                    if (viewDistSq < 19600.0)
                     {
-                        Light addLight = GetAdditionalLight(li, posWS);
-                        half addNdotL = saturate(dot(normalWS, addLight.direction));
-                        additionalDiffuse += addLight.color * (addNdotL * addLight.distanceAttenuation * addLight.shadowAttenuation);
+                        uint pixelLightCount = GetAdditionalLightsCount();
+                        for (uint li = 0u; li < pixelLightCount; ++li)
+                        {
+                            Light addLight = GetAdditionalLight(li, posWS);
+                            half addNdotL = saturate(dot(normalWS, addLight.direction));
+                            additionalDiffuse += addLight.color * (addNdotL * addLight.distanceAttenuation * addLight.shadowAttenuation);
+                        }
                     }
                 #endif
 

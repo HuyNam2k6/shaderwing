@@ -43,6 +43,7 @@ namespace Shaderwing
         public GearRarity rarity;  // Red (0), Green (1), Blue (2), Purple (3), Orange (4)
         public int styleVariant;   // 0 = Kiểu dáng 1, 1 = Kiểu dáng 2 (10 bộ trang phục khác biệt theo 5 bậc màu!)
         public int stars;          // 0..5 (Đột phá sao bằng Kim Cương Đỏ)
+        public int enhanceLevel;   // 0..15 (Cường hóa bằng Xu Vàng — tương thích ngược 100% JSON save cũ!)
         public bool isTradeable = true;
 
         // Chỉ số Random cao/thấp cho từng món Đồ Đỏ (auto cao vượt trội đồ thường!)
@@ -76,11 +77,26 @@ namespace Shaderwing
     public static class RedLootInventory
     {
         public const int MaxItemStars = 5;
+        public const int MaxEnhanceLevel = 15;
         public const int MaxBreakthroughRealm = 10;
         public const int MaxInventoryCapacity = 120;
 
+        private static readonly int[] EnhanceBaseGoldCosts =
+        {
+            400, 650, 1000, 1500, 2300,
+            3500, 5200, 7600, 11000, 15500,
+            22000, 31000, 43000, 58000, 78000
+        };
+
+        private static readonly float[] EnhanceSuccessRates =
+        {
+            1.00f, 1.00f, 0.95f, 0.90f, 0.85f, // +1..+5: 100% -> 85%
+            0.76f, 0.68f, 0.60f, 0.52f, 0.45f, // +6..+10: 76% -> 45%
+            0.38f, 0.32f, 0.27f, 0.23f, 0.20f  // +11..+15: 38% -> 20%
+        };
+
         private const string PrefInventoryJson = "Shaderwing_RedLootInv_v1";
-        private const string PrefRestoreAndGrantVoxel5 = "Shaderwing_RestoreDragonAndAdd5Voxel_v4";
+        private const string PrefStarterVoxelGreen = "Shaderwing_StarterVoxelGreen_v1";
 
         [Serializable]
         private class SavePayload
@@ -102,13 +118,72 @@ namespace Shaderwing
         private static readonly Dictionary<string, Texture2D> _iconCache = new Dictionary<string, Texture2D>();
         private static readonly Dictionary<string, Texture2D> _rarityIconCache = new Dictionary<string, Texture2D>();
 
+        private static bool _sfxResolved;
+        private static Action _sfxEnhanceSuccess;
+        private static Action _sfxEnhanceFail;
+        private static Action _sfxUiClick;
+
+        public static int ChangeVersion { get; private set; }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            _loaded = false;
+            _data = new SavePayload();
+            _iconCache.Clear();
+            _rarityIconCache.Clear();
+            _sfxResolved = false;
+            _sfxEnhanceSuccess = null;
+            _sfxEnhanceFail = null;
+            _sfxUiClick = null;
+            ChangeVersion = 0;
+        }
+
+        private static void EnsureSfxDelegates()
+        {
+            if (_sfxResolved) return;
+            _sfxResolved = true;
+            try
+            {
+                var t = typeof(ProceduralSfxManager);
+                var mOk = t.GetMethod("PlayEnhanceSuccess", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                if (mOk != null) _sfxEnhanceSuccess = (Action)Delegate.CreateDelegate(typeof(Action), mOk, false);
+                var mFail = t.GetMethod("PlayEnhanceFail", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                if (mFail != null) _sfxEnhanceFail = (Action)Delegate.CreateDelegate(typeof(Action), mFail, false);
+                var mClick = t.GetMethod("PlayUiClick", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                if (mClick != null) _sfxUiClick = (Action)Delegate.CreateDelegate(typeof(Action), mClick, false);
+            }
+            catch { }
+        }
+
+        public static void PlayEnhanceSuccessSfx()
+        {
+            EnsureSfxDelegates();
+            if (_sfxEnhanceSuccess != null) _sfxEnhanceSuccess();
+            else ProceduralSfxManager.PlayRedLootDrop();
+        }
+
+        public static void PlayEnhanceFailSfx()
+        {
+            EnsureSfxDelegates();
+            if (_sfxEnhanceFail != null) _sfxEnhanceFail();
+            else ProceduralSfxManager.PlayPunchImpact(false);
+        }
+
+        public static void PlayUiClickSfx()
+        {
+            EnsureSfxDelegates();
+            if (_sfxUiClick != null) _sfxUiClick();
+            else ProceduralSfxManager.PlayCritHit();
+        }
+
         public static int RedDiamondCount { get { EnsureLoaded(); return _data.redDiamondCount; } }
         public static int BreakthroughRealm { get { EnsureLoaded(); return _data.breakthroughRealm; } }
         public static List<RedItemInstance> Items { get { EnsureLoaded(); return _data.items; } }
 
-        // Hệ số nhân tổng sức mạnh từ Đột Phá Cảnh Giới (tăng dame mạnh để săn Boss Rồng 1,000,000 HP!)
-        public static float RealmAttackMultiplier { get { EnsureLoaded(); return 1f + _data.breakthroughRealm * 0.48f; } }
-        public static float RealmHpArmorMultiplier { get { EnsureLoaded(); return 1f + _data.breakthroughRealm * 0.35f; } }
+        // Hệ số nhân tổng sức mạnh từ Đột Phá Cảnh Giới (mỗi bậc +22% Công, +18% HP/Giáp mượt mà)
+        public static float RealmAttackMultiplier { get { EnsureLoaded(); return 1f + _data.breakthroughRealm * 0.22f; } }
+        public static float RealmHpArmorMultiplier { get { EnsureLoaded(); return 1f + _data.breakthroughRealm * 0.18f; } }
 
         public static readonly string[] RealmNamesVi =
         {
@@ -150,55 +225,48 @@ namespace Shaderwing
                 }
             }
 
-            // Tự động roll chỉ số random chuẩn cho những món Đồ Đỏ cũ chưa có chỉ số random
+            // Tự động roll chỉ số random chuẩn cho những món Đồ Đỏ cũ chưa có chỉ số random & chuẩn hóa cấp sao/cường hóa
             bool anyMigrated = false;
             for (int i = 0; i < _data.items.Count; i++)
             {
-                if (RollStatsIfMissing(_data.items[i]))
+                var cur = _data.items[i];
+                if (cur == null) continue;
+                int clampedStars = Mathf.Clamp(cur.stars, 0, MaxItemStars);
+                int clampedEnh = Mathf.Clamp(cur.enhanceLevel, 0, MaxEnhanceLevel);
+                if (clampedStars != cur.stars || clampedEnh != cur.enhanceLevel)
+                {
+                    cur.stars = clampedStars;
+                    cur.enhanceLevel = clampedEnh;
+                    anyMigrated = true;
+                }
+                if (RollStatsIfMissing(cur))
                     anyMigrated = true;
             }
             if (anyMigrated) Save();
 
             // Khôi phục Bộ Giáp Rồng Đỏ gốc & cấp sẵn 5 Bộ Trang Phục Voxel Mới vào kho đồ (chạy 1 lần)
             RestoreDragonSetAndGrantVoxelOutfitsOnce();
+            ChangeVersion++;
         }
 
         private static void RestoreDragonSetAndGrantVoxelOutfitsOnce()
         {
-            if (PlayerPrefs.GetInt(PrefRestoreAndGrantVoxel5, 0) == 1) return;
-            PlayerPrefs.SetInt(PrefRestoreAndGrantVoxel5, 1);
+            if (PlayerPrefs.GetInt(PrefStarterVoxelGreen, 0) == 1) return;
+            PlayerPrefs.SetInt(PrefStarterVoxelGreen, 1);
 
-            // 1. Khôi phục Bộ Giáp Rồng Đỏ gốc (styleVariant = 0) nếu kho chưa có
-            bool hasRedArmor = false, hasRedPants = false, hasRedBoots = false;
-            for (int i = 0; i < _data.items.Count; i++)
+            // Tân thủ khởi đầu: tặng duy nhất 1 Bộ Trang Phục Voxel Xanh Lá (Áo + Quần + Giày) nếu kho trống
+            // để người chơi trải nghiệm Tủ Đồ Voxel mà không phá hỏng mạch cày đồ Xanh -> Tím -> Cam -> Đỏ!
+            if (_data.items.Count == 0)
             {
-                var it = _data.items[i];
-                if (it == null || it.rarity != GearRarity.Red || it.styleVariant != 0) continue;
-                if (it.kind == RedItemKind.CrimsonDragonArmor) hasRedArmor = true;
-                else if (it.kind == RedItemKind.CrimsonDragonPants) hasRedPants = true;
-                else if (it.kind == RedItemKind.CrimsonDragonBoots) hasRedBoots = true;
+                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonArmor, GearRarity.Green, 1);
+                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonPants, GearRarity.Green, 1);
+                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonBoots, GearRarity.Green, 1);
+                Save();
             }
-            if (!hasRedArmor) AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonArmor, GearRarity.Red, 0);
-            if (!hasRedPants) AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonPants, GearRarity.Red, 0);
-            if (!hasRedBoots) AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonBoots, GearRarity.Red, 0);
-
-            // 2. Cấp sẵn trọn 5 Bộ Trang Phục Voxel Mới (styleVariant = 1: Áo + Quần + Giày cho cả 5 bậc màu = 15 món)
-            GearRarity[] rarities =
+            else
             {
-                GearRarity.Green,
-                GearRarity.Blue,
-                GearRarity.Purple,
-                GearRarity.Orange,
-                GearRarity.Red
-            };
-            for (int r = 0; r < rarities.Length; r++)
-            {
-                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonArmor, rarities[r], 1);
-                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonPants, rarities[r], 1);
-                AddEquipmentInternalNoSave(RedItemKind.CrimsonDragonBoots, rarities[r], 1);
+                PlayerPrefs.Save();
             }
-
-            Save();
         }
 
         private static RedItemInstance AddEquipmentInternalNoSave(RedItemKind kind, GearRarity rarity, int styleVariant)
@@ -225,10 +293,10 @@ namespace Shaderwing
                 case RedItemKind.CrimsonDragonBlade:
                 case RedItemKind.CrimsonDragonGauntlets:
                 case RedItemKind.CrimsonDragonOrb:
-                    if (item.rolledAtk < 7000 || item.rolledAtk > 10000)
+                    if (item.rolledAtk < 360 || item.rolledAtk > 480)
                     {
-                        item.rolledAtk = UnityEngine.Random.Range(7000, 10001);
-                        item.rolledCritChancePct = UnityEngine.Random.Range(5, 11);
+                        item.rolledAtk = UnityEngine.Random.Range(360, 481);
+                        item.rolledCritChancePct = UnityEngine.Random.Range(8, 13);
                         item.rolledArmor = 0;
                         item.rolledHp = 0;
                         item.rolledEnergy = 0;
@@ -238,9 +306,9 @@ namespace Shaderwing
                     return false;
 
                 case RedItemKind.CrimsonDragonArmor:
-                    if (item.rolledArmor < 6000 || item.rolledArmor > 15000)
+                    if (item.rolledArmor < 320 || item.rolledArmor > 440)
                     {
-                        item.rolledArmor = UnityEngine.Random.Range(6000, 15001);
+                        item.rolledArmor = UnityEngine.Random.Range(320, 441);
                         item.rolledAtk = 0;
                         item.rolledHp = 0;
                         item.rolledEnergy = 0;
@@ -251,9 +319,9 @@ namespace Shaderwing
                     return false;
 
                 case RedItemKind.CrimsonDragonPants:
-                    if (item.rolledHp < 50000 || item.rolledHp > 70000)
+                    if (item.rolledHp < 1600 || item.rolledHp > 2200)
                     {
-                        item.rolledHp = UnityEngine.Random.Range(50000, 70001);
+                        item.rolledHp = UnityEngine.Random.Range(1600, 2201);
                         item.rolledAtk = 0;
                         item.rolledArmor = 0;
                         item.rolledEnergy = 0;
@@ -264,9 +332,9 @@ namespace Shaderwing
                     return false;
 
                 case RedItemKind.CrimsonDragonBoots:
-                    if (item.rolledEnergy < 50000 || item.rolledEnergy > 70000)
+                    if (item.rolledEnergy < 280 || item.rolledEnergy > 400)
                     {
-                        item.rolledEnergy = UnityEngine.Random.Range(50000, 70001);
+                        item.rolledEnergy = UnityEngine.Random.Range(280, 401);
                         item.rolledAtk = 0;
                         item.rolledArmor = 0;
                         item.rolledHp = 0;
@@ -277,10 +345,10 @@ namespace Shaderwing
                     return false;
 
                 case RedItemKind.CrimsonDragonWings:
-                    if (item.rolledCritChancePct < 10 || item.rolledCritChancePct > 20 || item.rolledCritDamagePct < 50 || item.rolledCritDamagePct > 70)
+                    if (item.rolledCritChancePct < 10 || item.rolledCritChancePct > 18 || item.rolledCritDamagePct < 40 || item.rolledCritDamagePct > 65)
                     {
-                        item.rolledCritChancePct = UnityEngine.Random.Range(10, 21);
-                        item.rolledCritDamagePct = UnityEngine.Random.Range(50, 71);
+                        item.rolledCritChancePct = UnityEngine.Random.Range(10, 19);
+                        item.rolledCritDamagePct = UnityEngine.Random.Range(40, 66);
                         item.rolledAtk = 0;
                         item.rolledArmor = 0;
                         item.rolledHp = 0;
@@ -297,6 +365,7 @@ namespace Shaderwing
         public static void Save()
         {
             EnsureLoaded();
+            ChangeVersion++;
             try
             {
                 PlayerPrefs.SetString(PrefInventoryJson, JsonUtility.ToJson(_data));
@@ -562,10 +631,10 @@ namespace Shaderwing
                 case RedItemKind.CrimsonDragonBlade: return GameSettingsManager.L("Hệ Kiếm Thánh", "Blade Saint");
                 case RedItemKind.CrimsonDragonGauntlets: return GameSettingsManager.L("Hệ Tu La", "Asura");
                 case RedItemKind.CrimsonDragonOrb: return GameSettingsManager.L("Hệ Long Tộc", "Dragonkin");
-                case RedItemKind.CrimsonDragonArmor: return GameSettingsManager.L("6K–15K Giáp", "6K–15K DEF");
-                case RedItemKind.CrimsonDragonPants: return "50K–70K HP";
-                case RedItemKind.CrimsonDragonBoots: return GameSettingsManager.L("50K–70K NN", "50K–70K EN");
-                case RedItemKind.CrimsonDragonWings: return GameSettingsManager.L("10–20% CM", "10–20% CRIT");
+                case RedItemKind.CrimsonDragonArmor: return GameSettingsManager.L("320–440 Giáp", "320–440 DEF");
+                case RedItemKind.CrimsonDragonPants: return "1.6K–2.2K HP";
+                case RedItemKind.CrimsonDragonBoots: return GameSettingsManager.L("280–400 NN", "280–400 EN");
+                case RedItemKind.CrimsonDragonWings: return GameSettingsManager.L("10–18% CM", "10–18% CRIT");
                 default:
                     return GameSettingsManager.L("Đột Phá", "Breakthrough");
             }
@@ -641,11 +710,11 @@ namespace Shaderwing
         {
             return rarity switch
             {
-                GearRarity.Green => 0.06f,   // Xanh Lá: 6% của Đỏ (~vài trăm Công/Giáp, ~3k-4k HP/NN)
-                GearRarity.Blue => 0.12f,    // Xanh Dương: 12% của Đỏ (~1k Công/Giáp, ~6k-8k HP/NN)
-                GearRarity.Purple => 0.26f,  // Tím: 26% của Đỏ
-                GearRarity.Orange => 0.50f,  // Cam: đúng 1 nửa (50%) của Đỏ!
-                _ => 1.0f                    // Đỏ: 100% sức mạnh Thần Thoại
+                GearRarity.Green => 0.12f,   // Xanh Lá: 12% của Đỏ (~45-58 Công/Giáp, ~200-265 HP)
+                GearRarity.Blue => 0.24f,    // Xanh Dương: 24% của Đỏ (~85-115 Công/Giáp, ~385-530 HP)
+                GearRarity.Purple => 0.42f,  // Tím: 42% của Đỏ (~150-200 Công/Giáp, ~670-925 HP)
+                GearRarity.Orange => 0.68f,  // Cam: 68% của Đỏ (~245-325 Công/Giáp, ~1.1k-1.5k HP)
+                _ => 1.0f                    // Đỏ: 100% sức mạnh Thần Thoại (~360-480 Công/Giáp, ~1.6k-2.2k HP)
             };
         }
 
@@ -653,10 +722,10 @@ namespace Shaderwing
         {
             return rarity switch
             {
-                GearRarity.Green => 0.15f,
-                GearRarity.Blue => 0.25f,
-                GearRarity.Purple => 0.38f,
-                GearRarity.Orange => 0.50f,
+                GearRarity.Green => 0.25f,
+                GearRarity.Blue => 0.40f,
+                GearRarity.Purple => 0.58f,
+                GearRarity.Orange => 0.78f,
                 _ => 1.0f
             };
         }
@@ -676,7 +745,9 @@ namespace Shaderwing
         public static string GetItemDisplayName(RedItemInstance item)
         {
             if (item == null) return "";
-            return GetItemName(item.kind, item.rarity, item.styleVariant);
+            string baseName = GetItemName(item.kind, item.rarity, item.styleVariant);
+            int enh = Mathf.Clamp(item.enhanceLevel, 0, MaxEnhanceLevel);
+            return enh > 0 ? $"{baseName} +{enh}" : baseName;
         }
 
         public static RedItemInstance AddEquipment(RedItemKind kind, GearRarity rarity = GearRarity.Red, int styleVariant = -1)
@@ -766,7 +837,10 @@ namespace Shaderwing
             {
                 var boots = GetEquippedBoots();
                 if (boots == null) return 0.05f; // Giày thường khởi đầu: +5% Tốc chạy
-                return GetBootsBaseSpeedBonus(boots.rarity) + Mathf.Clamp(boots.stars, 0, MaxItemStars) * 0.04f;
+                int enhTier = Mathf.Clamp(boots.enhanceLevel, 0, MaxEnhanceLevel) / 5;
+                return GetBootsBaseSpeedBonus(boots.rarity)
+                    + Mathf.Clamp(boots.stars, 0, MaxItemStars) * 0.04f
+                    + enhTier * 0.01f;
             }
         }
 
@@ -799,13 +873,13 @@ namespace Shaderwing
             {
                 var eq = GetEquippedArmor();
                 if (eq != null) GetItemStatBonus(eq, out atk, out armor, out hp, out energy, out cc, out cd);
-                else { armor = 50f; }
+                else { armor = 38f; }
             }
             else if (slot == RedEquipSlot.Pants)
             {
                 var eq = GetEquippedPants();
                 if (eq != null) GetItemStatBonus(eq, out atk, out armor, out hp, out energy, out cc, out cd);
-                else { hp = 40f; }
+                else { hp = 60f; }
             }
             else if (slot == RedEquipSlot.Boots)
             {
@@ -892,37 +966,65 @@ namespace Shaderwing
             return true;
         }
 
+        /// <summary>
+        /// Hệ số % chỉ số cộng thêm từ cấp cường hóa (+1..+15).
+        /// Mỗi cấp tăng +6%, mốc đột phá +5 (+8%), +10 (+14%), +15 (+23%) tạo bước nhảy rõ rệt (tối đa +135% ở +15).
+        /// </summary>
+        public static float GetEnhanceBonusRatio(int enhanceLevel)
+        {
+            int lv = Mathf.Clamp(enhanceLevel, 0, MaxEnhanceLevel);
+            if (lv <= 0) return 0f;
+            float bonus = lv * 0.06f;
+            if (lv >= 5) bonus += 0.08f;
+            if (lv >= 10) bonus += 0.14f;
+            if (lv >= 15) bonus += 0.23f;
+            return bonus;
+        }
+
+        public static int GetEnhanceBonusPercent(int enhanceLevel)
+        {
+            return Mathf.RoundToInt(GetEnhanceBonusRatio(enhanceLevel) * 100f);
+        }
+
         public static void GetItemStatBonus(RedItemInstance item, out float atk, out float armor, out float hp, out float energy, out float critChance, out float critDmg)
+        {
+            GetItemStatBonusAtEnhance(item, item != null ? item.enhanceLevel : 0, out atk, out armor, out hp, out energy, out critChance, out critDmg);
+        }
+
+        public static void GetItemStatBonusAtEnhance(RedItemInstance item, int targetEnhanceLevel, out float atk, out float armor, out float hp, out float energy, out float critChance, out float critDmg)
         {
             atk = 0f; armor = 0f; hp = 0f; energy = 0f; critChance = 0f; critDmg = 0f;
             if (item == null) return;
             if (RollStatsIfMissing(item)) Save();
 
             int s = Mathf.Clamp(item.stars, 0, MaxItemStars);
+            int enh = Mathf.Clamp(targetEnhanceLevel, 0, MaxEnhanceLevel);
             float rarityScale = GetRarityStatScale(item.rarity);
             float critScale = GetRarityCritScale(item.rarity);
             float starMul = (1f + s * 0.15f) * rarityScale;
+            float enhMul = 1f + GetEnhanceBonusRatio(enh);
+            int enhMilestone = enh >= 15 ? 3 : (enh >= 10 ? 2 : (enh >= 5 ? 1 : 0));
 
             switch (item.kind)
             {
                 case RedItemKind.CrimsonDragonBlade:
                 case RedItemKind.CrimsonDragonGauntlets:
                 case RedItemKind.CrimsonDragonOrb:
-                    atk = Mathf.Round(item.rolledAtk * starMul);
-                    critChance = (item.rolledCritChancePct * critScale + s) * 0.01f;
+                    atk = Mathf.Round(item.rolledAtk * starMul * enhMul);
+                    critChance = (item.rolledCritChancePct * critScale + s + enhMilestone) * 0.01f;
                     break;
                 case RedItemKind.CrimsonDragonArmor:
-                    armor = Mathf.Round(item.rolledArmor * starMul);
+                    armor = Mathf.Round(item.rolledArmor * starMul * enhMul);
                     break;
                 case RedItemKind.CrimsonDragonPants:
-                    hp = Mathf.Round(item.rolledHp * starMul);
+                    hp = Mathf.Round(item.rolledHp * starMul * enhMul);
                     break;
                 case RedItemKind.CrimsonDragonBoots:
-                    energy = Mathf.Round(item.rolledEnergy * starMul);
+                    energy = Mathf.Round(item.rolledEnergy * starMul * enhMul);
                     break;
                 case RedItemKind.CrimsonDragonWings:
-                    critChance = (item.rolledCritChancePct * critScale + s * 2) * 0.01f;
-                    critDmg = (item.rolledCritDamagePct * critScale + s * 8) * 0.01f;
+                    critChance = (item.rolledCritChancePct * critScale + s * 2 + enh * 0.4f + enhMilestone * 1.0f) * 0.01f;
+                    critDmg = (item.rolledCritDamagePct * critScale + s * 8 + enh * 2.5f + enhMilestone * 5.0f) * 0.01f;
                     break;
             }
         }
@@ -930,7 +1032,7 @@ namespace Shaderwing
         public static string GetItemStatSummary(RedItemInstance item)
         {
             GetItemStatBonus(item, out float atk, out float armor, out float hp, out float energy, out float cc, out float cd);
-            var parts = new List<string>();
+            var parts = new List<string>(5);
             if (atk > 0f) parts.Add($"+{Mathf.RoundToInt(atk):N0} {GameSettingsManager.L("Công", "ATK")}");
             if (armor > 0f) parts.Add($"+{Mathf.RoundToInt(armor):N0} {GameSettingsManager.L("Giáp", "DEF")}");
             if (hp > 0f) parts.Add($"+{Mathf.RoundToInt(hp):N0} HP");
@@ -939,10 +1041,23 @@ namespace Shaderwing
             if (cd > 0f) parts.Add($"+{Mathf.RoundToInt(cd * 100f)}% {GameSettingsManager.L("ST CM", "CDMG")}");
             if (item != null && item.kind == RedItemKind.CrimsonDragonBoots)
             {
-                int spdPct = Mathf.RoundToInt((GetBootsBaseSpeedBonus(item.rarity) + Mathf.Clamp(item.stars, 0, MaxItemStars) * 0.04f) * 100f);
+                int enhTier = Mathf.Clamp(item.enhanceLevel, 0, MaxEnhanceLevel) / 5;
+                int spdPct = Mathf.RoundToInt((GetBootsBaseSpeedBonus(item.rarity) + Mathf.Clamp(item.stars, 0, MaxItemStars) * 0.04f + enhTier * 0.01f) * 100f);
                 parts.Add($"+{spdPct}% {GameSettingsManager.L("Tốc chạy", "Speed")}");
             }
             return string.Join(" • ", parts);
+        }
+
+        private static void AccumulateEquippedSlot(RedItemInstance item, ref float bonusAtk, ref float bonusArmor, ref float bonusHp, ref float bonusEnergy, ref float bonusCritChance, ref float bonusCritDmg)
+        {
+            if (item == null) return;
+            GetItemStatBonus(item, out float a, out float d, out float h, out float en, out float cc, out float cd);
+            bonusAtk += a;
+            bonusArmor += d;
+            bonusHp += h;
+            bonusEnergy += en;
+            bonusCritChance += cc;
+            bonusCritDmg += cd;
         }
 
         public static void ComputeEquippedBonuses(HeroClass heroClass, out float bonusAtk, out float bonusArmor, out float bonusHp, out float bonusEnergy, out float bonusCritChance, out float bonusCritDmg)
@@ -955,26 +1070,11 @@ namespace Shaderwing
             bonusCritChance = 0f;
             bonusCritDmg = 0f;
 
-            RedItemInstance[] active =
-            {
-                GetEquippedWeaponForClass(heroClass),
-                GetEquippedArmor(),
-                GetEquippedWings(),
-                GetEquippedPants(),
-                GetEquippedBoots()
-            };
-
-            for (int i = 0; i < active.Length; i++)
-            {
-                if (active[i] == null) continue;
-                GetItemStatBonus(active[i], out float a, out float d, out float h, out float en, out float cc, out float cd);
-                bonusAtk += a;
-                bonusArmor += d;
-                bonusHp += h;
-                bonusEnergy += en;
-                bonusCritChance += cc;
-                bonusCritDmg += cd;
-            }
+            AccumulateEquippedSlot(GetEquippedWeaponForClass(heroClass), ref bonusAtk, ref bonusArmor, ref bonusHp, ref bonusEnergy, ref bonusCritChance, ref bonusCritDmg);
+            AccumulateEquippedSlot(GetEquippedArmor(), ref bonusAtk, ref bonusArmor, ref bonusHp, ref bonusEnergy, ref bonusCritChance, ref bonusCritDmg);
+            AccumulateEquippedSlot(GetEquippedWings(), ref bonusAtk, ref bonusArmor, ref bonusHp, ref bonusEnergy, ref bonusCritChance, ref bonusCritDmg);
+            AccumulateEquippedSlot(GetEquippedPants(), ref bonusAtk, ref bonusArmor, ref bonusHp, ref bonusEnergy, ref bonusCritChance, ref bonusCritDmg);
+            AccumulateEquippedSlot(GetEquippedBoots(), ref bonusAtk, ref bonusArmor, ref bonusHp, ref bonusEnergy, ref bonusCritChance, ref bonusCritDmg);
         }
 
         // === ĐỘT PHÁ CẢNH GIỚI (dùng Kim Cương Đỏ + Vàng) ===
@@ -988,7 +1088,7 @@ namespace Shaderwing
                 return;
             }
             diamondCost = 1 + _data.breakthroughRealm;
-            goldCost = 1200 * (_data.breakthroughRealm + 1);
+            goldCost = 5000 * (_data.breakthroughRealm + 1);
         }
 
         public static bool CanBreakthroughRealm(PlayerStats stats)
@@ -1007,6 +1107,7 @@ namespace Shaderwing
             _data.breakthroughRealm++;
             Save();
             stats.RecalculateDerivedStats(false);
+            stats.SaveUpgrades();
             return true;
         }
 
@@ -1020,7 +1121,7 @@ namespace Shaderwing
                 return;
             }
             diamondCost = 1 + item.stars;
-            goldCost = 800 * (item.stars + 1);
+            goldCost = 3500 * (item.stars + 1);
         }
 
         public static bool TryUpgradeItemStar(string uid, PlayerStats stats)
@@ -1036,44 +1137,263 @@ namespace Shaderwing
             item.stars++;
             Save();
             stats.RecalculateDerivedStats(false);
+            stats.SaveUpgrades();
             return true;
+        }
+
+        // === CƯỜNG HÓA TRANG BỊ (+1 -> +15 DÙNG XU VÀNG, AN TOÀN KHÔNG VỠ ĐỒ) ===
+        public static int GetEnhanceGoldCost(int currentEnhanceLevel, GearRarity rarity)
+        {
+            if (currentEnhanceLevel < 0 || currentEnhanceLevel >= MaxEnhanceLevel)
+                return 0;
+
+            float rMul = rarity switch
+            {
+                GearRarity.Green => 0.35f,
+                GearRarity.Blue => 0.55f,
+                GearRarity.Purple => 0.85f,
+                GearRarity.Orange => 1.20f,
+                _ => 1.65f
+            };
+            int raw = Mathf.RoundToInt(EnhanceBaseGoldCosts[currentEnhanceLevel] * rMul);
+            return Mathf.Max(100, ((raw + 25) / 50) * 50);
+        }
+
+        /// <summary>
+        /// Tỉ lệ cường hóa thành công (0.0 .. 1.0): +1..+5 từ 100% -> 85%, giảm dần hợp lý tới 20% ở +15.
+        /// </summary>
+        public static float GetEnhanceSuccessChance(int currentEnhanceLevel)
+        {
+            if (currentEnhanceLevel < 0 || currentEnhanceLevel >= MaxEnhanceLevel)
+                return 0f;
+            return EnhanceSuccessRates[currentEnhanceLevel];
+        }
+
+        public static int GetEnhanceSuccessPercent(int currentEnhanceLevel)
+        {
+            return Mathf.RoundToInt(GetEnhanceSuccessChance(currentEnhanceLevel) * 100f);
+        }
+
+        public static bool TryEnhanceItem(string uid, PlayerStats stats, out bool upgraded, out string message)
+        {
+            EnsureLoaded();
+            upgraded = false;
+            var item = FindByUid(uid);
+            if (item == null || item.kind == RedItemKind.RedDiamond)
+            {
+                message = GameSettingsManager.L("Hãy chọn 1 trang bị hợp lệ để cường hóa!", "Select a valid equipment piece to enhance!");
+                return false;
+            }
+            if (stats == null)
+            {
+                message = GameSettingsManager.L("Không tìm thấy dữ liệu nhân vật!", "Player stats unavailable!");
+                return false;
+            }
+
+            int curEnh = Mathf.Clamp(item.enhanceLevel, 0, MaxEnhanceLevel);
+            if (curEnh >= MaxEnhanceLevel)
+            {
+                message = GameSettingsManager.L("Trang bị đã đạt cấp cường hóa tối đa +15!", "Equipment has reached MAX +15 enhancement!");
+                return false;
+            }
+
+            int cost = GetEnhanceGoldCost(curEnh, item.rarity);
+            if (stats.goldCoins < cost)
+            {
+                message = GameSettingsManager.L($"Không đủ Xu Vàng! Cần {cost:N0} Vàng.", $"Not enough Gold! Need {cost:N0} Gold.");
+                return false;
+            }
+
+            stats.goldCoins -= cost;
+            float chance = GetEnhanceSuccessChance(curEnh);
+            bool rollOk = chance >= 0.999f || UnityEngine.Random.value < chance;
+
+            if (rollOk)
+            {
+                item.enhanceLevel = Mathf.Min(MaxEnhanceLevel, curEnh + 1);
+                upgraded = true;
+                Save();
+                stats.RecalculateDerivedStats(false);
+                stats.SaveUpgrades();
+                PlayEnhanceSuccessSfx();
+                message = GameSettingsManager.L(
+                    $"✦ Cường hóa thành công: {GetItemDisplayName(item)} (+{GetEnhanceBonusPercent(item.enhanceLevel)}% chỉ số)!",
+                    $"✦ Enhanced: {GetItemDisplayName(item)} (+{GetEnhanceBonusPercent(item.enhanceLevel)}% stats)!");
+            }
+            else
+            {
+                item.enhanceLevel = curEnh;
+                upgraded = false;
+                Save();
+                stats.SaveUpgrades();
+                PlayEnhanceFailSfx();
+                message = GameSettingsManager.L(
+                    $"⚒ Rèn thất bại! {GetItemDisplayName(item)} giữ nguyên cấp (không mất đồ).",
+                    $"⚒ Forge failed! {GetItemDisplayName(item)} kept its level safely.");
+            }
+            return true;
+        }
+
+        // === GIÁ BÁN XU VÀNG, BÁN LẺ & BÁN NHANH THEO PHẨM CHẤT ===
+        /// <summary>
+        /// Tính giá bán vật phẩm ra Xu Vàng: tăng dần theo GearRarity (Green &lt; Blue &lt; Purple &lt; Orange &lt; Red)
+        /// cộng thêm phần hoàn trả từ stars và enhanceLevel.
+        /// </summary>
+        public static int GetSellGoldValue(RedItemInstance item)
+        {
+            if (item == null || item.kind == RedItemKind.RedDiamond)
+                return 0;
+
+            int baseGold;
+            int starGold;
+            switch (item.rarity)
+            {
+                case GearRarity.Green:
+                    baseGold = 320;
+                    starGold = 140;
+                    break;
+                case GearRarity.Blue:
+                    baseGold = 780;
+                    starGold = 300;
+                    break;
+                case GearRarity.Purple:
+                    baseGold = 1900;
+                    starGold = 650;
+                    break;
+                case GearRarity.Orange:
+                    baseGold = 4600;
+                    starGold = 1300;
+                    break;
+                default: // GearRarity.Red
+                    baseGold = 11000;
+                    starGold = 2500;
+                    break;
+            }
+
+            int stars = Mathf.Clamp(item.stars, 0, MaxItemStars);
+            int enh = Mathf.Clamp(item.enhanceLevel, 0, MaxEnhanceLevel);
+            int totalSpentEnhance = 0;
+            for (int lv = 0; lv < enh; lv++)
+                totalSpentEnhance += GetEnhanceGoldCost(lv, item.rarity);
+
+            int enhanceRefund = Mathf.RoundToInt(totalSpentEnhance * 0.45f);
+            return baseGold + stars * starGold + enhanceRefund;
+        }
+
+        public static bool CanSellItem(RedItemInstance item)
+        {
+            return item != null
+                && item.isTradeable
+                && item.kind != RedItemKind.RedDiamond
+                && !IsEquipped(item.uid);
+        }
+
+        public static int CountSellableByRarity(GearRarity rarity, out int totalGold)
+        {
+            EnsureLoaded();
+            totalGold = 0;
+            int count = 0;
+            for (int i = 0; i < _data.items.Count; i++)
+            {
+                var it = _data.items[i];
+                if (it != null && it.rarity == rarity && CanSellItem(it))
+                {
+                    count++;
+                    totalGold += GetSellGoldValue(it);
+                }
+            }
+            return count;
+        }
+
+        public static int SellItemForGold(string uid, PlayerStats stats)
+        {
+            EnsureLoaded();
+            if (stats == null || string.IsNullOrEmpty(uid) || IsEquipped(uid))
+                return 0;
+
+            var item = FindByUid(uid);
+            if (!CanSellItem(item))
+                return 0;
+
+            int earnedGold = GetSellGoldValue(item);
+            _data.items.Remove(item);
+            stats.goldCoins += earnedGold;
+            Save();
+            stats.SaveUpgrades();
+            ProceduralSfxManager.PlayCoinPickup();
+            return earnedGold;
+        }
+
+        public static int QuickSellByRarity(GearRarity rarity, PlayerStats stats, out int soldCount)
+        {
+            EnsureLoaded();
+            soldCount = 0;
+            if (stats == null) return 0;
+
+            int totalGold = 0;
+            for (int i = _data.items.Count - 1; i >= 0; i--)
+            {
+                var it = _data.items[i];
+                if (it != null && it.rarity == rarity && CanSellItem(it))
+                {
+                    totalGold += GetSellGoldValue(it);
+                    _data.items.RemoveAt(i);
+                    soldCount++;
+                }
+            }
+
+            if (soldCount > 0)
+            {
+                stats.goldCoins += totalGold;
+                Save();
+                stats.SaveUpgrades();
+                ProceduralSfxManager.PlayCoinPickup();
+            }
+            return totalGold;
+        }
+
+        public static int QuickSellGreenAndBlue(PlayerStats stats, out int soldCount)
+        {
+            EnsureLoaded();
+            soldCount = 0;
+            if (stats == null) return 0;
+
+            int totalGold = 0;
+            for (int i = _data.items.Count - 1; i >= 0; i--)
+            {
+                var it = _data.items[i];
+                if (it != null && (it.rarity == GearRarity.Green || it.rarity == GearRarity.Blue) && CanSellItem(it))
+                {
+                    totalGold += GetSellGoldValue(it);
+                    _data.items.RemoveAt(i);
+                    soldCount++;
+                }
+            }
+
+            if (soldCount > 0)
+            {
+                stats.goldCoins += totalGold;
+                Save();
+                stats.SaveUpgrades();
+                ProceduralSfxManager.PlayCoinPickup();
+            }
+            return totalGold;
         }
 
         // === BÁN / TRAO ĐỔI ĐỒ ĐỎ (Cho phép bán đồ nhặt dư hoặc đồ hệ khác lấy Vàng + Kim Cương Đỏ!) ===
         public static void GetTradeSellValue(RedItemInstance item, out int goldValue, out int diamondRefund)
         {
-            if (item == null)
+            if (item == null || item.kind == RedItemKind.RedDiamond)
             {
                 goldValue = 0;
                 diamondRefund = 0;
                 return;
             }
-            if (item.rarity == GearRarity.Green)
-            {
-                goldValue = 220 + item.stars * 80;
-                diamondRefund = 0;
-                return;
-            }
-            if (item.rarity == GearRarity.Blue)
-            {
-                goldValue = 650 + item.stars * 200;
-                diamondRefund = 0;
-                return;
-            }
-            if (item.rarity == GearRarity.Purple)
-            {
-                goldValue = 1400 + item.stars * 420;
-                diamondRefund = 0;
-                return;
-            }
-            if (item.rarity == GearRarity.Orange)
-            {
-                goldValue = 2400 + item.stars * 750;
-                diamondRefund = item.stars;
-                return;
-            }
-            goldValue = 3500 + item.stars * 1200;
-            diamondRefund = 1 + item.stars;
+            goldValue = GetSellGoldValue(item);
+            int s = Mathf.Clamp(item.stars, 0, MaxItemStars);
+            diamondRefund = item.rarity == GearRarity.Red ? (1 + s)
+                          : item.rarity == GearRarity.Orange ? s
+                          : 0;
         }
 
         public static bool TrySellOrTradeItem(string uid, PlayerStats stats, out int earnedGold, out int earnedDiamonds)
@@ -1081,24 +1401,17 @@ namespace Shaderwing
             EnsureLoaded();
             earnedGold = 0;
             earnedDiamonds = 0;
+            if (stats == null || string.IsNullOrEmpty(uid) || IsEquipped(uid)) return false;
             var item = FindByUid(uid);
-            if (item == null || stats == null || !item.isTradeable) return false;
-
-            // Tự tháo nếu đang mặc
-            if (_data.equippedBladeUid == uid) _data.equippedBladeUid = "";
-            if (_data.equippedGauntletsUid == uid) _data.equippedGauntletsUid = "";
-            if (_data.equippedOrbUid == uid) _data.equippedOrbUid = "";
-            if (_data.equippedArmorUid == uid) _data.equippedArmorUid = "";
-            if (_data.equippedWingsUid == uid) _data.equippedWingsUid = "";
-            if (_data.equippedPantsUid == uid) _data.equippedPantsUid = "";
-            if (_data.equippedBootsUid == uid) _data.equippedBootsUid = "";
+            if (!CanSellItem(item)) return false;
 
             GetTradeSellValue(item, out earnedGold, out earnedDiamonds);
             _data.items.Remove(item);
             stats.goldCoins += earnedGold;
             _data.redDiamondCount += earnedDiamonds;
             Save();
-            stats.RecalculateDerivedStats(false);
+            stats.SaveUpgrades();
+            ProceduralSfxManager.PlayCoinPickup();
             return true;
         }
 

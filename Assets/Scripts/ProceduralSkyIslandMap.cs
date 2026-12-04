@@ -19,9 +19,9 @@ namespace Shaderwing.Procedural
     [ExecuteAlways]
     public partial class ProceduralSkyIslandMap : MonoBehaviour
     {
-        [Header("Kích thước siêu lớn 1,024 × 1,024 m (tối ưu 64 Chunk Mobile)")]
-        public int gridHalfSize = 128;      // 128 * 2 = 256 ô -> 256 * 4m = 1,024m x 1,024m!
-        public float cellSizeXZ = 4.0f;     // Mỗi ô ngang 4m -> đại lục 1,024m x 1,024m siêu rộng mà nhẹ RAM/FPS Mobile
+        [Header("Kích thước siêu lớn 896 × 896 m (tối ưu 64 Chunk Mobile, Rồng bay cực thoáng)")]
+        public int gridHalfSize = 128;      // 128 * 2 = 256 ô -> 256 * 3.5m = 896m x 896m (gấp > 3 lần diện tích cũ!)
+        public float cellSizeXZ = 3.5f;     // Mỗi ô ngang 3.5m -> đại lục 896m x 896m siêu rộng mà vẫn giữ nguyên 64 Chunk nhẹ Mobile
         public float cellSizeY = 1.0f;      // Mỗi bậc cao 1m -> nhân vật bước cầu thang/đồi cực mượt
 
         [Header("Chủ đề Bản Đồ (0 = Map 1: Đảo Anh Đào, 1 = Map 2: Xích Viêm Cốc)")]
@@ -176,9 +176,15 @@ namespace Shaderwing.Procedural
         private Material _starFieldMat;
         private Transform _starFieldTr;
         private float _lastAppliedTimeOfDay = -1f;
+        private float _dayNightUpdateTimer = 0f;
+        private Camera _cachedMainCamera;
         private GameObject[,] _chunkObjects;
         private List<Mesh>[,] _chunkMeshes;
         private int _chunkStepX, _chunkStepZ;
+        private readonly List<Vector3> _colTerrainVerts = new List<Vector3>(8192);
+        private readonly List<int> _colTerrainTris = new List<int>(12288);
+        private readonly List<Vector3> _colWoodRoofVerts = new List<Vector3>(2048);
+        private readonly List<int> _colWoodRoofTris = new List<int>(3072);
 
         private struct PendingCraterRestore
         {
@@ -250,14 +256,13 @@ namespace Shaderwing.Procedural
             ActiveInstance = this;
             RebuildMap();
             _magentaSweepTimer = 0.25f;
-            _magentaSweepPasses = 0;
+            _magentaSweepPasses = 1; // Chỉ quét dọn 1 lần lúc dựng Map, không quét FindObjectsByType<Renderer>() giữa trận gây khựng khung hình!
             SweepStrayMagentaObjects(true);
         }
 
         private void Start()
         {
-            if (Application.isPlaying)
-                SweepStrayMagentaObjects(true);
+            // Đã dọn dẹp ngay trong OnEnable()
         }
 
         private void SweepStrayMagentaObjects(bool cleanupOrphanDrops)
@@ -396,14 +401,14 @@ namespace Shaderwing.Procedural
         {
             if (Application.isPlaying)
             {
-                if (_magentaSweepPasses < 4)
+                if (_magentaSweepPasses < 1)
                 {
                     _magentaSweepTimer -= Time.deltaTime;
                     if (_magentaSweepTimer <= 0f)
                     {
-                        _magentaSweepTimer = 0.8f;
+                        _magentaSweepTimer = 1.5f;
                         _magentaSweepPasses++;
-                        SweepStrayMagentaObjects(_magentaSweepPasses == 1);
+                        SweepStrayMagentaObjects(false);
                     }
                 }
 
@@ -419,15 +424,35 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            if (applySunsetAtmosphere && (enableDayNightCycle || Mathf.Abs(timeOfDay - _lastAppliedTimeOfDay) > 0.0005f))
-                ApplyDayNightState(timeOfDay);
+            if (applySunsetAtmosphere)
+            {
+                if (Mathf.Abs(timeOfDay - _lastAppliedTimeOfDay) > 0.004f)
+                {
+                    _dayNightUpdateTimer = 0.14f;
+                    ApplyDayNightState(timeOfDay);
+                }
+                else if (enableDayNightCycle && Application.isPlaying)
+                {
+                    _dayNightUpdateTimer -= Time.deltaTime;
+                    if (_dayNightUpdateTimer <= 0f)
+                    {
+                        _dayNightUpdateTimer = 0.14f;
+                        ApplyDayNightState(timeOfDay);
+                    }
+                }
+            }
 
             if (_floatingLanterns.Count == 0) return;
             float t = Application.isPlaying ? Time.time : Time.realtimeSinceStartup;
+            if (_cachedMainCamera == null) _cachedMainCamera = Camera.main;
+            Vector3 camPos = _cachedMainCamera != null ? _cachedMainCamera.transform.position : Vector3.zero;
+            bool hasCam = _cachedMainCamera != null && Application.isPlaying;
+
             for (int i = 0; i < _floatingLanterns.Count; i++)
             {
                 var fl = _floatingLanterns[i];
                 if (fl.Transform == null) continue;
+                if (hasCam && (fl.BasePos - camPos).sqrMagnitude > 32400f) continue; // > 180m: giữ nguyên vị trí, tiết kiệm Transform dirtying
                 float bob = Mathf.Sin(t * fl.Speed + fl.Phase) * fl.Amp;
                 float swayX = Mathf.Cos(t * fl.Speed * 0.6f + fl.Phase) * fl.SwayAmp;
                 float swayZ = Mathf.Sin(t * fl.Speed * 0.5f + fl.Phase * 1.3f) * fl.SwayAmp;
@@ -512,7 +537,25 @@ namespace Shaderwing.Procedural
             _moonCoreMat = null;
             _starFieldMat = null;
             _starFieldTr = null;
+            _cachedMainCamera = null;
             _lastAppliedTimeOfDay = -1f;
+            _dayNightUpdateTimer = 0f;
+
+            if (_runtimePostProfile != null)
+            {
+                if (Application.isPlaying) Destroy(_runtimePostProfile);
+                else DestroyImmediate(_runtimePostProfile);
+                _runtimePostProfile = null;
+            }
+
+            _voxels = null;
+            _surfaceY = null;
+            _isBlockedForTree = null;
+            _isInsideIsland = null;
+            _colTerrainVerts.Clear();
+            _colTerrainTris.Clear();
+            _colWoodRoofVerts.Clear();
+            _colWoodRoofTris.Clear();
 
             if (_chunkMeshes != null)
             {
@@ -635,8 +678,10 @@ namespace Shaderwing.Procedural
                     int gz = cz + gridHalfSize;
                     _surfaceY[gx, gz] = MinY - 1;
 
-                    float wx = cx * cellSizeXZ; // Mét thực (-256m .. +256m)
-                    float wz = cz * cellSizeXZ;
+                    // Hệ quy chiếu hình học chuẩn [-256..+256] theo chỉ số ô cx, cz để khi tăng cellSizeXZ (3.5m -> 896x896m),
+                    // toàn bộ đảo, sông hồ, cầu gỗ, hang NPC và Đấu Trường Rồng tự phóng to đồng bộ 100%!
+                    float wx = cx * 2.0f;
+                    float wz = cz * 2.0f;
                     float distM = Mathf.Sqrt(wx * wx + wz * wz);
 
                     // Tạo hình dáng đại lục tự nhiên nhiều vịnh & bán đảo giống Ảnh 1 (trải rộng gần hết khung 512x512m)
@@ -892,8 +937,8 @@ namespace Shaderwing.Procedural
                 }
             }
 
-            // 4 Cổng Torii Đỏ-Vàng đặt tại 4 hướng (Bắc, Nam, Đông, Tây) của Quảng trường Anh Đào
-            float toriiDist = 34f;
+            // 4 Cổng Torii Đỏ-Vàng đặt tại 4 hướng (Bắc, Nam, Đông, Tây) khớp theo bán kính thực của Quảng trường Đá Tròn
+            float toriiDist = Mathf.Max(34f, 12.2f * cellSizeXZ);
             float toriiBaseY = plazaY + 0.5f;
             BuildToriiGate(new Vector3(0f, toriiBaseY, toriiDist), 0f);
             BuildToriiGate(new Vector3(0f, toriiBaseY, -toriiDist), 180f);
@@ -1775,31 +1820,27 @@ namespace Shaderwing.Procedural
         {
             System.Random rng = new System.Random(512512);
 
-            // 0. Đặt ~27 cây Hoa Anh Đào Voxel cao ráo tại các điểm cảnh quan (nhẹ tuyệt đối nhờ Face-Culling + Chunking 8x8)
+            // 0. Rút gọn còn 10 cây Hoa Anh Đào điểm nhấn cảnh quan ở rìa xa, chừa trống hoàn toàn hành lang bay Đông Bắc & Đấu Trường Rồng!
             Vector2[] scenicSakuraCoords = {
-                new Vector2(-44f,  34f), new Vector2( 46f,  32f),
-                new Vector2(-56f,  -6f), new Vector2( 56f,  -8f),
-                new Vector2(-48f, -44f), new Vector2( 42f, -46f),
-                new Vector2(-54f, -92f), new Vector2( 38f, -96f),
-                new Vector2( 62f,  -74f), new Vector2( 92f, -104f),
-                new Vector2(148f, -108f), new Vector2(166f,  -86f),
-                new Vector2(-22f, -138f), new Vector2( 44f, -148f),
-                new Vector2( -92f,  14f), new Vector2(-118f,  46f),
-                new Vector2(-136f, -18f), new Vector2( -96f, -78f),
-                new Vector2(-18f,  56f), new Vector2( 26f,  62f),
-                new Vector2(-52f,  64f), new Vector2( 68f,  48f),
-                new Vector2(112f,  38f), new Vector2(144f,  24f),
-                new Vector2( 42f, 106f), new Vector2( 96f,  82f),
-                new Vector2( -8f, 104f)
+                new Vector2(-58f,  36f), new Vector2( -62f, -48f),
+                new Vector2(-54f, -94f), new Vector2(  42f, -98f),
+                new Vector2(-118f, 46f), new Vector2(-136f, -18f),
+                new Vector2( -96f, -78f), new Vector2( 148f, -104f),
+                new Vector2( -22f, -138f), new Vector2( -14f, 108f)
             };
             for (int i = 0; i < scenicSakuraCoords.Length; i++)
-                TrySpawnTallVoxelSakuraAtWorld(scenicSakuraCoords[i].x, scenicSakuraCoords[i].y, rng.Next(6, 10));
+                TrySpawnTallVoxelSakuraAtWorld(scenicSakuraCoords[i].x, scenicSakuraCoords[i].y, rng.Next(5, 8));
 
-            // 1. 65 mỏm đá rêu & đá đỏ tự nhiên rải rác trên 512x512m
-            for (int i = 0; i < 65; i++)
+            // 1. Giảm mỏm đá còn 36 điểm rải thưa để mặt đảo rộng thoáng, dễ lướt né đòn & không vướng tầm nhìn
+            for (int i = 0; i < 36; i++)
             {
                 int cx = rng.Next(-gridHalfSize + 18, gridHalfSize - 18);
                 int cz = rng.Next(-gridHalfSize + 18, gridHalfSize - 18);
+                // Chừa trống quanh Quảng trường trung tâm và Đấu trường Rồng (46, 58)
+                if (cx * cx + cz * cz < 28 * 28) continue;
+                int dbx = cx - 46, dbz = cz - 58;
+                if (dbx * dbx + dbz * dbz < 36 * 36) continue;
+
                 int gx = cx + gridHalfSize;
                 int gz = cz + gridHalfSize;
                 if (!_isInsideIsland[gx, gz] || _isBlockedForTree[gx, gz]) continue;
@@ -1814,45 +1855,49 @@ namespace Shaderwing.Procedural
                         if (dx * dx + dz * dz <= r * r + 1)
                             for (int by = 1; by <= rng.Next(2, 4); by++)
                                 SetCell(cx + dx, y + by, cz + dz, rockType);
-                MarkBlocked(cx, cz, r + 1);
+                MarkBlocked(cx, cz, r + 2);
             }
 
-            // 2. Giảm bớt cây (~185 lượt trồng thưa, cách nhau tối thiểu 6 ô = 24m) để Map 1 rộng thoáng, nhìn rõ Boss Rồng bay & mượt FPS!
-            for (int i = 0; i < 185; i++)
+            // 2. Giảm mạnh ~72% số cây (từ 185 -> 52 lượt, cách nhau tối thiểu 11 ô = ~38.5m, chiều cao vừa tầm 5..8m)
+            //    và khóa vùng trống rộng quanh Đấu Trường Rồng + hành lang bay để Boss Rồng sải cánh không bao giờ vướng cây!
+            for (int i = 0; i < 52; i++)
             {
-                int cx = rng.Next(-gridHalfSize + 14, gridHalfSize - 14);
-                int cz = rng.Next(-gridHalfSize + 14, gridHalfSize - 14);
-                if (cx * cx + cz * cz < 30 * 30) continue; // Giữ quanh Quảng trường trung tâm rộng rãi thoáng tầm nhìn
+                int cx = rng.Next(-gridHalfSize + 16, gridHalfSize - 16);
+                int cz = rng.Next(-gridHalfSize + 16, gridHalfSize - 16);
+                if (cx * cx + cz * cz < 32 * 32) continue; // Quảng trường trung tâm cực thoáng
+                int dArenaX = cx - 46, dArenaZ = cz - 58;
+                if (dArenaX * dArenaX + dArenaZ * dArenaZ < 40 * 40) continue; // Bầu trời quanh Đấu Trường Rồng trống trải 100%
+
                 int gx = cx + gridHalfSize;
                 int gz = cz + gridHalfSize;
                 if (!_isInsideIsland[gx, gz] || _isBlockedForTree[gx, gz]) continue;
                 int y = _surfaceY[gx, gz];
-                if (y < 0 || y > 16) continue;
+                if (y < 0 || y > 14) continue;
 
                 BlockType surface = GetCell(gx, y - MinY, gz);
                 if (surface == BlockType.Sand || surface == BlockType.RedMesa || surface == BlockType.RedMesaDark)
-                    continue; // Giữ vùng Đất Đỏ & Sa Mạc Cát Vàng thoáng giống Ảnh 1!
+                    continue;
 
                 if (surface == BlockType.Snow)
                 {
-                    SpawnPineTreeAtCell(cx, y + 1, cz, rng.Next(8, 13));
-                    MarkBlocked(cx, cz, 6);
+                    SpawnPineTreeAtCell(cx, y + 1, cz, rng.Next(6, 9));
+                    MarkBlocked(cx, cz, 11);
                 }
                 else if ((surface == BlockType.Grass || surface == BlockType.GrassLight || surface == BlockType.GrassDark) &&
-                         rng.NextDouble() < 0.22)
+                         rng.NextDouble() < 0.28)
                 {
-                    SpawnTallVoxelSakuraTree(cx, y + 1, cz, rng.Next(6, 10));
-                    MarkBlocked(cx, cz, 7);
+                    SpawnTallVoxelSakuraTree(cx, y + 1, cz, rng.Next(5, 8));
+                    MarkBlocked(cx, cz, 12);
                 }
                 else
                 {
-                    SpawnTreeAtCell(cx, y + 1, cz, BlockType.GreenLeaf, BlockType.GreenLeafDark, rng.Next(6, 10));
-                    MarkBlocked(cx, cz, 6);
+                    SpawnTreeAtCell(cx, y + 1, cz, BlockType.GreenLeaf, BlockType.GreenLeafDark, rng.Next(5, 8));
+                    MarkBlocked(cx, cz, 11);
                 }
             }
 
-            // 3. 260+ bụi hoa rải rác trên đồng cỏ
-            for (int i = 0; i < 280; i++)
+            // 3. Bụi hoa thấp sát mặt cỏ (không cản đường bay hay va chạm, giữ đồng cỏ sinh động)
+            for (int i = 0; i < 180; i++)
             {
                 int cx = rng.Next(-gridHalfSize + 16, gridHalfSize - 16);
                 int cz = rng.Next(-gridHalfSize + 16, gridHalfSize - 16);
@@ -1870,24 +1915,25 @@ namespace Shaderwing.Procedural
             }
         }
 
-        private bool TrySpawnTallVoxelSakuraAtWorld(float wx, float wz, int trunkH)
+        private bool TrySpawnTallVoxelSakuraAtWorld(float refWx, float refWz, int trunkH)
         {
-            int cx = Mathf.RoundToInt(wx / cellSizeXZ);
-            int cz = Mathf.RoundToInt(wz / cellSizeXZ);
+            // Quy đổi từ hệ tọa độ thiết kế chuẩn (2m/ô) sang chỉ số ô lưới thực tế để khớp mọi mức cellSizeXZ
+            int cx = Mathf.RoundToInt(refWx / 2.0f);
+            int cz = Mathf.RoundToInt(refWz / 2.0f);
             int gx = cx + gridHalfSize;
             int gz = cz + gridHalfSize;
             if (gx < 10 || gx >= _sizeX - 10 || gz < 10 || gz >= _sizeZ - 10) return false;
             if (!_isInsideIsland[gx, gz] || _isBlockedForTree[gx, gz]) return false;
 
             int y = _surfaceY[gx, gz];
-            if (y < 0 || y > 18) return false;
+            if (y < 0 || y > 16) return false;
 
             BlockType surface = GetCell(gx, y - MinY, gz);
             if (surface != BlockType.Grass && surface != BlockType.GrassLight && surface != BlockType.GrassDark)
                 return false;
 
             SpawnTallVoxelSakuraTree(cx, y + 1, cz, trunkH);
-            MarkBlocked(cx, cz, 4);
+            MarkBlocked(cx, cz, 9);
             return true;
         }
 
@@ -2154,27 +2200,95 @@ namespace Shaderwing.Procedural
             _chunkObjects[cxIdx, czIdx] = chunkGo;
 
             var meshList = _chunkMeshes[cxIdx, czIdx];
+            _colTerrainVerts.Clear();
+            _colTerrainTris.Clear();
+            _colWoodRoofVerts.Clear();
+            _colWoodRoofTris.Clear();
+
             foreach (var kvp in builders)
             {
                 if (kvp.Value.Verts.Count == 0) continue;
-                var mesh = new Mesh { name = $"Mesh_{cxIdx}_{czIdx}_{kvp.Key}" };
-                mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                BlockType bt = kvp.Key;
+
+                // Gom toàn bộ khối rắn trong Chunk thành tối đa 2 MeshCollider hợp nhất (giảm >90% số lượng MeshCollider PhysX!)
+                if (generateColliderForRaycast && IsSolidColliderBlock(bt))
+                {
+                    bool isWoodOrRoof = bt == BlockType.Wood || bt == BlockType.WoodDark || bt == BlockType.RoofTile;
+                    List<Vector3> dstV = isWoodOrRoof ? _colWoodRoofVerts : _colTerrainVerts;
+                    List<int> dstT = isWoodOrRoof ? _colWoodRoofTris : _colTerrainTris;
+                    int baseIdx = dstV.Count;
+                    dstV.AddRange(kvp.Value.Verts);
+                    var srcT = kvp.Value.Tris;
+                    for (int ti = 0; ti < srcT.Count; ti++)
+                        dstT.Add(baseIdx + srcT[ti]);
+                }
+
+                var mesh = new Mesh { name = $"Mesh_{cxIdx}_{czIdx}_{bt}" };
+                if (kvp.Value.Verts.Count > 65000)
+                    mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
                 mesh.SetVertices(kvp.Value.Verts);
                 mesh.SetNormals(kvp.Value.Normals);
                 mesh.SetTriangles(kvp.Value.Tris, 0);
+                if (Application.isPlaying)
+                    mesh.UploadMeshData(true); // Giải phóng ngay 100% bản sao mảng đỉnh trên CPU RAM sau khi đẩy lên GPU!
                 meshList.Add(mesh);
 
-                var go = new GameObject($"Mat_{kvp.Key}");
+                var go = new GameObject($"Mat_{bt}");
                 go.transform.SetParent(chunkGo.transform, false);
                 go.AddComponent<MeshFilter>().sharedMesh = mesh;
-                go.AddComponent<MeshRenderer>().sharedMaterial = _sharedMats[kvp.Key];
+                var mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = _sharedMats[bt];
+                if (!ShouldBlockCastShadows(bt))
+                    mr.shadowCastingMode = ShadowCastingMode.Off;
+            }
 
-                if (generateColliderForRaycast && IsSolidColliderBlock(kvp.Key))
-                    go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            if (generateColliderForRaycast)
+            {
+                if (_colTerrainVerts.Count > 0)
+                {
+                    var colMesh = new Mesh { name = $"ColTerrain_{cxIdx}_{czIdx}" };
+                    if (_colTerrainVerts.Count > 65000)
+                        colMesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                    colMesh.SetVertices(_colTerrainVerts);
+                    colMesh.SetTriangles(_colTerrainTris, 0);
+                    meshList.Add(colMesh);
+
+                    var colGo = new GameObject("Collider_Terrain");
+                    colGo.transform.SetParent(chunkGo.transform, false);
+                    colGo.AddComponent<MeshCollider>().sharedMesh = colMesh;
+                }
+
+                if (_colWoodRoofVerts.Count > 0)
+                {
+                    var colMesh = new Mesh { name = $"ColWoodRoof_{cxIdx}_{czIdx}" };
+                    if (_colWoodRoofVerts.Count > 65000)
+                        colMesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                    colMesh.SetVertices(_colWoodRoofVerts);
+                    colMesh.SetTriangles(_colWoodRoofTris, 0);
+                    meshList.Add(colMesh);
+
+                    var colGo = new GameObject("Collider_WoodRoof");
+                    colGo.transform.SetParent(chunkGo.transform, false);
+                    colGo.AddComponent<MeshCollider>().sharedMesh = colMesh;
+                }
             }
 
             if (syncTransforms && Application.isPlaying)
                 Physics.SyncTransforms();
+        }
+
+        private static bool ShouldBlockCastShadows(BlockType bt)
+        {
+            return bt != BlockType.Water
+                && bt != BlockType.WaterFoam
+                && bt != BlockType.Cloud
+                && bt != BlockType.CloudPink
+                && bt != BlockType.SunGlow
+                && bt != BlockType.LanternGlow
+                && bt != BlockType.CaveFireGlow
+                && bt != BlockType.FlowerYellow
+                && bt != BlockType.FlowerPink
+                && bt != BlockType.FlowerWhite;
         }
 
         private static bool IsSolidColliderBlock(BlockType bt)
@@ -2777,7 +2891,8 @@ namespace Shaderwing.Procedural
 
         private void BuildOuterCloudsAndSun()
         {
-            // Biển mây Voxel rộng bên dưới đại lục 512x512m
+            float mapScale = Mathf.Max(1f, cellSizeXZ / 2.0f);
+            // Biển mây Voxel rộng bao quanh bên dưới đại lục lớn
             Vector3[] lowerClouds = {
                 new Vector3(-220f, -32f, -150f), new Vector3(-80f, -33f, -240f),
                 new Vector3(95f, -32f, -230f),   new Vector3(230f, -31f, -120f),
@@ -2786,21 +2901,23 @@ namespace Shaderwing.Procedural
                 new Vector3(175f, -33f, 220f),   new Vector3(-240f, -32f, 160f),
                 new Vector3(240f, -32f, 160f)
             };
-            foreach (var c in lowerClouds)
+            foreach (var raw in lowerClouds)
             {
-                AddExtraWorldBox(BlockType.Cloud, c, Quaternion.identity, new Vector3(76f, 7f, 52f));
-                AddExtraWorldBox(BlockType.CloudPink, c + new Vector3(14f, 4f, -6f), Quaternion.identity, new Vector3(48f, 5f, 36f));
+                Vector3 c = new Vector3(raw.x * mapScale, raw.y, raw.z * mapScale);
+                AddExtraWorldBox(BlockType.Cloud, c, Quaternion.identity, new Vector3(76f * mapScale, 7f, 52f * mapScale));
+                AddExtraWorldBox(BlockType.CloudPink, c + new Vector3(14f * mapScale, 4f, -6f * mapScale), Quaternion.identity, new Vector3(48f * mapScale, 5f, 36f * mapScale));
             }
 
-            // Mây hoàng hôn trên bầu trời
+            // Mây hoàng hôn trên bầu trời xa
             Vector3[] skyClouds = {
-                new Vector3(-220f, 85f, 250f), new Vector3(-60f, 98f, 290f),
-                new Vector3(90f, 90f, 295f),   new Vector3(235f, 78f, 230f)
+                new Vector3(-220f, 95f, 250f), new Vector3(-60f, 108f, 290f),
+                new Vector3(90f, 100f, 295f),  new Vector3(235f, 88f, 230f)
             };
-            foreach (var c in skyClouds)
+            foreach (var raw in skyClouds)
             {
-                AddExtraWorldBox(BlockType.CloudPink, c, Quaternion.identity, new Vector3(68f, 6f, 22f));
-                AddExtraWorldBox(BlockType.Cloud, c + new Vector3(-10f, 4f, 0f), Quaternion.identity, new Vector3(42f, 4.5f, 14f));
+                Vector3 c = new Vector3(raw.x * mapScale, raw.y, raw.z * mapScale);
+                AddExtraWorldBox(BlockType.CloudPink, c, Quaternion.identity, new Vector3(68f * mapScale, 6f, 22f * mapScale));
+                AddExtraWorldBox(BlockType.Cloud, c + new Vector3(-10f * mapScale, 4f, 0f), Quaternion.identity, new Vector3(42f * mapScale, 4.5f, 14f * mapScale));
             }
 
             // (Mặt Trời & Mặt Trăng chuyển động quỹ đạo thực được dựng trong CreateSunsetSkyDome)
@@ -2814,12 +2931,13 @@ namespace Shaderwing.Procedural
             var glowMat = sharedMats[BlockType.LanternGlow];
             var rimMat = sharedMats[BlockType.WoodDark];
 
+            float mapScale = Mathf.Max(1f, cellSizeXZ / 2.0f);
             System.Random rng = new System.Random(51200);
-            int count = 36;
+            int count = 24;
             for (int i = 0; i < count; i++)
             {
                 float angle = (i / (float)count) * Mathf.PI * 2f + (float)(rng.NextDouble() * 0.25);
-                float dist = 235f + (float)(rng.NextDouble() * 85f);
+                float dist = (235f + (float)(rng.NextDouble() * 85f)) * mapScale;
                 float y = 18f + (float)(rng.NextDouble() * 58f);
                 Vector3 pos = new Vector3(Mathf.Cos(angle) * dist, y, Mathf.Sin(angle) * dist);
                 float scale = 1.6f + (float)(rng.NextDouble() * 1.4f);
@@ -2842,14 +2960,20 @@ namespace Shaderwing.Procedural
                 topRim.transform.localPosition = new Vector3(0f, 1.22f, 0f);
                 topRim.transform.localScale = new Vector3(1.8f, 0.22f, 1.8f);
                 topRim.AddComponent<MeshFilter>().sharedMesh = _unitCubeMesh;
-                topRim.AddComponent<MeshRenderer>().sharedMaterial = rimMat;
+                var topMr = topRim.AddComponent<MeshRenderer>();
+                topMr.sharedMaterial = rimMat;
+                topMr.shadowCastingMode = ShadowCastingMode.Off;
+                topMr.receiveShadows = false;
 
                 var botRim = new GameObject("BotRim");
                 botRim.transform.SetParent(lanternGo.transform, false);
                 botRim.transform.localPosition = new Vector3(0f, -1.22f, 0f);
                 botRim.transform.localScale = new Vector3(1.35f, 0.22f, 1.35f);
                 botRim.AddComponent<MeshFilter>().sharedMesh = _unitCubeMesh;
-                botRim.AddComponent<MeshRenderer>().sharedMaterial = rimMat;
+                var botMr = botRim.AddComponent<MeshRenderer>();
+                botMr.sharedMaterial = rimMat;
+                botMr.shadowCastingMode = ShadowCastingMode.Off;
+                botMr.receiveShadows = false;
 
                 _floatingLanterns.Add(new FloatingLantern
                 {
@@ -2900,6 +3024,8 @@ namespace Shaderwing.Procedural
 
                 if (generateColliderForRaycast && isWalkableOrSolidProp)
                     go.AddComponent<MeshCollider>().sharedMesh = mesh;
+                else if (Application.isPlaying)
+                    mesh.UploadMeshData(true); // Giải phóng bản sao CPU cho mây, hoa cỏ, mặt trời trang trí
             }
         }
 
@@ -2924,7 +3050,7 @@ namespace Shaderwing.Procedural
             skyGo.transform.SetParent(parent, false);
 
             int segs = SkyDomeSegs, rings = SkyDomeRings;
-            float radius = 580f;
+            float radius = Mathf.Max(1050f, gridHalfSize * cellSizeXZ * 2.15f);
             var verts = new List<Vector3>((rings + 1) * (segs + 1));
             var colors = new Color[(rings + 1) * (segs + 1)];
             var tris = new List<int>(rings * segs * 6);
@@ -3066,7 +3192,7 @@ namespace Shaderwing.Procedural
             {
                 float az = (float)(rng.NextDouble() * Mathf.PI * 2.0);
                 float elev = Mathf.Lerp(0.14f, Mathf.PI * 0.48f, (float)rng.NextDouble());
-                float dist = 735f;
+                float dist = Mathf.Max(960f, gridHalfSize * cellSizeXZ * 1.95f);
                 Vector3 dir = new Vector3(
                     Mathf.Cos(elev) * Mathf.Cos(az),
                     Mathf.Sin(elev),
@@ -3091,6 +3217,7 @@ namespace Shaderwing.Procedural
             starMesh.SetVertices(sVerts);
             starMesh.SetTriangles(sTris, 0);
             starMesh.RecalculateBounds();
+            if (Application.isPlaying) starMesh.UploadMeshData(true);
             _createdMeshes.Add(starMesh);
 
             starsGo.AddComponent<MeshFilter>().sharedMesh = starMesh;
@@ -3144,8 +3271,8 @@ namespace Shaderwing.Procedural
             var ps = vfxGo.AddComponent<ParticleSystem>();
             var main = ps.main;
             main.loop = true;
-            main.prewarm = true;
-            main.startLifetime = new ParticleSystem.MinMaxCurve(6.0f, 10.0f);
+            main.prewarm = false;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(5.5f, 8.5f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(0.2f, 0.7f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.26f, 0.44f);
             main.startRotation3D = true;
@@ -3153,14 +3280,14 @@ namespace Shaderwing.Procedural
             main.startRotationY = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
             main.startRotationZ = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
             main.gravityModifier = 0.055f;
-            main.maxParticles = 180;
+            main.maxParticles = 76;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             main.startColor = new ParticleSystem.MinMaxGradient(
                 new Color(1.0f, 0.48f, 0.74f, 1.0f),
                 new Color(1.0f, 0.82f, 0.92f, 1.0f));
 
             var emission = ps.emission;
-            emission.rateOverTime = 26f;
+            emission.rateOverTime = 11f;
 
             var shape = ps.shape;
             shape.shapeType = ParticleSystemShapeType.Sphere;
@@ -3926,21 +4053,22 @@ namespace Shaderwing.Procedural
             Color cloudAcc = Color.Lerp(a.CloudAccent, b.CloudAccent, f);
             float nightFactor = Mathf.Lerp(a.NightFactor, b.NightFactor, f);
 
-            // Chủ đề Map 2 (Xích Viêm Cổ Thành): Tăng độ sáng tổng thể +30% cho bầu trời, sương mù, Ambient & Directional Light
+            // Chủ đề Map 2 (Xích Viêm Cổ Thành): Sáng rõ, sắc nét, nắng vàng hổ phách rực rỡ tôn khối đá & dung nham (không mù mờ!)
             if (mapThemeId == 1)
             {
-                zenith = Color.Lerp(zenith, new Color(0.21f, 0.08f, 0.13f), 0.68f);
-                midSky = Color.Lerp(midSky, new Color(0.49f, 0.17f, 0.14f), 0.68f);
-                horizon = Color.Lerp(horizon, new Color(0.95f, 0.39f, 0.18f), 0.68f);
-                below = Color.Lerp(below, new Color(0.36f, 0.12f, 0.09f), 0.70f);
-                fogCol = Color.Lerp(fogCol, new Color(0.60f, 0.24f, 0.16f), 0.64f);
-                ambSky = Color.Lerp(ambSky, new Color(0.56f, 0.26f, 0.22f), 0.56f) * 1.30f;
-                ambEq = Color.Lerp(ambEq, new Color(0.84f, 0.40f, 0.24f), 0.56f) * 1.30f;
-                ambGnd = Color.Lerp(ambGnd, new Color(0.35f, 0.16f, 0.14f), 0.60f) * 1.30f;
-                lightCol = Color.Lerp(lightCol, new Color(1.0f, 0.74f, 0.48f), 0.50f);
-                lightInt *= 1.30f;
-                cloudMain = Color.Lerp(cloudMain, new Color(0.46f, 0.24f, 0.24f), 0.68f);
-                cloudAcc = Color.Lerp(cloudAcc, new Color(1.0f, 0.48f, 0.20f), 0.68f);
+                zenith = new Color(0.32f, 0.16f, 0.24f);
+                midSky = new Color(0.76f, 0.36f, 0.24f);
+                horizon = new Color(1.00f, 0.66f, 0.34f);
+                below = new Color(0.52f, 0.20f, 0.12f);
+                fogCol = new Color(0.84f, 0.46f, 0.28f);
+                ambSky = new Color(0.82f, 0.58f, 0.48f);
+                ambEq = new Color(1.02f, 0.70f, 0.50f);
+                ambGnd = new Color(0.54f, 0.32f, 0.24f);
+                lightCol = new Color(1.00f, 0.88f, 0.68f);
+                lightInt = Mathf.Max(2.15f, lightInt * 1.75f);
+                cloudMain = new Color(0.78f, 0.48f, 0.40f);
+                cloudAcc = new Color(1.00f, 0.62f, 0.32f);
+                nightFactor = 0.05f;
             }
 
             // 1. Cập nhật SkyDome Gradient (0 GC)
@@ -3970,7 +4098,7 @@ namespace Shaderwing.Procedural
                 0.52f).normalized;
             Vector3 moonDir = new Vector3(-sunDir.x, -sunDir.y, 0.45f).normalized;
 
-            const float celestialDist = 495f;
+            float celestialDist = Mathf.Max(860f, gridHalfSize * cellSizeXZ * 1.75f);
             if (_sunVisualTr != null)
             {
                 _sunVisualTr.localPosition = sunDir * celestialDist;
@@ -4022,19 +4150,29 @@ namespace Shaderwing.Procedural
                 _mainDirLight.shadowStrength = Mathf.Lerp(0.80f, 0.52f, nightFactor);
             }
 
-            // 5. Đồng bộ Fog, Ambient Trilight & Camera Far Clip / Background (tránh cắt cụt SkyDome lộ dải trắng trên trời!)
+            // 5. Đồng bộ Fog, Ambient Trilight & Camera Far Clip / Background (Map 2 đẩy sương mù ra thật xa để nhìn trong vắt toàn cảnh!)
+            float fogScale = Mathf.Max(1f, cellSizeXZ / 2.2f);
             RenderSettings.fogColor = fogCol;
-            RenderSettings.fogStartDistance = Mathf.Lerp(175f, 115f, nightFactor);
-            RenderSettings.fogEndDistance = Mathf.Lerp(560f, 410f, nightFactor);
+            if (mapThemeId == 1)
+            {
+                RenderSettings.fogStartDistance = 480f * fogScale;
+                RenderSettings.fogEndDistance = 1650f * fogScale;
+            }
+            else
+            {
+                RenderSettings.fogStartDistance = Mathf.Lerp(175f, 115f, nightFactor) * fogScale;
+                RenderSettings.fogEndDistance = Mathf.Lerp(580f, 430f, nightFactor) * fogScale;
+            }
             RenderSettings.ambientSkyColor = ambSky;
             RenderSettings.ambientEquatorColor = ambEq;
             RenderSettings.ambientGroundColor = ambGnd;
-            var mainCam = Camera.main;
-            if (mainCam != null)
+            if (_cachedMainCamera == null)
+                _cachedMainCamera = Camera.main;
+            if (_cachedMainCamera != null)
             {
-                if (mainCam.farClipPlane < 1300f) mainCam.farClipPlane = 1300f;
-                mainCam.clearFlags = CameraClearFlags.SolidColor;
-                mainCam.backgroundColor = zenith;
+                if (_cachedMainCamera.farClipPlane < 2400f) _cachedMainCamera.farClipPlane = 2400f;
+                _cachedMainCamera.clearFlags = CameraClearFlags.SolidColor;
+                _cachedMainCamera.backgroundColor = zenith;
             }
 
             // 6. Đồng bộ Đèn Lồng, Tinh Thể Tím, Mây & Đèn Ấm Quảng Trường (Ban đêm sáng lung linh rực rỡ!)

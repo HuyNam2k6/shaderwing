@@ -366,6 +366,7 @@ namespace Shaderwing
             Quaternion headEnd = Quaternion.Euler(-5f, sideDir * 10f, -sideDir * 2f);
 
             // Pha 1: Lấy đà kéo vai & co khuỷu tay (0.08s)
+            ProceduralSfxManager.PlayAsuraFist(true);
             float windupDur = 0.08f;
             float w = 0f;
             while (w < windupDur)

@@ -60,6 +60,7 @@ namespace Shaderwing
             _sharedBlueEquipMat = null;
             _sharedPurpleEquipMat = null;
             _sharedOrangeEquipMat = null;
+            _cachedMainCam = null;
         }
 
         public static WorldLootDrop SpawnGoldCoin(Vector3 origin, Vector3 landOffset, int goldValue)
@@ -413,11 +414,16 @@ namespace Shaderwing
             return collectorId == killerOwnerId;
         }
 
+        private static Camera _cachedMainCam;
+
         private void Update()
         {
             if (_collected) return;
 
-            lifetimeRemaining -= Time.deltaTime;
+            // Vật phẩm rơi luôn chuyển động theo thời gian thực (unscaledDeltaTime), tuyệt đối không bao giờ bị làm chậm bởi Hit-Stop / Slow-Motion!
+            float udt = Mathf.Min(0.05f, Time.unscaledDeltaTime);
+
+            lifetimeRemaining -= udt;
             if (lifetimeRemaining <= 0f)
             {
                 Destroy(gameObject);
@@ -426,14 +432,14 @@ namespace Shaderwing
 
             if (ownerLockRemaining > 0f)
             {
-                ownerLockRemaining = Mathf.Max(0f, ownerLockRemaining - Time.deltaTime);
+                ownerLockRemaining = Mathf.Max(0f, ownerLockRemaining - udt);
                 if (_labelMesh != null && category == WorldDropCategory.RedEquipment)
                     _labelMesh.text = BuildRedEquipLabelText();
             }
 
             if (!_landed)
             {
-                _arcTimer += Time.deltaTime;
+                _arcTimer += udt;
                 float u = Mathf.Clamp01(_arcTimer / Mathf.Max(0.05f, _arcDuration));
                 Vector3 pos = Vector3.Lerp(_startPos, _targetPos, u);
                 pos.y += Mathf.Sin(u * Mathf.PI) * _arcHeight;
@@ -445,12 +451,14 @@ namespace Shaderwing
                 if (category == WorldDropCategory.DragonGoldCoin)
                     _visualRoot.localPosition = Vector3.zero; // Đồng xu nằm yên trên mặt đất, không bay lơ lửng
                 else
-                    _visualRoot.localPosition = new Vector3(0f, Mathf.Sin(Time.time * 3.6f) * 0.14f, 0f);
+                    _visualRoot.localPosition = new Vector3(0f, Mathf.Sin(Time.unscaledTime * 3.6f) * 0.14f, 0f);
             }
 
-            if (Camera.main != null)
+            if (_cachedMainCam == null)
+                _cachedMainCam = Camera.main;
+            if (_cachedMainCam != null)
             {
-                Quaternion lookCam = Quaternion.LookRotation(transform.position - Camera.main.transform.position);
+                Quaternion lookCam = Quaternion.LookRotation(transform.position - _cachedMainCam.transform.position);
                 if (_iconCardTr != null)
                     _iconCardTr.rotation = lookCam;
                 if (_labelMesh != null)
@@ -476,8 +484,8 @@ namespace Shaderwing
 
             if (dist <= magnetRange && CanBePickedUpBy(LocalPlayerId))
             {
-                // Hút mượt về phía người chơi khi chạy lại gần
-                transform.position = Vector3.MoveTowards(transform.position, _playerTr.position + Vector3.up * 0.9f, 16f * Time.deltaTime);
+                // Hút mượt về phía người chơi ở tốc độ thời gian thực
+                transform.position = Vector3.MoveTowards(transform.position, _playerTr.position + Vector3.up * 0.9f, 16f * udt);
                 if (dist <= 1.25f)
                 {
                     CollectByLocalPlayer();
@@ -495,19 +503,23 @@ namespace Shaderwing
                 if (category == WorldDropCategory.DragonGoldCoin)
                 {
                     _playerStats.goldCoins += goldAmount;
+                    _playerStats.SaveUpgrades();
                     ProceduralSfxManager.PlayCoinPickup();
+                    QuestProgressSystem.NotifyLootCollected("GoldCoin", 1);
                 }
                 else if (category == WorldDropCategory.RedDiamond)
                 {
                     RedLootInventory.AddRedDiamonds(1);
                     ProceduralSfxManager.PlayRedLootDrop();
                     _playerStats.NotifyNewWardrobeItem($"{RedLootInventory.GetItemName(RedItemKind.RedDiamond)} (x{RedLootInventory.RedDiamondCount})");
+                    QuestProgressSystem.NotifyLootCollected("RedDiamond", 1);
                 }
                 else if (category == WorldDropCategory.RedEquipment)
                 {
                     var added = RedLootInventory.AddEquipment(redItemKind, gearRarity);
                     ProceduralSfxManager.PlayRedLootDrop();
                     _playerStats.NotifyNewWardrobeItem(added != null ? RedLootInventory.GetItemDisplayName(added) : RedLootInventory.GetItemName(redItemKind, gearRarity));
+                    QuestProgressSystem.NotifyLootCollected("RedEquipment", 1);
                 }
             }
 
